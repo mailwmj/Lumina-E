@@ -9,3 +9,5 @@
 - 登录体验以“对员工最友好”为准：登录一次，之后自动续期，直到后台停用或长期不用。登录状态由软件自己管理（加密会话文件），不用系统钥匙串。
 - 企业员工系统：Windows 与 macOS。
 - 模型分工：方案由 lead 写；实现（Rust、逻辑、界面）用 Neon xhigh；评审用 Carbon；最多并行 5 个 agent。
+- （晚些）同意部署 tranapi 到东京 VPS；Lumina-E 打包用 GitHub Actions（现有 `.github/workflows/build.yml`）。
+- 文本上游：DeepSeek 兼容端点（OpenAI chat completions，base_url 需带 `/v1`），模型 `deepseek-flash`；Key 只存本机 `worktrees/tranapi/S1/.env.spike`（0600，gitignore）与 tranapi 后台。
