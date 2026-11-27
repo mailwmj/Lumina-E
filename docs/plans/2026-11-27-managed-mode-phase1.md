@@ -165,7 +165,8 @@ L1 会话+命令面+追踪弹 ─┬─ L1b 钥匙串持久化                  
 | L3a | `settingsStore.ts`（图片/视频字段）、设置页、`src/commands/ai.ts`、`tauriAiGateway.ts`、`ports.ts`、`imageProviderRuntime.ts`、`imageGenerationRun.ts`、`imageGenerationRetry.ts`、`ImageEditNode`、`StoryboardGenNode`、`GenerationRecordPopover`、`generationErrorReport.ts`、`Canvas.tsx`、`nodeRegistry.ts`、`ModelPickers.tsx`/`agentThreadActions.ts` 中读图片配置的部分、i18n | 节点用模型自身选项；生成记录只写白标名；音视频节点 menu/connectMenu/creatable 全关 |
 | L3b | `src/features/batch-image-crop/**` | 批量补全走白标，`output_scope=BatchCrop`，`supports_edit` 精确放行 |
 | L5 | `settingsStore.ts`（文本字段）、`textPolishService.ts`、`textGenerationService.ts`、`TextGenerationNode`、`TextModelSelector`、`src/features/agent/**` 中模型/传输部分 | 自定义 fetch → `agent_chat_stream`；删除 `agentModelProbe.ts`、`agentModelCapabilities.ts`（能力来自目录） |
-| L6 | `tauri.conf.json`、`capabilities/*`、`Cargo.toml` features、`lib.rs` 旧注册、旧 provider/TOS/更新检查源码、日志目录与日志调用点、`scripts/check-white-label.mjs` | §4.9–4.10 |
+| L6a | `src-tauri/**`、`.github/workflows/build.yml`、`scripts/check-white-label.mjs` | §4.9–4.10 的 Rust/配置/CI 部分；与 L5 并行 |
+| L6b | `src/**` | L5 之后：前端对已删命令的调用、更新检查与日志入口、`@tauri-apps/plugin-http` 依赖、i18n 中的供应商字样；白标 allowlist 清零 |
 | G | 无代码 | 真 tranapi staging + 测试 Key 全链路；Sol 独立探针 |
 
 ### 验收要点（正式卡片逐条展开为“输入 → 期望 → 证据”）
