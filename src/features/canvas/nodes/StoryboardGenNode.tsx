@@ -62,7 +62,6 @@ import {
 import {
   IMAGE_GENERATION_ASPECT_RATIO_OPTIONS,
   IMAGE_GENERATION_RESOLUTION_OPTIONS,
-  getModelProvider,
   listConfiguredImageModels,
   pickClosestImageGenerationAspectRatio,
   resolveImageGenerationResolution,
@@ -70,7 +69,9 @@ import {
   UNCONFIGURED_IMAGE_MODEL,
 } from '@/features/canvas/models';
 import { ModelParamsControls } from '@/features/canvas/ui/ModelParamsControls';
-import { resolveImageProviderRuntime } from '@/features/canvas/application/imageProviderRuntime';
+import { buildGenerationRecord } from '@/features/canvas/application/generationRecordSnapshot';
+import { extractManagedError } from '@/commands/managed';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
 import { createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
 import { CanvasNodeImage } from '@/features/canvas/ui/CanvasNodeImage';
@@ -699,15 +700,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   );
   const hasConfiguredModel = configuredModel !== null;
   const selectedModel = configuredModel ?? UNCONFIGURED_IMAGE_MODEL;
-  const providerRuntime = useMemo(
-    () => resolveImageProviderRuntime(selectedModel.providerId, {
-      openAiImageApi,
-      chaomoImageApi,
-      customImageApis,
-    }),
-    [chaomoImageApi, customImageApis, openAiImageApi, selectedModel.providerId]
-  );
-  const providerApiKey = providerRuntime.apiKey;
   const effectiveExtraParams = useMemo(
     () => ({ ...(nodeData.extraParams ?? {}) }),
     [nodeData.extraParams]
@@ -802,9 +794,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     };
   }, [frameAspectRatioValue, nodeData.gridCols, nodeData.gridRows]);
 
-  const requestResolution = selectedModel.resolveRequest({
-    referenceImageCount: incomingImages.length,
-  });
   const totalFrames = useMemo(
     () => (nodeData.gridRows ?? 1) * (nodeData.gridCols ?? 1),
     [nodeData.gridRows, nodeData.gridCols]
@@ -1197,13 +1186,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       return;
     }
 
-    if (!providerApiKey) {
-      const errorMessage = '请在设置中填写 API Key';
-      setError(errorMessage);
-      void showErrorDialog(errorMessage, '错误');
-      return;
-    }
-
     const generationDurationMs = selectedModel.expectedDurationMs ?? 60000;
     const generationStartedAt = Date.now();
     const runtimeDiagnostics = await getRuntimeDiagnostics();
@@ -1215,6 +1197,20 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       EXPORT_RESULT_NODE_DEFAULT_WIDTH,
       EXPORT_RESULT_NODE_LAYOUT_HEIGHT
     );
+    const generationRecord = buildGenerationRecord({
+      prompt,
+      displayPrompt: prompt,
+      modelId: selectedModel.id,
+      modelName: selectedModel.displayName,
+      providerName: '',
+      size: selectedResolution.value as ImageSize,
+      requestAspectRatio: nodeData.requestAspectRatio ?? AUTO_REQUEST_ASPECT_RATIO,
+      resolvedAspectRatio: resolvedRequestAspectRatio,
+      outputCount: 1,
+      extraParams: effectiveExtraParams,
+      referenceImageCount: incomingImages.length + 1,
+      createdAt: generationStartedAt,
+    });
     const newNodeId = addNode(
       CANVAS_NODE_TYPES.exportImage,
       newNodePosition,
@@ -1228,6 +1224,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         model: selectedModel.id,
         size: selectedResolution.value as ImageSize,
         requestAspectRatio: resolvedRequestAspectRatio,
+        generationRecord,
       }
     );
 
@@ -1238,8 +1235,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     setError(null);
 
     try {
-      await canvasAiGateway.setApiKey(providerRuntime.backendProviderId, providerApiKey);
-
       // 生成网格图片作为最后一张参考图片
       const gridImageDataUrl = generateGridImageDataUrl(
         resolvedRequestAspectRatio,
@@ -1258,21 +1253,21 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           return sanitizeStoryboardText(description, ignoreAtTagWhenCopyingAndGenerating);
         });
 
-      const projectId = useProjectStore.getState().getCurrentProject()?.id;
+      const projectState = useProjectStore.getState();
+      const projectId = projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
       const jobId = await canvasAiGateway.submitGenerateImageJob({
+        publicModelId: selectedModel.id,
         prompt,
-        model: requestResolution.requestModel,
-        size: selectedResolution.value,
+        resolution: selectedResolution.value,
         aspectRatio: resolvedRequestAspectRatio,
         referenceImages: allReferenceImages,
-        extraParams: effectiveExtraParams,
-        providerConfig: providerRuntime.providerConfig,
-        projectId,
+        outputScope: { type: 'project', project_id: projectId },
+        extraParams: Object.keys(effectiveExtraParams).length > 0 ? effectiveExtraParams : undefined,
       });
       const generationDebugContext: GenerationDebugContext = {
         sourceType: 'storyboardGen',
-        providerId: selectedModel.providerId,
-        requestModel: requestResolution.requestModel,
+        modelName: selectedModel.displayName,
+        requestModel: selectedModel.id,
         requestSize: selectedResolution.value,
         requestAspectRatio: resolvedRequestAspectRatio,
         prompt,
@@ -1288,11 +1283,8 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       updateNodeData(newNodeId, {
         generationJobId: jobId,
         generationSourceType: 'storyboardGen',
-        generationProviderId: selectedModel.providerId,
-        generationProviderName: getModelProvider(
-          selectedModel.providerId,
-          selectedModel.providerName
-        ).name,
+        generationProviderId: null,
+        generationProviderName: null,
         generationModelName: selectedModel.displayName,
         generationClientSessionId: CURRENT_RUNTIME_SESSION_ID,
         generationDebugContext,
@@ -1303,11 +1295,14 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         },
       });
     } catch (generationError) {
-      const resolvedError = resolveErrorContent(generationError, '生成失败');
+      const managedError = extractManagedError(generationError);
+      const resolvedError = managedError
+        ? { message: getManagedErrorMessage(t, managedError), details: managedError.code }
+        : resolveErrorContent(generationError, '生成失败');
       const generationDebugContext: GenerationDebugContext = {
         sourceType: 'storyboardGen',
-        providerId: selectedModel.providerId,
-        requestModel: requestResolution.requestModel,
+        modelName: selectedModel.displayName,
+        requestModel: selectedModel.id,
         requestSize: selectedResolution.value,
         requestAspectRatio: resolvedRequestAspectRatio,
         prompt,
@@ -1322,7 +1317,8 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       };
       const reportText = buildGenerationErrorReport({
         errorMessage: resolvedError.message,
-        errorDetails: resolvedError.details,
+        errorCode: managedError?.code,
+        errorDetails: managedError ? undefined : resolvedError.details,
         context: generationDebugContext,
       });
       setError(resolvedError.message);
@@ -1338,29 +1334,26 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         generationClientSessionId: null,
         generationStoryboardMetadata: undefined,
         generationError: resolvedError.message,
-        generationErrorDetails: resolvedError.details ?? null,
+        generationErrorCode: managedError?.code ?? null,
+        generationErrorRetryable: managedError ? managedError.retryable : null,
+        generationErrorDetails: managedError ? managedError.code : (resolvedError.details ?? null),
         generationDebugContext,
       });
     }
   }, [
-    providerApiKey,
-    providerRuntime.providerConfig,
     nodeData,
     incomingImages,
-    requestResolution.requestModel,
     effectiveExtraParams,
     hasConfiguredModel,
+    selectedModel.displayName,
     selectedModel.expectedDurationMs,
     selectedModel.id,
-    selectedModel.providerId,
-    selectedModel.providerName,
     setSelectedNode,
     selectedAspectRatio.value,
     selectedResolution.value,
     addNode,
     addEdge,
     buildPrompt,
-    selectedModel.id,
     findNodePosition,
     updateNodeData,
     resolveEffectiveRequestAspectRatio,

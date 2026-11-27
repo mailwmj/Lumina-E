@@ -256,6 +256,7 @@
   "modelParams": {
     "provider": "Provider",
     "model": "Model",
+    "noImageModel": "No model available",
     "configureImageModel": "Configure models",
     "providerKeyRequiredTitle": "Provider API key required",
     "providerKeyRequiredDesc": "{{provider}} is not configured yet. Please add its API key in Settings before using it.",
@@ -335,7 +336,9 @@
     "imageEdit": {
       "promptRequired": "Please enter a prompt",
       "apiKeyRequired": "Please set API key in Settings",
-      "modelRequired": "Fetch and select an image model in Settings first",
+      "modelRequired": "No image model available",
+      "editUnsupported": "This model does not support reference images. Disconnect references or switch models.",
+      "maxReferenceImagesExceeded": "This model supports up to {{max}} reference images.",
       "resultTitle": "Result Image",
       "submitting": "Submitting",
       "promptLabel": "Prompt",
@@ -366,7 +369,9 @@
       "emptyFrame": "Empty frame"
     },
     "storyboardGen": {
-      "modelRequired": "Fetch and select an image model in Settings first",
+      "modelRequired": "No image model available",
+      "editUnsupported": "This model does not support reference images. Switch to a model that supports editing.",
+      "maxReferenceImagesExceeded": "This model supports up to {{max}} reference images (including the grid guide).",
       "rowsShort": "R",
       "colsShort": "C",
       "frameCount": "{{count}} frames",

@@ -10,7 +10,8 @@ export function completeImageGenerationResult(nodeId: string, image: {
     isGenerating: false, generationStartedAt: null, generationJobId: null,
     generationProviderId: null, generationProviderName: null, generationModelName: null,
     generationClientSessionId: null, generationStoryboardMetadata: undefined,
-    generationError: null, generationErrorDetails: null, generationDebugContext: undefined,
+    generationError: null, generationErrorCode: null, generationErrorRetryable: null,
+    generationErrorDetails: null, generationDebugContext: undefined,
     generationRecoveryState: null, generationRetryCount: 0, generationNextRetryAt: null,
     generationRetryError: null,
   });

@@ -16,6 +16,9 @@ import { resolveFittedImageNodeSize } from '@/features/canvas/application/imageN
 import {
   resolveImageResultBatchPositions,
 } from '@/features/canvas/application/imageResultPlacement';
+import i18n from '@/i18n';
+import { extractManagedError } from '@/commands/managed';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import {
   resolveErrorContent,
   type ResolvedErrorContent,
@@ -60,6 +63,8 @@ interface MarkImageOutputNodeFailedInput {
 
 export interface ImageOutputNodeFailure {
   resolvedError: ResolvedErrorContent;
+  errorCode?: string;
+  retryable?: boolean;
   generationDebugContext: GenerationDebugContext;
 }
 
@@ -105,6 +110,8 @@ export function createImageOutputBatchNodes({
     generationDurationMs,
     generationJobId: null,
     generationError: null,
+    generationErrorCode: null,
+    generationErrorRetryable: null,
     generationErrorDetails: null,
     generationDebugContext: undefined,
     generationProviderId: null,
@@ -146,7 +153,13 @@ export function markImageOutputNodeFailed({
   generationDebugContext,
   updateNodeData,
 }: MarkImageOutputNodeFailedInput): ImageOutputNodeFailure {
-  const resolvedError = resolveErrorContent(generationError, fallbackMessage);
+  const managedError = extractManagedError(generationError);
+  const resolvedError: ResolvedErrorContent = managedError
+    ? {
+      message: getManagedErrorMessage(i18n.t.bind(i18n), managedError),
+      details: managedError.code,
+    }
+    : resolveErrorContent(generationError, fallbackMessage);
   updateNodeData(nodeId, {
     isGenerating: false,
     generationStartedAt: null,
@@ -156,14 +169,21 @@ export function markImageOutputNodeFailed({
     generationModelName: null,
     generationClientSessionId: null,
     generationError: resolvedError.message,
-    generationErrorDetails: resolvedError.details ?? null,
+    generationErrorCode: managedError?.code ?? null,
+    generationErrorRetryable: managedError ? managedError.retryable : null,
+    generationErrorDetails: managedError ? managedError.code : (resolvedError.details ?? null),
     generationDebugContext,
     generationRecoveryState: null,
     generationRetryCount: 0,
     generationNextRetryAt: null,
     generationRetryError: null,
   });
-  return { resolvedError, generationDebugContext };
+  return {
+    resolvedError,
+    errorCode: managedError?.code,
+    retryable: managedError?.retryable,
+    generationDebugContext,
+  };
 }
 
 export function isImageGenerationOutput(data: ExportImageNodeData): boolean {

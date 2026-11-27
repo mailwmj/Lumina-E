@@ -1,6 +1,9 @@
 import type { XYPosition } from '@xyflow/react';
 
-import type { SeedanceVideoContent } from './seedanceVideoRequestPlan';
+import type {
+  ImageJobOutputScope,
+  PublicJob,
+} from '@/commands/ai';
 
 import type {
   CanvasEdge,
@@ -40,21 +43,13 @@ export interface GraphImageResolver {
 }
 
 export interface GenerateImagePayload {
+  publicModelId: string;
   prompt: string;
-  model: string;
-  providerId?: string;
-  size: string;
   aspectRatio: string;
+  resolution: string;
   referenceImages?: string[];
-  /** Ordered Seedance content for the video provider. */
-  videoContent?: SeedanceVideoContent[];
-  extraParams?: Record<string, unknown>;
-  /** Provider-specific runtime settings that must not be stored on the canvas node. */
-  providerConfig?: Record<string, string>;
-  /** Draft task ID - when set, generates final video from this draft */
-  draftTaskId?: string;
-  /** Project ID - when set, images/videos are saved under project-specific subdirectory */
-  projectId?: string;
+  outputScope: ImageJobOutputScope;
+  extraParams?: Record<string, unknown> | null;
 }
 
 export type GenerationJobSubmissionResult =
@@ -67,8 +62,6 @@ export type GenerationJobSubmissionListener = (
 ) => void;
 
 export interface AiGateway {
-  setApiKey: (provider: string, apiKey: string) => Promise<void>;
-  generateImage: (payload: GenerateImagePayload) => Promise<string>;
   submitGenerateImageJob: (payload: GenerateImagePayload) => Promise<string>;
   submitGenerateImageJobs: (
     payload: GenerateImagePayload,
@@ -76,34 +69,9 @@ export interface AiGateway {
     onSettled: GenerationJobSubmissionListener,
     beforeSubmit: () => void
   ) => Promise<GenerationJobSubmissionResult[]>;
-  getGenerateImageJob: (jobId: string, providerConfig?: Record<string, string>) => Promise<{
-    job_id: string;
-    status: 'queued' | 'running' | 'succeeded' | 'failed' | 'not_found' | 'cancelled';
-    result?: string | null;
-    error?: string | null;
-    seed?: number | null;
-    external_task_id?: string | null;
-    recovery?: {
-      retry_count: number;
-      next_retry_at?: number | null;
-      requires_manual_requery: boolean;
-      last_error?: string | null;
-    } | null;
-  }>;
-  retryGenerateImageJob: (jobId: string, providerConfig?: Record<string, string>) => Promise<{
-    job_id: string;
-    status: 'queued' | 'running' | 'succeeded' | 'failed' | 'not_found' | 'cancelled';
-    result?: string | null;
-    error?: string | null;
-    seed?: number | null;
-    external_task_id?: string | null;
-    recovery?: {
-      retry_count: number;
-      next_retry_at?: number | null;
-      requires_manual_requery: boolean;
-      last_error?: string | null;
-    } | null;
-  }>;
+  getGenerateImageJob: (jobId: string) => Promise<PublicJob>;
+  retryGenerateImageJob: (jobId: string) => Promise<PublicJob>;
+  cancelGenerateImageJob: (jobId: string) => Promise<void>;
 }
 
 export interface GenerateTextPayload {

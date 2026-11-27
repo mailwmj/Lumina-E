@@ -366,8 +366,13 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
           message = t('node.imageEdit.modelRequired');
         } else if (generationError.code === 'PROMPT_REQUIRED') {
           message = t('node.imageEdit.promptRequired');
-        } else if (generationError.code === 'API_KEY_REQUIRED') {
-          message = t('node.imageEdit.apiKeyRequired');
+        } else if (generationError.code === 'EDIT_UNSUPPORTED') {
+          message = t('node.imageEdit.editUnsupported');
+        } else if (generationError.code === 'TOO_MANY_REFERENCE_IMAGES') {
+          message = t('node.imageEdit.maxReferenceImagesExceeded', {
+            max: selectedModel.maxReferenceImages ?? 0,
+            count: workflowInputs.imageInputs.length,
+          });
         } else if (generationError.code === 'REFERENCE_IMAGES_UNAVAILABLE') {
           const unavailableNames = workflowInputs.imageInputs
             .flatMap((input, index) => !input.imageUrl

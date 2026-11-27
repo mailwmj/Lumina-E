@@ -11,7 +11,7 @@ import { ImageEditNode } from './ImageEditNode';
 import { ImageGenerationFailureActions } from '../ui/ImageGenerationFailureActions';
 
 const mocks = vi.hoisted(() => ({
-  showErrorDialog: vi.fn(), setApiKey: vi.fn(), submit: vi.fn(), updateInternals: vi.fn(),
+  showErrorDialog: vi.fn(), submit: vi.fn(), updateInternals: vi.fn(),
 }));
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...await importOriginal<typeof import('@xyflow/react')>(),
@@ -30,7 +30,7 @@ vi.mock('../application/errorDialog', async (importOriginal) => ({
 vi.mock('../application/canvasServices', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../application/canvasServices')>();
   return { ...actual, canvasAiGateway: { ...actual.canvasAiGateway,
-    setApiKey: mocks.setApiKey, submitGenerateImageJobs: mocks.submit,
+    submitGenerateImageJobs: mocks.submit,
   } };
 });
 
@@ -40,7 +40,6 @@ describe('image generation error presentation', () => {
   beforeEach(async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
-    mocks.setApiKey.mockResolvedValue(undefined);
     await i18n.changeLanguage('zh');
     useSettingsStore.setState({
       openAiImageApi: {

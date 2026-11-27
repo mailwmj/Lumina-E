@@ -118,6 +118,8 @@ export interface ExportImageNodeData extends NodeImageData {
   generationRetryCount?: number;
   generationNextRetryAt?: number | null;
   generationRetryError?: string | null;
+  generationErrorCode?: string | null;
+  generationErrorRetryable?: boolean | null;
 }
 
 export interface GroupNodeData extends NodeDisplayData {

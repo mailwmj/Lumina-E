@@ -55,7 +55,7 @@ export function GenerationRecordPopover() {
         <p className="nowheel max-h-40 select-text overflow-auto whitespace-pre-wrap break-words text-sm text-text-dark">{record.displayPrompt}</p>
         <dl className="my-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs text-text-muted">
           {[
-            ['model', `${record.providerName} · ${record.modelName}`], ['size', record.size],
+            ['model', record.modelName || record.modelId], ['size', record.size],
             ['ratio', `${record.requestAspectRatio} → ${record.resolvedAspectRatio}`],
             ['outputs', record.outputCount], ['references', record.referenceImageCount],
             ['time', new Date(record.createdAt).toLocaleString(i18n.language)],

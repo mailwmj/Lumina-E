@@ -1,8 +1,10 @@
+import type { ManagedError } from '@/commands/managed';
+
 export interface GenerationJobRecoverySnapshot {
   retry_count: number;
   next_retry_at?: number | null;
   requires_manual_requery: boolean;
-  last_error?: string | null;
+  last_error?: ManagedError | string | null;
 }
 
 export type ImageGenerationRecoveryState = 'retrying' | 'attention_required';

@@ -21,9 +21,6 @@ import {
 import { NodeResizeHandle } from '@/features/canvas/ui/NodeResizeHandle';
 import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
 import {
-  canvasAiGateway,
-} from '@/features/canvas/application/canvasServices';
-import {
   resolveAudioDisplayUrl,
   resolveImageDisplayUrl,
   resolveVideoDisplayUrl,
@@ -59,7 +56,6 @@ import {
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
 import { UiButton, UiSelect, UiTooltip } from '@/components/ui';
 import { useCanvasStore } from '@/stores/canvasStore';
-import { useProjectStore } from '@/stores/projectStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { logger } from '@/lib/logger';
 import { usePreserveNodeCenterOnAutoResize } from '@/features/canvas/ui/usePreserveNodeCenterOnAutoResize';
@@ -453,7 +449,6 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
       (content): content is Extract<SeedanceVideoContent, { type: 'text' }> => content.type === 'text'
     );
     const prompt = textContent?.text ?? '';
-    const videoContent = seedanceRequestPlan.plan.content;
 
     if (!prompt) {
       void showErrorDialog(t('node.imageEdit.promptRequired'), t('common.error'));
@@ -517,36 +512,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
     }
 
     try {
-      const extraParams = {
-        duration: selectedDuration,
-        hasaudio: true,
-        watermark: false,
-      };
-
-      const providerId = 'volcvideo';
-
-      const projectId = useProjectStore.getState().getCurrentProject()?.id;
-      const jobId = await canvasAiGateway.submitGenerateImageJob({
-        prompt,
-        model: selectedModel,
-        providerId,
-        size: selectedResolution,
-        aspectRatio: data.aspectRatio || '16:9',
-        videoContent,
-        extraParams,
-        providerConfig: {
-          api_key: providerApiKey,
-          base_url: selectedVideoApi.baseUrl.trim(),
-          config_id: selectedVideoApi.id,
-          protocol: selectedVideoApi.protocol ?? 'volcengine-seedance',
-        },
-        projectId,
-      });
-
-      updateNodeData(newNodeId, {
-        generationJobId: jobId,
-        generationProviderId: providerId,
-      });
+      throw new Error(t('managed.error.model_unavailable'));
     } catch (err) {
       logger.error('[VideoGen] Generation error caught:', err);
       const errorDetail = err instanceof Error ? err.message : String(err);

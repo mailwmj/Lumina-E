@@ -8,9 +8,9 @@ import {
   type SetStateAction,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { persistImageSource } from '@/commands/image';
+import { extractManagedError } from '@/commands/managed';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { canvasAiGateway } from '@/features/canvas/application/canvasServices';
-import { resolveImageProviderRuntime } from '@/features/canvas/application/imageProviderRuntime';
 import {
   listConfiguredImageModels,
   resolveConfiguredImageModel,
@@ -52,7 +52,6 @@ interface ActiveSubmission {
 interface ProcessingSnapshot {
   jobId: string;
   draft: FixedCanvasDraft;
-  providerConfig?: Record<string, string>;
 }
 
 const BATCH_AI_FILL_REFERENCE_COUNT = 2;
@@ -85,14 +84,17 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function resolveBatchAiFillRequest(model: ImageModelDefinition) {
-  const generationRequest = model.resolveRequest({ referenceImageCount: 0 });
-  const editRequest = model.resolveRequest({
-    referenceImageCount: BATCH_AI_FILL_REFERENCE_COUNT,
-  });
-  const declaresReferenceEditing = editRequest.requestModel !== generationRequest.requestModel
-    || editRequest.modeLabel !== generationRequest.modeLabel;
-  return declaresReferenceEditing && editRequest.requestModel.trim() ? editRequest : null;
+function resolveBatchAiFillSupported(model: ImageModelDefinition): boolean {
+  if (model.supportsEdit === false) {
+    return false;
+  }
+  if (
+    typeof model.maxReferenceImages === 'number'
+    && model.maxReferenceImages < BATCH_AI_FILL_REFERENCE_COUNT
+  ) {
+    return false;
+  }
+  return Boolean(model.id.trim());
 }
 
 function fixedCanvasRenderPayload(
@@ -153,20 +155,24 @@ export function useBatchAiFill({
     [imageModelSettings, lastBatchAiFillSelection?.modelId]
   );
 
-  const resolveJobProviderConfig = useCallback((modelId: string) => {
-    const model = models.find((candidate) => candidate.id === modelId);
-    return model
-      ? resolveImageProviderRuntime(model.providerId, imageModelSettings).providerConfig
-      : undefined;
-  }, [imageModelSettings, models]);
+  const formatJobError = useCallback((error: unknown): string => {
+    const managedError = extractManagedError(error);
+    if (managedError) {
+      return getManagedErrorMessage(t, managedError);
+    }
+    return errorMessage(error);
+  }, [t]);
 
   const applyJobStatus = useCallback(async (
     itemId: string,
     jobId: string,
     job: ImageJobStatus
   ) => {
-    if (job.status === 'queued' || job.status === 'running') {
+    if (job.status === 'running') {
       if (!job.recovery?.requires_manual_requery) return;
+      const recoveryError = job.recovery.last_error
+        ? getManagedErrorMessage(t, job.recovery.last_error)
+        : t('batchCrop.fixed.ai.queryInterrupted');
       setItems((current) => current.map((item) => {
         if (item.id !== itemId || item.fixedCanvas.ai.jobId !== jobId) return item;
         const fixedCanvas: FixedCanvasDraft = {
@@ -174,7 +180,7 @@ export function useBatchAiFill({
           ai: {
             ...item.fixedCanvas.ai,
             status: 'failed',
-            errorMessage: job.recovery?.last_error || t('batchCrop.fixed.ai.queryInterrupted'),
+            errorMessage: recoveryError,
             requiresManualRequery: true,
           },
         };
@@ -183,9 +189,9 @@ export function useBatchAiFill({
       return;
     }
 
-    if (job.status === 'succeeded' && job.result) {
+    if (job.status === 'succeeded' && job.local_path) {
       try {
-        const candidatePath = await persistImageSource(job.result);
+        const candidatePath = job.local_path;
         const currentItem = itemsRef.current.find((item) => (
           item.id === itemId && item.fixedCanvas.ai.jobId === jobId
         ));
@@ -231,7 +237,7 @@ export function useBatchAiFill({
             ai: {
               ...item.fixedCanvas.ai,
               status: 'failed',
-              errorMessage: errorMessage(error),
+              errorMessage: formatJobError(error),
             },
           };
           return { ...item, fixedCanvas, status: resolveFixedCanvasStatus(fixedCanvas) };
@@ -240,9 +246,11 @@ export function useBatchAiFill({
       return;
     }
 
-    const failure = job.error || (job.status === 'succeeded'
-      ? t('batchCrop.fixed.ai.emptyResult')
-      : t('batchCrop.fixed.ai.failed'));
+    const failure = job.error
+      ? getManagedErrorMessage(t, job.error)
+      : (job.status === 'succeeded'
+        ? t('batchCrop.fixed.ai.emptyResult')
+        : t('batchCrop.fixed.ai.failed'));
     setItems((current) => current.map((item) => {
       if (item.id !== itemId || item.fixedCanvas.ai.jobId !== jobId) return item;
       const fixedCanvas: FixedCanvasDraft = {
@@ -256,7 +264,7 @@ export function useBatchAiFill({
       };
       return { ...item, fixedCanvas, status: resolveFixedCanvasStatus(fixedCanvas) };
     }));
-  }, [batchId, setItems, t, target]);
+  }, [batchId, formatJobError, setItems, t, target]);
 
   useEffect(() => {
     const jobs = items.flatMap((item) => item.fixedCanvas.ai.status === 'processing' && item.fixedCanvas.ai.jobId
@@ -267,15 +275,11 @@ export function useBatchAiFill({
     const timer = window.setTimeout(() => {
       void Promise.all(jobs.map(async ({ itemId, jobId }) => {
         try {
-          const snapshot = processingSnapshotsRef.current.get(itemId);
-          const modelId = itemsRef.current.find((item) => item.id === itemId)?.fixedCanvas.ai.modelId ?? '';
-          const providerConfig = snapshot?.jobId === jobId
-            ? snapshot.providerConfig
-            : resolveJobProviderConfig(modelId);
-          const job = await canvasAiGateway.getGenerateImageJob(jobId, providerConfig);
+          const job = await canvasAiGateway.getGenerateImageJob(jobId);
           if (!cancelled) await applyJobStatus(itemId, jobId, job);
         } catch (error) {
           if (cancelled) return;
+          const managedError = extractManagedError(error);
           setItems((current) => current.map((item) => {
             if (item.id !== itemId || item.fixedCanvas.ai.jobId !== jobId) return item;
             const fixedCanvas: FixedCanvasDraft = {
@@ -283,8 +287,8 @@ export function useBatchAiFill({
               ai: {
                 ...item.fixedCanvas.ai,
                 status: 'failed',
-                errorMessage: errorMessage(error),
-                requiresManualRequery: true,
+                errorMessage: formatJobError(error),
+                requiresManualRequery: managedError ? managedError.retryable : true,
               },
             };
             return { ...item, fixedCanvas, status: resolveFixedCanvasStatus(fixedCanvas) };
@@ -298,7 +302,7 @@ export function useBatchAiFill({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [applyJobStatus, items, pollTick, resolveJobProviderConfig, setItems]);
+  }, [applyJobStatus, formatJobError, items, pollTick, setItems]);
 
   const submit = useCallback(async (submission: BatchAiFillSubmission) => {
     if (!selectedItem || !target || submitting) return;
@@ -307,13 +311,7 @@ export function useBatchAiFill({
       onToast(t('batchCrop.fixed.ai.noModel'));
       return;
     }
-    const providerRuntime = resolveImageProviderRuntime(model.providerId, imageModelSettings);
-    if (!providerRuntime.apiKey.trim()) {
-      onToast(t('batchCrop.fixed.ai.noModel'));
-      return;
-    }
-    const request = resolveBatchAiFillRequest(model);
-    if (!request) {
+    if (!resolveBatchAiFillSupported(model)) {
       onToast(t('batchCrop.fixed.ai.rangeInputUnsupported'));
       return;
     }
@@ -329,16 +327,14 @@ export function useBatchAiFill({
         fixedCanvasRenderPayload(selectedItem, selectedItem.fixedCanvas, target)
       );
       if (activeSubmissionRef.current?.token !== token) return;
-      await canvasAiGateway.setApiKey(providerRuntime.backendProviderId, providerRuntime.apiKey);
-      if (activeSubmissionRef.current?.token !== token) return;
       const jobId = await canvasAiGateway.submitGenerateImageJob({
+        publicModelId: model.id,
         prompt: `${BATCH_AI_FILL_MASK_INSTRUCTION}\n\nUser instruction:\n${submission.prompt}`,
-        model: request.requestModel,
-        size: submission.resolution,
+        resolution: submission.resolution,
         aspectRatio: resolveTargetAspectRatio(target, model.aspectRatios),
         referenceImages: [rendered.renderedPath, rendered.blankMaskPath],
-        extraParams: model.defaultExtraParams,
-        providerConfig: providerRuntime.providerConfig,
+        outputScope: { type: 'batch_crop', batch_id: batchId },
+        ...(model.defaultExtraParams ? { extraParams: model.defaultExtraParams } : {}),
       });
       if (activeSubmissionRef.current?.token !== token) return;
       setLastBatchAiFillSelection({
@@ -348,7 +344,6 @@ export function useBatchAiFill({
       processingSnapshotsRef.current.set(itemId, {
         jobId,
         draft: originalDraft,
-        providerConfig: providerRuntime.providerConfig,
       });
       setItems((current) => current.map((item) => {
         if (item.id !== itemId) return item;
@@ -377,7 +372,7 @@ export function useBatchAiFill({
       setPollTick((current) => current + 1);
     } catch (error) {
       if (activeSubmissionRef.current?.token !== token) return;
-      const message = errorMessage(error);
+      const message = formatJobError(error);
       setItems((current) => current.map((item) => {
         if (item.id !== itemId) return item;
         const fixedCanvas: FixedCanvasDraft = {
@@ -401,7 +396,7 @@ export function useBatchAiFill({
         setSubmitting(false);
       }
     }
-  }, [batchId, imageModelSettings, models, onDialogClose, onToast, selectedItem, setItems, setLastBatchAiFillSelection, submitting, t, target]);
+  }, [batchId, formatJobError, models, onDialogClose, onToast, selectedItem, setItems, setLastBatchAiFillSelection, submitting, t, target]);
 
   const cancelSelectedAi = useCallback(() => {
     const activeSubmission = activeSubmissionRef.current;
@@ -418,6 +413,7 @@ export function useBatchAiFill({
     if (!item || item.fixedCanvas.ai.status !== 'processing' || !jobId) return;
     const snapshot = processingSnapshotsRef.current.get(item.id);
     processingSnapshotsRef.current.delete(item.id);
+    void canvasAiGateway.cancelGenerateImageJob?.(jobId)?.catch(() => undefined);
     setItems((current) => current.map((candidate) => {
       if (candidate.id !== item.id || candidate.fixedCanvas.ai.jobId !== jobId) return candidate;
       const fixedCanvas: FixedCanvasDraft = snapshot?.jobId === jobId
@@ -459,26 +455,24 @@ export function useBatchAiFill({
       processingSnapshotsRef.current.set(item.id, {
         jobId,
         draft: item.fixedCanvas,
-        providerConfig: resolveJobProviderConfig(item.fixedCanvas.ai.modelId),
       });
     }
     setItems((current) => current.map((candidate) => candidate.id === item.id
       ? { ...candidate, fixedCanvas: processingDraft, status: resolveFixedCanvasStatus(processingDraft) }
       : candidate));
     try {
-      const providerConfig = processingSnapshotsRef.current.get(item.id)?.providerConfig
-        ?? resolveJobProviderConfig(item.fixedCanvas.ai.modelId);
-      const job = await canvasAiGateway.retryGenerateImageJob(jobId, providerConfig);
+      const job = await canvasAiGateway.retryGenerateImageJob(jobId);
       await applyJobStatus(item.id, jobId, job);
       setPollTick((current) => current + 1);
     } catch (error) {
+      const managedError = extractManagedError(error);
       const failedDraft: FixedCanvasDraft = {
         ...processingDraft,
         ai: {
           ...processingDraft.ai,
           status: 'failed',
-          errorMessage: errorMessage(error),
-          requiresManualRequery: true,
+          errorMessage: formatJobError(error),
+          requiresManualRequery: managedError ? managedError.retryable : true,
         },
       };
       setItems((current) => current.map((candidate) => candidate.id === item.id
@@ -486,7 +480,7 @@ export function useBatchAiFill({
         ? { ...candidate, fixedCanvas: failedDraft, status: resolveFixedCanvasStatus(failedDraft) }
         : candidate));
     }
-  }, [applyJobStatus, resolveJobProviderConfig, selectedItem, setItems]);
+  }, [applyJobStatus, formatJobError, selectedItem, setItems]);
 
   return {
     models,

@@ -30,12 +30,9 @@ import {
   markImageOutputNodeFailed,
 } from '@/features/canvas/application/imageOutputBatch';
 import {
-  getModelProvider,
-  pickClosestImageGenerationAspectRatio,
   resolveConfiguredImageModel,
-  resolveImageGenerationResolution,
+  type ImageModelDefinition,
 } from '@/features/canvas/models';
-import { resolveImageProviderRuntime } from '@/features/canvas/application/imageProviderRuntime';
 import { canvasAiGateway } from '@/features/canvas/application/canvasServices';
 import { selectWorkflowNodes } from '@/features/canvas/application/canvasNodeSelectors';
 import { useCanvasStore } from '@/stores/canvasStore';
@@ -71,9 +68,10 @@ export type ImageGenerationRunErrorCode =
   | 'ALREADY_RUNNING'
   | 'NODE_NOT_FOUND'
   | 'MODEL_REQUIRED'
+  | 'EDIT_UNSUPPORTED'
+  | 'TOO_MANY_REFERENCE_IMAGES'
   | 'REFERENCE_IMAGES_UNAVAILABLE'
-  | 'PROMPT_REQUIRED'
-  | 'API_KEY_REQUIRED';
+  | 'PROMPT_REQUIRED';
 
 export class ImageGenerationRunError extends Error {
   constructor(
@@ -91,7 +89,6 @@ export interface RunImageGenerationNodeOptions {
   fallbackResultTitle?: string;
   fallbackErrorMessage?: string;
   diagnostics?: ReturnType<typeof getRuntimeDiagnostics>;
-  providerSetup?: Map<string, Promise<void>>;
   assertCurrent?: (ownedResultNodeIds?: readonly string[]) => void;
   onSubmissionStarting?: () => void;
   /** Fires once the batch's result nodes exist on the canvas, before the provider responds. */
@@ -99,6 +96,10 @@ export interface RunImageGenerationNodeOptions {
 }
 
 const inFlightSourceNodeIds = new Set<string>();
+
+export function isImageGenerationNodeInFlight(sourceNodeId: string): boolean {
+  return inFlightSourceNodeIds.has(sourceNodeId);
+}
 
 class ImageGenerationAuthorizationError extends Error {
   constructor(readonly cause: unknown) {
@@ -118,6 +119,35 @@ function assertAuthorized(
   }
 }
 
+function pickClosestModelAspectRatio(
+  targetRatio: number,
+  model: ImageModelDefinition
+): string {
+  const candidates = model.aspectRatios.map((option) => option.value);
+  if (candidates.length === 0) {
+    return model.defaultAspectRatio || '1:1';
+  }
+  const safeTargetRatio = Number.isFinite(targetRatio) && targetRatio > 0 ? targetRatio : 1;
+  let closestValue = candidates[0];
+  let closestDistance = Number.POSITIVE_INFINITY;
+  for (const candidate of candidates) {
+    const ratio = parseAspectRatio(candidate);
+    const distance = Math.abs(Math.log(ratio / safeTargetRatio));
+    if (distance < closestDistance) {
+      closestDistance = distance;
+      closestValue = candidate;
+    }
+  }
+  return closestValue;
+}
+
+function resolveModelResolution(model: ImageModelDefinition, requested: string | undefined): string {
+  if (requested && model.resolutions.some((option) => option.value === requested)) {
+    return requested;
+  }
+  return model.defaultResolution || model.resolutions[0]?.value || '2K';
+}
+
 export async function runImageGenerationNodes(
   nodeIds: string[],
   options: Pick<RunImageGenerationNodeOptions, 'assertCurrent'> = {}
@@ -125,7 +155,6 @@ export async function runImageGenerationNodes(
   options.assertCurrent?.();
   const uniqueNodeIds = [...new Set(nodeIds)];
   const diagnostics = getRuntimeDiagnostics();
-  const providerSetup = new Map<string, Promise<void>>();
   let submissionStarted = false;
   const runs = await Promise.all(uniqueNodeIds.map(async (sourceNodeId) => {
     try {
@@ -133,7 +162,6 @@ export async function runImageGenerationNodes(
         status: 'started' as const,
         ...await runImageGenerationNode(sourceNodeId, {
           diagnostics,
-          providerSetup,
           assertCurrent: options.assertCurrent,
           onSubmissionStarting: () => {
             submissionStarted = true;
@@ -213,6 +241,22 @@ export async function runImageGenerationNode(
         : [];
     });
     const referenceImages = workflowInputs.referenceImages;
+    if (referenceImages.length > 0 && configuredModel.supportsEdit === false) {
+      throw new ImageGenerationRunError(
+        'EDIT_UNSUPPORTED',
+        'The selected image model does not support reference image editing.'
+      );
+    }
+    if (
+      typeof configuredModel.maxReferenceImages === 'number'
+      && referenceImages.length > configuredModel.maxReferenceImages
+    ) {
+      throw new ImageGenerationRunError(
+        'TOO_MANY_REFERENCE_IMAGES',
+        `The selected image model supports at most ${configuredModel.maxReferenceImages} reference images.`
+      );
+    }
+
     const localPrompt = materializeImageReferencePrompt(
       sourceNode.data.prompt ?? '',
       referenceImageSnapshot
@@ -228,29 +272,15 @@ export async function runImageGenerationNode(
     }
     const prompt = buildImageReferenceModelPrompt(userPrompt, referenceImageSnapshot);
 
-    const providerRuntime = resolveImageProviderRuntime(configuredModel.providerId, {
-      openAiImageApi: settings.openAiImageApi,
-      chaomoImageApi: settings.chaomoImageApi,
-      customImageApis: settings.customImageApis,
-    });
-    if (!providerRuntime.apiKey) {
-      throw new ImageGenerationRunError(
-        'API_KEY_REQUIRED',
-        `The image provider ${configuredModel.providerId} has no API key.`
-      );
-    }
-
-    const selectedResolution = resolveImageGenerationResolution(sourceNode.data.size);
-    const requestResolution = configuredModel.resolveRequest({
-      referenceImageCount: referenceImages.length,
-    });
+    const selectedResolution = resolveModelResolution(configuredModel, sourceNode.data.size);
     const outputCount = options.targetResultNodeIds?.length
       ? options.targetResultNodeIds.length as ImageOutputCount
       : sourceNode.data.outputCount ?? DEFAULT_IMAGE_OUTPUT_COUNT;
     const effectiveExtraParams = { ...(sourceNode.data.extraParams ?? {}) };
     const resolvedRequestAspectRatio = await resolveRequestAspectRatio(
       sourceNode.data.requestAspectRatio,
-      referenceImages
+      referenceImages,
+      configuredModel
     );
     const generationStartedAt = Date.now();
     const generationDurationMs = configuredModel.expectedDurationMs ?? 60_000;
@@ -259,9 +289,9 @@ export async function runImageGenerationNode(
 
     const buildDebugContext = (outputIndex: number): GenerationDebugContext => ({
       sourceType: 'imageEdit',
-      providerId: configuredModel.providerId,
-      requestModel: requestResolution.requestModel,
-      requestSize: selectedResolution.value,
+      modelName: configuredModel.displayName,
+      requestModel: configuredModel.id,
+      requestSize: selectedResolution,
       requestAspectRatio: resolvedRequestAspectRatio,
       prompt,
       extraParams: effectiveExtraParams,
@@ -310,12 +340,18 @@ export async function runImageGenerationNode(
         addEdge: latestCanvas.addEdge,
       });
       const generationRecord = buildGenerationRecord({
-        prompt: sourceNode.data.prompt ?? '', displayPrompt: userPrompt,
-        modelId: configuredModel.id, modelName: configuredModel.displayName,
-        providerName: getModelProvider(configuredModel.providerId, configuredModel.providerName).name,
-        size: selectedResolution.value as ImageSize, requestAspectRatio: sourceNode.data.requestAspectRatio ?? AUTO_REQUEST_ASPECT_RATIO,
-        resolvedAspectRatio: resolvedRequestAspectRatio, outputCount,
-        extraParams: effectiveExtraParams, referenceImageCount: referenceImages.length, createdAt: generationStartedAt,
+        prompt: sourceNode.data.prompt ?? '',
+        displayPrompt: userPrompt,
+        modelId: configuredModel.id,
+        modelName: configuredModel.displayName,
+        providerName: '',
+        size: selectedResolution as ImageSize,
+        requestAspectRatio: sourceNode.data.requestAspectRatio ?? AUTO_REQUEST_ASPECT_RATIO,
+        resolvedAspectRatio: resolvedRequestAspectRatio,
+        outputCount,
+        extraParams: effectiveExtraParams,
+        referenceImageCount: referenceImages.length,
+        createdAt: generationStartedAt,
       });
       resultNodes.forEach(({ nodeId }) => latestCanvas.updateNodeDataWithoutHistory(nodeId, { generationRecord }));
       assertAuthorized(
@@ -342,39 +378,18 @@ export async function runImageGenerationNode(
         ));
       });
     };
-    const setupKey = configuredModel.providerId;
-    let setup = options.providerSetup?.get(setupKey);
-    if (!setup) {
-      setup = canvasAiGateway.setApiKey(
-        providerRuntime.backendProviderId,
-        providerRuntime.apiKey
-      );
-      options.providerSetup?.set(setupKey, setup);
-    }
 
     try {
-      await setup;
-    } catch (error) {
-      ensureResultNodes();
-      markPendingSubmissionsFailed(error);
-      return {
-        sourceNodeId,
-        resultNodeIds: resultNodes.map((resultNode) => resultNode.nodeId),
-        submissions,
-      };
-    }
-
-    try {
-      const projectId = useProjectStore.getState().getCurrentProject()?.id;
+      const projectState = useProjectStore.getState();
+      const projectId = projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
       await canvasAiGateway.submitGenerateImageJobs({
+        publicModelId: configuredModel.id,
         prompt,
-        model: requestResolution.requestModel,
-        size: selectedResolution.value,
+        resolution: selectedResolution,
         aspectRatio: resolvedRequestAspectRatio,
         referenceImages,
-        extraParams: effectiveExtraParams,
-        providerConfig: providerRuntime.providerConfig,
-        projectId,
+        outputScope: { type: 'project', project_id: projectId },
+        extraParams: Object.keys(effectiveExtraParams).length > 0 ? effectiveExtraParams : undefined,
       }, outputCount, (submission, submissionIndex) => {
         const resultNode = resultNodes[submissionIndex];
         if (!resultNode) {
@@ -385,11 +400,8 @@ export async function runImageGenerationNode(
           useCanvasStore.getState().updateNodeData(nodeId, {
             generationJobId: submission.jobId,
             generationSourceType: 'imageEdit',
-            generationProviderId: configuredModel.providerId,
-            generationProviderName: getModelProvider(
-              configuredModel.providerId,
-              configuredModel.providerName
-            ).name,
+            generationProviderId: null,
+            generationProviderName: null,
             generationModelName: configuredModel.displayName,
             generationClientSessionId: CURRENT_RUNTIME_SESSION_ID,
             generationDebugContext: buildDebugContext(outputIndex),
@@ -435,19 +447,28 @@ export function buildAiResultNodeTitle(sourceTitle: string, fallbackTitle: strin
 
 async function resolveRequestAspectRatio(
   requestedAspectRatio: string | undefined,
-  referenceImages: string[]
+  referenceImages: string[],
+  model: ImageModelDefinition
 ): Promise<string> {
-  if (requestedAspectRatio && requestedAspectRatio !== AUTO_REQUEST_ASPECT_RATIO) {
+  const allowedRatios = model.aspectRatios.map((option) => option.value);
+  if (
+    requestedAspectRatio
+    && requestedAspectRatio !== AUTO_REQUEST_ASPECT_RATIO
+    && (allowedRatios.length === 0 || allowedRatios.includes(requestedAspectRatio))
+  ) {
     return requestedAspectRatio;
   }
+  if (requestedAspectRatio && requestedAspectRatio !== AUTO_REQUEST_ASPECT_RATIO) {
+    return model.defaultAspectRatio || allowedRatios[0] || '1:1';
+  }
   if (referenceImages.length === 0) {
-    return pickClosestImageGenerationAspectRatio(1);
+    return model.defaultAspectRatio || pickClosestModelAspectRatio(1, model);
   }
   try {
     const sourceAspectRatio = await detectAspectRatio(referenceImages[0]);
-    return pickClosestImageGenerationAspectRatio(parseAspectRatio(sourceAspectRatio));
+    return pickClosestModelAspectRatio(parseAspectRatio(sourceAspectRatio), model);
   } catch {
-    return pickClosestImageGenerationAspectRatio(1);
+    return model.defaultAspectRatio || pickClosestModelAspectRatio(1, model);
   }
 }
 
@@ -473,7 +494,8 @@ function markFailedSubmission(
     errorDetails: failure.resolvedError.details,
     errorReport: buildGenerationErrorReport({
       errorMessage: failure.resolvedError.message,
-      errorDetails: failure.resolvedError.details,
+      errorCode: failure.errorCode,
+      errorDetails: failure.errorCode ? undefined : failure.resolvedError.details,
       context: debugContext,
     }),
   };

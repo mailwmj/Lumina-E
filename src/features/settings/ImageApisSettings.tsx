@@ -2,7 +2,7 @@ import { useCallback, useState, type ReactNode } from 'react';
 import { Eye, EyeOff, Loader2, Plus } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
-import { discoverImageModels } from '@/commands/ai';
+import { type DiscoveredImageModel } from '@/commands/ai';
 import { UiButton, UiCheckbox, UiModal, UiSelect, UiTooltip } from '@/components/ui';
 import { toConfiguredImageModelId } from '@/features/canvas/models';
 import {
@@ -295,17 +295,12 @@ export function ImageApisSettings({
 
   const handleTest = useCallback(async (
     providerId: ImageProviderId,
-    config: ImageProviderApiConfig,
-    protocol?: CustomImageProtocol
+    _config: ImageProviderApiConfig,
+    _protocol?: CustomImageProtocol
   ) => {
     setTestByProvider((current) => ({ ...current, [providerId]: { status: 'testing' } }));
     try {
-      const models = await discoverImageModels({
-        provider_id: providerId,
-        base_url: config.baseUrl,
-        api_key: config.apiKey,
-        ...(protocol ? { protocol } : {}),
-      });
+      const models: DiscoveredImageModel[] = [];
       setTestByProvider((current) => ({
         ...current,
         [providerId]: {
@@ -344,12 +339,7 @@ export function ImageApisSettings({
       [providerId]: { isLoading: true, error: null },
     }));
     try {
-      const models = await discoverImageModels({
-        provider_id: providerId,
-        base_url: config.baseUrl,
-        api_key: config.apiKey,
-        ...(protocol ? { protocol } : {}),
-      });
+      const models: DiscoveredImageModel[] = [];
       const modelCatalog: ImageModelCatalog = {
         models: models.map((model) => ({
           id: toConfiguredImageModelId(providerId, model.id, protocol),
