@@ -1,0 +1,107 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import type { PublicModel } from '@/commands/managed';
+import {
+  listConfiguredImageModels,
+  type ImageModelSettings,
+} from '@/features/canvas/models/availableModels';
+import { useManagedCatalogStore } from './managedCatalogStore';
+import { MANAGED_PROVIDER_ID, mapManagedModelToImageDefinition } from './managedModelMapping';
+
+function createEmptySettings(): ImageModelSettings {
+  return {
+    openAiImageApi: {
+      apiKey: '',
+      baseUrl: '',
+      modelCatalog: null,
+      selectedModelIds: [],
+    },
+    chaomoImageApi: {
+      apiKey: '',
+      baseUrl: '',
+      modelCatalog: null,
+      selectedModelIds: [],
+    },
+    customImageApis: [],
+    lastImageModelSelection: null,
+  };
+}
+
+describe('managedModelMapping and availableModels integration', () => {
+  afterEach(() => {
+    useManagedCatalogStore.getState().clear();
+  });
+
+  it('maps options.aspect_ratios=["1:1"] to an image definition with only 1:1 and managed providerId', () => {
+    const model: PublicModel = {
+      public_model_id: 'studio-square-v1',
+      display_name: 'Studio Square',
+      capability: 'image',
+      sort_order: 1,
+      supports_edit: true,
+      max_reference_images: 2,
+      options: {
+        aspect_ratios: ['1:1'],
+        resolutions: ['2K'],
+        default_aspect_ratio: '1:1',
+        default_resolution: '2K',
+      },
+    };
+
+    const mapped = mapManagedModelToImageDefinition(model);
+    expect(mapped.id).toBe('studio-square-v1');
+    expect(mapped.displayName).toBe('Studio Square');
+    expect(mapped.providerId).toBe(MANAGED_PROVIDER_ID);
+    expect(mapped.aspectRatios).toEqual([{ value: '1:1', label: '1:1' }]);
+    expect(mapped.defaultAspectRatio).toBe('1:1');
+    expect(mapped.resolutions).toEqual([{ value: '2K', label: '2K' }]);
+    expect(mapped.defaultResolution).toBe('2K');
+    expect(mapped.resolveRequest({ referenceImageCount: 0 }).requestModel).toBe('studio-square-v1');
+    expect(mapped.resolveRequest({ referenceImageCount: 2 }).requestModel).toBe('studio-square-v1');
+  });
+
+  it('adds only the 2 image models when managed catalog has 2 image models and 1 text model', () => {
+    const settings = createEmptySettings();
+    const beforeCount = listConfiguredImageModels(settings).length;
+    expect(beforeCount).toBe(0);
+
+    useManagedCatalogStore.getState().setModels([
+      {
+        public_model_id: 'studio-img-1',
+        display_name: 'Studio Image 1',
+        capability: 'image',
+        sort_order: 1,
+        options: {
+          aspect_ratios: ['1:1', '16:9'],
+          resolutions: ['1K', '2K'],
+          default_aspect_ratio: '16:9',
+          default_resolution: '2K',
+        },
+      },
+      {
+        public_model_id: 'studio-text-1',
+        display_name: 'Studio Text 1',
+        capability: 'text',
+        sort_order: 2,
+        supports_vision: true,
+        supports_tools: true,
+      },
+      {
+        public_model_id: 'studio-img-2',
+        display_name: 'Studio Image 2',
+        capability: 'image',
+        sort_order: 3,
+        options: {
+          aspect_ratios: ['1:1'],
+          resolutions: ['4K'],
+          default_aspect_ratio: '1:1',
+          default_resolution: '4K',
+        },
+      },
+    ]);
+
+    const models = listConfiguredImageModels(settings);
+    expect(models).toHaveLength(beforeCount + 2);
+    expect(models.map((m) => m.id)).toEqual(['studio-img-1', 'studio-img-2']);
+    expect(models.every((m) => m.providerId === MANAGED_PROVIDER_ID)).toBe(true);
+  });
+});

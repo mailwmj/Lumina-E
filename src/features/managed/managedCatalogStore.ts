@@ -1,0 +1,75 @@
+import { create } from 'zustand';
+import {
+  extractManagedError,
+  managedCatalog,
+  type ManagedError,
+  type PublicModel,
+} from '@/commands/managed';
+
+interface ManagedCatalogState {
+  models: PublicModel[];
+  loading: boolean;
+  error: ManagedError | null;
+  setModels: (models: PublicModel[]) => void;
+  load: (isCurrent?: () => boolean) => Promise<PublicModel[]>;
+  clear: () => void;
+}
+
+function sortModels(models: PublicModel[]): PublicModel[] {
+  return [...models].sort((a, b) => a.sort_order - b.sort_order);
+}
+
+const SESSION_CLEARING_CODES = new Set([
+  'auth_expired',
+  'account_disabled',
+  'enterprise_suspended',
+  'enterprise_expired',
+]);
+
+let catalogVersion = 0;
+
+export const useManagedCatalogStore = create<ManagedCatalogState>((set, get) => ({
+  models: [],
+  loading: false,
+  error: null,
+  setModels: (models) => {
+    catalogVersion += 1;
+    set({ models: sortModels(models), loading: false, error: null });
+  },
+  load: async (isCurrent) => {
+    const requestVersion = ++catalogVersion;
+    set({ loading: true, error: null });
+    try {
+      const models = sortModels(await managedCatalog());
+      if (requestVersion !== catalogVersion) {
+        return get().models;
+      }
+      if (isCurrent && !isCurrent()) {
+        set({ loading: false });
+        return get().models;
+      }
+      set({ models, loading: false, error: null });
+      return models;
+    } catch (rawError) {
+      if (requestVersion !== catalogVersion) {
+        return get().models;
+      }
+      if (isCurrent && !isCurrent()) {
+        set({ loading: false });
+        return get().models;
+      }
+      const managedError = extractManagedError(rawError);
+      set((state) => ({
+        models:
+          managedError && SESSION_CLEARING_CODES.has(managedError.code) ? [] : state.models,
+        loading: false,
+        error: managedError,
+      }));
+      throw rawError;
+    }
+  },
+  clear: () => {
+    catalogVersion += 1;
+    set({ models: [], loading: false, error: null });
+  },
+}));

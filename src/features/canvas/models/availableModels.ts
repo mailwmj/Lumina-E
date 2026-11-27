@@ -18,6 +18,9 @@ import {
   CUSTOM_IMAGE_PROVIDER_ID_PREFIX,
   isCustomImageProviderId,
 } from '@/stores/settingsStore';
+import type { PublicModel } from '@/commands/managed';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { mapManagedModelToImageDefinition } from '@/features/managed/managedModelMapping';
 
 const GENERIC_ASPECT_RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'] as const;
 const GENERIC_RESOLUTIONS = ['1K', '2K', '4K'] as const;
@@ -45,6 +48,7 @@ export interface ImageModelSettings {
   chaomoImageApi: ChaomoImageApiConfig;
   customImageApis: CustomImageApiConfig[];
   lastImageModelSelection?: ImageModelSelection | null;
+  managedModels?: PublicModel[];
 }
 
 function providerConfigFor(
@@ -193,6 +197,15 @@ export function listConfiguredImageModels(settings: ImageModelSettings): ImageMo
           : configuredModel
       );
     });
+  });
+
+  const managedModels = settings.managedModels ?? useManagedCatalogStore.getState().models;
+  managedModels.forEach((model) => {
+    if (model.capability !== 'image' || seenModelIds.has(model.public_model_id)) {
+      return;
+    }
+    seenModelIds.add(model.public_model_id);
+    models.push(mapManagedModelToImageDefinition(model));
   });
 
   return models;

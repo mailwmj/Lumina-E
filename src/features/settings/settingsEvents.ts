@@ -1,6 +1,7 @@
 import type { SettingsProviderKind } from '@/features/settings/application/settingsHealth';
 
 export type SettingsCategory =
+  | 'account'
   | 'overview'
   | 'services'
   | 'generation'

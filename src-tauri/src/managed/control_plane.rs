@@ -1,0 +1,476 @@
+use crate::managed::secret::Secret;
+use crate::managed::types::{
+    Adapter, ControlPlaneErrorEnvelope, ManagedError, ManagedErrorCode, RuntimeConfigResponse,
+    TokensResponse,
+};
+use reqwest::header::{HeaderValue, AUTHORIZATION, CACHE_CONTROL};
+use reqwest::StatusCode;
+use serde::Serialize;
+use std::time::Duration;
+use tracing::{info, warn};
+
+pub const DEFAULT_CONTROL_PLANE_URL: &str = "https://luminae.wmj.lol";
+const CLIENT_API_PREFIX: &str = "/api/v1/client";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Pure resolver for the control plane base URL.
+/// When `is_release` is `true` (corresponding to `cfg!(not(debug_assertions))`),
+/// `runtime_override` is strictly ignored so release builds cannot be redirected at runtime.
+pub fn resolve_control_plane_base_url_with(
+    compile_time_url: Option<&str>,
+    runtime_override: Option<&str>,
+    is_release: bool,
+) -> String {
+    let selected = if !is_release {
+        runtime_override
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                compile_time_url
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            })
+    } else {
+        compile_time_url
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+    .unwrap_or(DEFAULT_CONTROL_PLANE_URL);
+
+    selected.trim_end_matches('/').to_string()
+}
+
+pub fn resolve_control_plane_base_url() -> String {
+    let compile_time = option_env!("LUMINA_CONTROL_PLANE_URL");
+    #[cfg(debug_assertions)]
+    let runtime_override = std::env::var("LUMINA_CONTROL_PLANE_URL").ok();
+    #[cfg(not(debug_assertions))]
+    let runtime_override: Option<String> = None;
+
+    resolve_control_plane_base_url_with(
+        compile_time,
+        runtime_override.as_deref(),
+        cfg!(not(debug_assertions)),
+    )
+}
+
+#[derive(Debug)]
+pub(crate) enum AuthedCallError {
+    AccessUnauthorized,
+    Managed(ManagedError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogoutOutcome {
+    Completed,
+    AccessUnauthorized,
+}
+
+#[derive(Clone)]
+pub(crate) struct ControlPlaneClient {
+    http: reqwest::Client,
+    base_url: String,
+}
+
+#[derive(Serialize)]
+struct LoginBody<'a> {
+    username: &'a str,
+    password: &'a str,
+}
+
+#[derive(Serialize)]
+struct RefreshBody<'a> {
+    refresh_token: &'a str,
+}
+
+#[derive(Serialize)]
+struct ChangePasswordBody<'a> {
+    current_password: &'a str,
+    new_password: &'a str,
+}
+
+fn bearer_header(token: &Secret) -> Result<HeaderValue, ManagedError> {
+    let mut value = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+        .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::AuthExpired))?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+async fn read_error_code(response: reqwest::Response) -> Option<String> {
+    response
+        .json::<ControlPlaneErrorEnvelope>()
+        .await
+        .ok()
+        .map(|envelope| envelope.error.code)
+}
+
+fn map_forbidden_code(wire_code: Option<&str>, allow_password_change_required: bool) -> ManagedError {
+    let code = match wire_code {
+        Some("password_change_required") if allow_password_change_required => {
+            ManagedErrorCode::PasswordChangeRequired
+        }
+        Some("enterprise_suspended") => ManagedErrorCode::EnterpriseSuspended,
+        Some("enterprise_expired") => ManagedErrorCode::EnterpriseExpired,
+        Some("account_disabled") | _ => ManagedErrorCode::AccountDisabled,
+    };
+    ManagedError::non_retryable(code)
+}
+
+fn map_transport_error(event: &'static str, error: &reqwest::Error) -> ManagedError {
+    let kind = if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else {
+        "request"
+    };
+    let err = ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable);
+    warn!(
+        event = event,
+        kind = kind,
+        code = err.code.as_str(),
+        "managed control plane transport error"
+    );
+    err
+}
+
+impl ControlPlaneClient {
+    pub(crate) fn new(base_url: String) -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("failed to build control plane HTTP client");
+        Self {
+            http,
+            base_url: base_url.trim_end_matches('/').to_string(),
+        }
+    }
+
+    fn endpoint(&self, path: &str) -> String {
+        format!("{}{}{}", self.base_url, CLIENT_API_PREFIX, path)
+    }
+
+    pub(crate) async fn login(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<TokensResponse, ManagedError> {
+        const EVENT: &str = "managed.control_plane.login";
+        let response = self
+            .http
+            .post(self.endpoint("/auth/login"))
+            .json(&LoginBody { username, password })
+            .send()
+            .await
+            .map_err(|err| map_transport_error(EVENT, &err))?;
+
+        let status = response.status();
+        if status.is_success() {
+            info!(event = EVENT, status = status.as_u16(), "managed login ok");
+            return response.json::<TokensResponse>().await.map_err(|_| {
+                let err = ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable);
+                warn!(
+                    event = EVENT,
+                    status = status.as_u16(),
+                    code = err.code.as_str(),
+                    "managed login decode failed"
+                );
+                err
+            });
+        }
+
+        let wire_code = read_error_code(response).await;
+        let err = match status {
+            StatusCode::UNAUTHORIZED => {
+                ManagedError::non_retryable(ManagedErrorCode::InvalidCredentials)
+            }
+            StatusCode::FORBIDDEN => map_forbidden_code(wire_code.as_deref(), false),
+            StatusCode::BAD_REQUEST => {
+                if wire_code.as_deref() == Some("invalid_credentials") {
+                    ManagedError::non_retryable(ManagedErrorCode::InvalidCredentials)
+                } else {
+                    ManagedError::non_retryable(ManagedErrorCode::InvalidInput)
+                }
+            }
+            StatusCode::TOO_MANY_REQUESTS => ManagedError::retryable(ManagedErrorCode::RateLimited),
+            _ => ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable),
+        };
+        warn!(
+            event = EVENT,
+            status = status.as_u16(),
+            code = err.code.as_str(),
+            "managed login failed"
+        );
+        Err(err)
+    }
+
+    pub(crate) async fn refresh(
+        &self,
+        refresh_token: &Secret,
+    ) -> Result<TokensResponse, ManagedError> {
+        const EVENT: &str = "managed.control_plane.refresh";
+        let response = self
+            .http
+            .post(self.endpoint("/auth/refresh"))
+            .json(&RefreshBody {
+                refresh_token: refresh_token.expose(),
+            })
+            .send()
+            .await
+            .map_err(|err| map_transport_error(EVENT, &err))?;
+
+        let status = response.status();
+        if status.is_success() {
+            info!(event = EVENT, status = status.as_u16(), "managed refresh ok");
+            return response.json::<TokensResponse>().await.map_err(|_| {
+                let err = ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable);
+                warn!(
+                    event = EVENT,
+                    status = status.as_u16(),
+                    code = err.code.as_str(),
+                    "managed refresh decode failed"
+                );
+                err
+            });
+        }
+
+        let wire_code = read_error_code(response).await;
+        let err = match status {
+            StatusCode::UNAUTHORIZED => ManagedError::non_retryable(ManagedErrorCode::AuthExpired),
+            StatusCode::FORBIDDEN => map_forbidden_code(wire_code.as_deref(), false),
+            StatusCode::TOO_MANY_REQUESTS => ManagedError::retryable(ManagedErrorCode::RateLimited),
+            _ => ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable),
+        };
+        warn!(
+            event = EVENT,
+            status = status.as_u16(),
+            code = err.code.as_str(),
+            "managed refresh failed"
+        );
+        Err(err)
+    }
+
+    pub(crate) async fn change_password(
+        &self,
+        access_token: &Secret,
+        current_password: &str,
+        new_password: &str,
+    ) -> Result<TokensResponse, AuthedCallError> {
+        const EVENT: &str = "managed.control_plane.change_password";
+        let auth = bearer_header(access_token).map_err(AuthedCallError::Managed)?;
+        let response = self
+            .http
+            .post(self.endpoint("/auth/change-password"))
+            .header(AUTHORIZATION, auth)
+            .json(&ChangePasswordBody {
+                current_password,
+                new_password,
+            })
+            .send()
+            .await
+            .map_err(|err| AuthedCallError::Managed(map_transport_error(EVENT, &err)))?;
+
+        let status = response.status();
+        if status.is_success() {
+            info!(
+                event = EVENT,
+                status = status.as_u16(),
+                "managed change_password ok"
+            );
+            return response.json::<TokensResponse>().await.map_err(|_| {
+                let err = ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable);
+                warn!(
+                    event = EVENT,
+                    status = status.as_u16(),
+                    code = err.code.as_str(),
+                    "managed change_password decode failed"
+                );
+                AuthedCallError::Managed(err)
+            });
+        }
+
+        let wire_code = read_error_code(response).await;
+        if status == StatusCode::UNAUTHORIZED {
+            if wire_code.as_deref() == Some("wrong_password") {
+                let err = ManagedError::non_retryable(ManagedErrorCode::WrongPassword);
+                warn!(
+                    event = EVENT,
+                    status = status.as_u16(),
+                    code = err.code.as_str(),
+                    "managed change_password rejected"
+                );
+                return Err(AuthedCallError::Managed(err));
+            }
+            warn!(
+                event = EVENT,
+                status = status.as_u16(),
+                code = ManagedErrorCode::AuthExpired.as_str(),
+                "managed change_password access unauthorized"
+            );
+            return Err(AuthedCallError::AccessUnauthorized);
+        }
+
+        let err = match status {
+            StatusCode::BAD_REQUEST => {
+                if wire_code.as_deref() == Some("weak_password") {
+                    ManagedError::non_retryable(ManagedErrorCode::WeakPassword)
+                } else {
+                    ManagedError::non_retryable(ManagedErrorCode::InvalidInput)
+                }
+            }
+            StatusCode::FORBIDDEN => map_forbidden_code(wire_code.as_deref(), false),
+            StatusCode::TOO_MANY_REQUESTS => ManagedError::retryable(ManagedErrorCode::RateLimited),
+            _ => ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable),
+        };
+        warn!(
+            event = EVENT,
+            status = status.as_u16(),
+            code = err.code.as_str(),
+            "managed change_password failed"
+        );
+        Err(AuthedCallError::Managed(err))
+    }
+
+    pub(crate) async fn logout(&self, access_token: &Secret) -> LogoutOutcome {
+        const EVENT: &str = "managed.control_plane.logout";
+        let Ok(auth) = bearer_header(access_token) else {
+            return LogoutOutcome::Completed;
+        };
+        match self
+            .http
+            .post(self.endpoint("/auth/logout"))
+            .header(AUTHORIZATION, auth)
+            .send()
+            .await
+        {
+            Ok(response) => {
+                let status = response.status();
+                if status == StatusCode::UNAUTHORIZED {
+                    let _ = read_error_code(response).await;
+                    warn!(
+                        event = EVENT,
+                        status = status.as_u16(),
+                        code = ManagedErrorCode::AuthExpired.as_str(),
+                        "managed logout access unauthorized"
+                    );
+                    return LogoutOutcome::AccessUnauthorized;
+                }
+                info!(
+                    event = EVENT,
+                    status = status.as_u16(),
+                    "managed logout request completed"
+                );
+                LogoutOutcome::Completed
+            }
+            Err(err) => {
+                let _ = map_transport_error(EVENT, &err);
+                LogoutOutcome::Completed
+            }
+        }
+    }
+
+    pub(crate) async fn runtime_config(
+        &self,
+        access_token: &Secret,
+    ) -> Result<RuntimeConfigResponse, AuthedCallError> {
+        const EVENT: &str = "managed.control_plane.runtime_config";
+        let auth = bearer_header(access_token).map_err(AuthedCallError::Managed)?;
+        let url = format!(
+            "{}?adapters={}",
+            self.endpoint("/runtime-config"),
+            Adapter::query_value()
+        );
+        let response = self
+            .http
+            .get(url)
+            .header(AUTHORIZATION, auth)
+            .header(CACHE_CONTROL, HeaderValue::from_static("no-store"))
+            .send()
+            .await
+            .map_err(|err| AuthedCallError::Managed(map_transport_error(EVENT, &err)))?;
+
+        let status = response.status();
+        if status.is_success() {
+            info!(
+                event = EVENT,
+                status = status.as_u16(),
+                "managed runtime_config ok"
+            );
+            return response.json::<RuntimeConfigResponse>().await.map_err(|_| {
+                let err = ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable);
+                warn!(
+                    event = EVENT,
+                    status = status.as_u16(),
+                    code = err.code.as_str(),
+                    "managed runtime_config decode failed"
+                );
+                AuthedCallError::Managed(err)
+            });
+        }
+
+        if status == StatusCode::UNAUTHORIZED {
+            let _ = read_error_code(response).await;
+            warn!(
+                event = EVENT,
+                status = status.as_u16(),
+                code = ManagedErrorCode::AuthExpired.as_str(),
+                "managed runtime_config access unauthorized"
+            );
+            return Err(AuthedCallError::AccessUnauthorized);
+        }
+
+        let wire_code = read_error_code(response).await;
+        let err = match status {
+            StatusCode::FORBIDDEN => map_forbidden_code(wire_code.as_deref(), true),
+            StatusCode::TOO_MANY_REQUESTS => ManagedError::retryable(ManagedErrorCode::RateLimited),
+            _ => ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable),
+        };
+        warn!(
+            event = EVENT,
+            status = status.as_u16(),
+            code = err.code.as_str(),
+            "managed runtime_config failed"
+        );
+        Err(AuthedCallError::Managed(err))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_plane_url_ignores_runtime_override_in_release_mode() {
+        assert_eq!(
+            resolve_control_plane_base_url_with(None, Some("http://evil.invalid"), true),
+            DEFAULT_CONTROL_PLANE_URL
+        );
+        assert_eq!(
+            resolve_control_plane_base_url_with(
+                Some("https://corp.example/"),
+                Some("http://evil.invalid"),
+                true
+            ),
+            "https://corp.example"
+        );
+        assert_eq!(
+            resolve_control_plane_base_url_with(None, Some("http://127.0.0.1:9999/"), false),
+            "http://127.0.0.1:9999"
+        );
+        assert_eq!(
+            resolve_control_plane_base_url_with(
+                Some("https://corp.example"),
+                Some("http://127.0.0.1:9999"),
+                false
+            ),
+            "http://127.0.0.1:9999"
+        );
+        assert_eq!(
+            resolve_control_plane_base_url_with(None, None, false),
+            DEFAULT_CONTROL_PLANE_URL
+        );
+    }
+}

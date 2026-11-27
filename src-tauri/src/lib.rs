@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod canvas_agent;
 pub mod commands;
+pub mod managed;
 pub mod session;
 pub mod storage;
 
@@ -17,8 +18,9 @@ use commands::logging;
 use commands::project_state;
 use commands::system;
 use commands::storage as storage_commands;
+use commands::text as text_commands;
 use commands::update;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -153,6 +155,14 @@ pub fn run() {
             let session_id = session::SessionId::new();
             info!("session_id = {}", session_id.0);
             app.manage(session_id);
+            let managed_state = managed::ManagedState::new();
+            let managed_event_handle = app.handle().clone();
+            managed_state.set_session_changed_sink(std::sync::Arc::new(move |event| {
+                if let Err(err) = managed_event_handle.emit(managed::SESSION_CHANGED_EVENT, event) {
+                    warn!("failed to emit managed session changed event: {err}");
+                }
+            }));
+            app.manage(managed_state);
             let canvas_agent_manager = canvas_agent::CanvasAgentManager::new(app.handle());
             if let Some(error) = canvas_agent_manager.startup_error() {
                 warn!("Canvas Agent unavailable: {error}");
@@ -224,12 +234,13 @@ pub fn run() {
             ai_commands::submit_generate_image_job,
             ai_commands::get_generate_image_job,
             ai_commands::retry_generate_image_job,
+            ai_commands::cancel_generate_image_job,
             ai_commands::cancel_video_generation_task,
             ai_commands::generate_image,
             ai_commands::list_models,
-            ai_commands::polish_text,
-            ai_commands::generate_text,
-            ai_commands::test_text_api,
+            text_commands::polish_text,
+            text_commands::generate_text,
+            text_commands::test_text_api,
             project_state::list_project_summaries,
             project_state::get_project_record,
             project_state::upsert_project_record,
@@ -248,6 +259,14 @@ pub fn run() {
             update::check_latest_release_tag,
             logging::append_frontend_log,
             logging::open_log_dir,
+            managed::commands::managed_login,
+            managed::commands::managed_restore,
+            managed::commands::managed_session,
+            managed::commands::managed_logout,
+            managed::commands::managed_change_password,
+            managed::commands::managed_catalog,
+            managed::commands::agent_chat_stream,
+            managed::commands::agent_chat_cancel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

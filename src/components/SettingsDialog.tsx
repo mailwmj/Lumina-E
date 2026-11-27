@@ -6,6 +6,7 @@ import { X } from '@/components/ui/icons';
 import { UI_CONTENT_OVERLAY_INSET_CLASS, UI_DIALOG_TRANSITION_MS } from '@/components/ui/motion';
 import { useDialogTransition } from '@/components/ui/useDialogTransition';
 import { AdvancedSettings } from '@/features/settings/AdvancedSettings';
+import { AccountSettings } from '@/features/managed/AccountSettings';
 import type { SettingsProviderKind } from '@/features/settings/application/settingsHealth';
 import { CanvasAppearanceSettings } from '@/features/settings/CanvasAppearanceSettings';
 import { ExternalAgentSettings } from '@/features/settings/ExternalAgentSettings';
@@ -25,6 +26,7 @@ interface SettingsDialogProps {
 
 // Grouped by task; `null` draws a divider.
 const NAV_ITEMS: Array<SettingsCategory | null> = [
+  'account',
   'overview',
   null,
   'services',
@@ -135,6 +137,7 @@ export function SettingsDialog({
 
             {/* Without the page header, keep the detail toolbar clear of the close button. */}
             <div className={`ui-scrollbar flex-1 overflow-y-auto pl-6 ${showHeader ? 'pr-6' : 'pr-14'}`}>
+              {activeCategory === 'account' && <AccountSettings onLoggedOut={onClose} />}
               {activeCategory === 'overview' && (
                 <div className="py-5">
                   <SettingsOverview

@@ -10,6 +10,7 @@ pub mod media;
 pub mod project_state;
 pub mod system;
 pub mod storage;
+pub mod text;
 pub mod update;
 
 pub use agent_threads::*;
@@ -21,4 +22,5 @@ pub use media::*;
 pub use project_state::*;
 pub use system::*;
 pub use storage::*;
+pub use text::*;
 pub use update::*;

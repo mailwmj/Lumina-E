@@ -17,6 +17,7 @@ import {
 } from '@/features/canvas/models/availableModels';
 import type { ImageModelDefinition } from '@/features/canvas/models/types';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import {
   resolveFixedCanvasStatus,
   type BatchCropImageItem,
@@ -135,12 +136,14 @@ export function useBatchAiFill({
   const lastBatchAiFillSelection = useSettingsStore((state) => state.lastBatchAiFillSelection);
   const setLastBatchAiFillSelection = useSettingsStore((state) => state.setLastBatchAiFillSelection);
 
+  const managedModels = useManagedCatalogStore((state) => state.models);
   const imageModelSettings = useMemo(() => ({
     openAiImageApi,
     chaomoImageApi,
     customImageApis,
     lastImageModelSelection,
-  }), [chaomoImageApi, customImageApis, lastImageModelSelection, openAiImageApi]);
+    managedModels,
+  }), [chaomoImageApi, customImageApis, lastImageModelSelection, managedModels, openAiImageApi]);
   const models = useMemo(
     () => listConfiguredImageModels(imageModelSettings),
     [imageModelSettings]

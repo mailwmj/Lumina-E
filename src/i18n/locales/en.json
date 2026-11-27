@@ -906,6 +906,7 @@
     "videoApiActive": "Currently Active",
     "noVideoApisConfigured": "No video APIs configured",
     "category": {
+      "account": "Account",
       "overview": "Overview",
       "services": "Model services",
       "generation": "Generation",
@@ -998,5 +999,55 @@
   "errorDialog": {
     "detailsTitle": "Error details",
     "copyReport": "Copy error report"
+  },
+  "managed": {
+    "login": {
+      "title": "Sign in",
+      "username": "Username",
+      "password": "Password",
+      "submit": "Sign in",
+      "submitting": "Signing in..."
+    },
+    "changePassword": {
+      "title": "Change password",
+      "current": "Current password",
+      "new": "New password",
+      "confirm": "Confirm new password",
+      "submit": "Update password",
+      "submitting": "Updating...",
+      "mismatch": "Passwords do not match",
+      "success": "Password updated"
+    },
+    "account": {
+      "enterprise": "Enterprise",
+      "displayName": "Name",
+      "logout": "Sign out"
+    },
+    "session": {
+      "expired": "Session expired. Please sign in again.",
+      "disabled": "Account or enterprise is disabled"
+    },
+    "error": {
+      "auth_expired": "Session expired. Please sign in again.",
+      "account_disabled": "Account is disabled",
+      "password_change_required": "Password change required",
+      "control_plane_unavailable": "Service unavailable. Try again later.",
+      "model_unavailable": "Model unavailable",
+      "route_changed": "Model configuration changed. Please retry.",
+      "rate_limited": "Too many requests. Try again later.",
+      "quota_exceeded": "Quota exceeded",
+      "content_filtered": "Content blocked by safety filter",
+      "invalid_input": "Invalid input",
+      "upstream_timeout": "Request timed out. Try again later.",
+      "upstream_error": "Service error. Try again later.",
+      "download_failed": "Download failed",
+      "cancelled": "Cancelled",
+      "invalid_credentials": "Invalid username or password",
+      "enterprise_suspended": "Enterprise account is suspended",
+      "enterprise_expired": "Enterprise subscription has expired",
+      "weak_password": "Password does not meet requirements",
+      "wrong_password": "Current password is incorrect",
+      "unknown": "Operation failed. Try again later."
+    }
   }
 }
