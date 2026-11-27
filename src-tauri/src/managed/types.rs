@@ -132,7 +132,7 @@ pub enum AuthType {
     XGoogApiKey,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Route {
     pub revision: String,
     pub adapter: Adapter,
@@ -142,6 +142,15 @@ pub struct Route {
     pub upstream_model_id: String,
     pub extra_headers: Vec<(String, Secret)>,
     pub request_profile: serde_json::Value,
+}
+
+impl fmt::Debug for Route {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Route")
+            .field("revision", &self.revision)
+            .field("adapter", &self.adapter)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -244,6 +253,7 @@ pub enum SessionChangedReason {
     Expired,
     Disabled,
     PasswordChanged,
+    PasswordChangeRequired,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -461,7 +471,58 @@ mod tests {
         let route_debug = format!("{:?}", route);
         assert!(!route_debug.contains(sentinel_key));
         assert!(!route_debug.contains(sentinel_header));
-        assert!(route_debug.contains("***"));
+        assert!(route_debug.contains("rev-1"));
+    }
+
+    #[test]
+    fn route_and_snapshot_debug_omit_all_upstream_secrets_and_field_names() {
+        let sentinel_key = "test-key-SENTINEL-a6debug";
+        let sentinel_header = "test-hdr-SENTINEL-a6debug";
+        let sentinel_upstream_model = "upstream-model-SENTINEL-a6debug";
+
+        let raw_runtime_model = serde_json::json!({
+            "public_model_id": "studio-image-pro",
+            "display_name": "Studio Image Pro",
+            "capability": "image",
+            "sort_order": 1,
+            "route": {
+                "revision": "rev-a6",
+                "adapter_type": "openai_image",
+                "base_url": "https://upstream.invalid/v1",
+                "auth_type": "bearer",
+                "api_key": sentinel_key,
+                "upstream_model_id": sentinel_upstream_model,
+                "extra_headers": { "x-private": sentinel_header },
+                "request_profile": { "nested_key": sentinel_key }
+            }
+        });
+        let wire: RuntimeConfigModelWire = serde_json::from_value(raw_runtime_model).unwrap();
+        let (_, route) = wire.into_public_and_route().unwrap();
+        let snapshot = RouteSnapshot {
+            route: route.clone(),
+            public_model_id: "studio-image-pro".to_string(),
+            epoch: 7,
+        };
+
+        for debug_output in [format!("{:?}", route), format!("{:?}", snapshot)] {
+            for forbidden in [
+                sentinel_key,
+                sentinel_header,
+                sentinel_upstream_model,
+                "upstream.invalid",
+                "api_key",
+                "base_url",
+                "upstream_model_id",
+                "request_profile",
+            ] {
+                assert!(
+                    !debug_output.contains(forbidden),
+                    "debug output leaked {forbidden}: {debug_output}"
+                );
+            }
+            assert!(debug_output.contains("rev-a6"));
+            assert!(debug_output.contains("OpenaiImage"));
+        }
     }
 
     #[test]
