@@ -68,7 +68,12 @@ export interface PublicSession {
   account: PublicAccount;
 }
 
-export type SessionChangedReason = 'logout' | 'expired' | 'disabled' | 'password_changed';
+export type SessionChangedReason =
+  | 'logout'
+  | 'expired'
+  | 'disabled'
+  | 'password_changed'
+  | 'password_change_required';
 
 export interface SessionChangedEvent {
   reason: SessionChangedReason;

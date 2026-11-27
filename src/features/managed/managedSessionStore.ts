@@ -12,7 +12,12 @@ import {
 } from '@/commands/managed';
 import { useManagedCatalogStore } from './managedCatalogStore';
 
-export type ManagedSessionStatus = 'idle' | 'restoring' | 'authenticated' | 'unauthenticated';
+export type ManagedSessionStatus =
+  | 'idle'
+  | 'restoring'
+  | 'authenticated'
+  | 'password_change_required'
+  | 'unauthenticated';
 
 interface ManagedSessionState {
   session: PublicSession | null;
@@ -27,97 +32,176 @@ interface ManagedSessionState {
   reset: () => void;
 }
 
-async function syncCatalogAfterAuth(
-  session: PublicSession,
-  refreshSession: () => Promise<PublicSession | null>
-): Promise<void> {
-  if (session.account.must_change_password) {
-    useManagedCatalogStore.getState().clear();
-    return;
-  }
-  try {
-    await useManagedCatalogStore.getState().load();
-  } catch (error) {
-    const managedError = extractManagedError(error);
-    if (managedError?.code === 'password_change_required') {
-      await refreshSession();
-    }
-  }
+let sessionGeneration = 0;
+
+function statusForSession(session: PublicSession): ManagedSessionStatus {
+  return session.account.must_change_password ? 'password_change_required' : 'authenticated';
 }
 
-export const useManagedSessionStore = create<ManagedSessionState>((set, get) => ({
-  session: null,
-  status: 'idle',
-  lastSessionReason: null,
+export const useManagedSessionStore = create<ManagedSessionState>((set, get) => {
+  const finalizeAuthSession = async (
+    callGen: number,
+    session: PublicSession
+  ): Promise<PublicSession> => {
+    if (sessionGeneration !== callGen) {
+      return session;
+    }
 
-  restore: async () => {
-    set({ status: 'restoring' });
+    if (session.account.must_change_password) {
+      useManagedCatalogStore.getState().clear();
+      set({ session, status: 'password_change_required', lastSessionReason: null });
+      return session;
+    }
+
     try {
-      const session = await managedRestore();
+      await useManagedCatalogStore.getState().load(() => sessionGeneration === callGen);
+      if (sessionGeneration !== callGen) {
+        return session;
+      }
+      set({ session, status: 'authenticated', lastSessionReason: null });
+      return session;
+    } catch (error) {
+      if (sessionGeneration !== callGen) {
+        return session;
+      }
+      const managedError = extractManagedError(error);
+      if (managedError?.code === 'password_change_required') {
+        const refreshed = await managedSession().catch(() => null);
+        if (sessionGeneration !== callGen) {
+          return session;
+        }
+        const nextSession: PublicSession = refreshed ?? {
+          account: { ...session.account, must_change_password: true },
+        };
+        useManagedCatalogStore.getState().clear();
+        set({
+          session: nextSession,
+          status: 'password_change_required',
+          lastSessionReason: null,
+        });
+        return nextSession;
+      }
+      if (
+        managedError?.code === 'auth_expired' ||
+        managedError?.code === 'account_disabled' ||
+        managedError?.code === 'enterprise_suspended' ||
+        managedError?.code === 'enterprise_expired'
+      ) {
+        useManagedCatalogStore.getState().clear();
+        set({
+          session: null,
+          status: 'unauthenticated',
+          lastSessionReason: managedError.code === 'auth_expired' ? 'expired' : 'disabled',
+        });
+        return session;
+      }
+      set({ session, status: 'authenticated', lastSessionReason: null });
+      return session;
+    }
+  };
+
+  return {
+    session: null,
+    status: 'idle',
+    lastSessionReason: null,
+
+    restore: async () => {
+      const callGen = ++sessionGeneration;
+      set({ status: 'restoring' });
+      try {
+        const session = await managedRestore();
+        if (sessionGeneration !== callGen) {
+          return get().session;
+        }
+        if (!session) {
+          useManagedCatalogStore.getState().clear();
+          set({ session: null, status: 'unauthenticated' });
+          return null;
+        }
+        await finalizeAuthSession(callGen, session);
+        return get().session;
+      } catch {
+        if (sessionGeneration !== callGen) {
+          return get().session;
+        }
+        useManagedCatalogStore.getState().clear();
+        set({ session: null, status: 'unauthenticated' });
+        return null;
+      }
+    },
+
+    login: async (username, password) => {
+      const callGen = ++sessionGeneration;
+      const session = await managedLogin(username, password);
+      return await finalizeAuthSession(callGen, session);
+    },
+
+    changePassword: async (currentPassword, newPassword) => {
+      const callGen = ++sessionGeneration;
+      const session = await managedChangePassword(currentPassword, newPassword);
+      return await finalizeAuthSession(callGen, session);
+    },
+
+    logout: async () => {
+      sessionGeneration += 1;
+      try {
+        await managedLogout();
+      } finally {
+        useManagedCatalogStore.getState().clear();
+        set({ session: null, status: 'unauthenticated', lastSessionReason: null });
+      }
+    },
+
+    refreshSession: async () => {
+      const callGen = sessionGeneration;
+      const session = await managedSession();
+      if (sessionGeneration !== callGen) {
+        return get().session;
+      }
       if (!session) {
         useManagedCatalogStore.getState().clear();
         set({ session: null, status: 'unauthenticated' });
         return null;
       }
-      set({ session, status: 'authenticated', lastSessionReason: null });
-      await syncCatalogAfterAuth(session, get().refreshSession);
-      return get().session;
-    } catch {
+      set({ session, status: statusForSession(session) });
+      return session;
+    },
+
+    handleSessionChanged: (event) => {
+      if (event.reason === 'password_changed') {
+        void get().refreshSession();
+        return;
+      }
+      if (event.reason === 'password_change_required') {
+        sessionGeneration += 1;
+        useManagedCatalogStore.getState().clear();
+        const current = get().session;
+        if (current) {
+          set({
+            session: {
+              account: { ...current.account, must_change_password: true },
+            },
+            status: 'password_change_required',
+            lastSessionReason: null,
+          });
+        } else {
+          void get().refreshSession();
+        }
+        return;
+      }
+      sessionGeneration += 1;
       useManagedCatalogStore.getState().clear();
-      set({ session: null, status: 'unauthenticated' });
-      return null;
-    }
-  },
+      set({
+        session: null,
+        status: 'unauthenticated',
+        lastSessionReason: event.reason,
+      });
+    },
 
-  login: async (username, password) => {
-    const session = await managedLogin(username, password);
-    set({ session, status: 'authenticated', lastSessionReason: null });
-    await syncCatalogAfterAuth(session, get().refreshSession);
-    return get().session ?? session;
-  },
-
-  changePassword: async (currentPassword, newPassword) => {
-    const session = await managedChangePassword(currentPassword, newPassword);
-    set({ session, status: 'authenticated', lastSessionReason: null });
-    await syncCatalogAfterAuth(session, get().refreshSession);
-    return get().session ?? session;
-  },
-
-  logout: async () => {
-    try {
-      await managedLogout();
-    } finally {
+    reset: () => {
+      sessionGeneration += 1;
       useManagedCatalogStore.getState().clear();
-      set({ session: null, status: 'unauthenticated', lastSessionReason: null });
-    }
-  },
-
-  refreshSession: async () => {
-    const session = await managedSession();
-    if (!session) {
-      useManagedCatalogStore.getState().clear();
-      set({ session: null, status: 'unauthenticated' });
-      return null;
-    }
-    set({ session, status: 'authenticated' });
-    return session;
-  },
-
-  handleSessionChanged: (event) => {
-    if (event.reason === 'password_changed') {
-      void get().refreshSession();
-      return;
-    }
-    useManagedCatalogStore.getState().clear();
-    set({
-      session: null,
-      status: 'unauthenticated',
-      lastSessionReason: event.reason,
-    });
-  },
-
-  reset: () => {
-    useManagedCatalogStore.getState().clear();
-    set({ session: null, status: 'idle', lastSessionReason: null });
-  },
-}));
+      set({ session: null, status: 'idle', lastSessionReason: null });
+    },
+  };
+});
