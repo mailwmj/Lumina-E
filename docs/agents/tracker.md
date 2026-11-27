@@ -2,9 +2,11 @@
 
 ## 进行中（2026-11-27）
 
-L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；B3 部署已获同意（等空位）；L6/G 需接入 GitHub Actions 打包。
+L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；L6/G 需接入 GitHub Actions 打包。
 
 ## 最近完成
+
+- B3 部署 → `https://luminae.wmj.lol` 上线；tranapi `main` `4c0fb39`（lead 复核 healthz/admin 头/301/其它站点状态不变）。证书用 webroot（服务器 certbot 无 nginx 插件）。待用户：备份主密钥、创建超管。
 
 - L1b 会话文件持久化 → Lumina-E `main` `9e3c50e`（Carbon APPROVE、Sol 探针 13 项通过，均 fad7ea1；Sol 唯一阻塞为卡片未列 lib.rs 启动接入，lead 改判）。
 
