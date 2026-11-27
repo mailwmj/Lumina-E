@@ -19,7 +19,6 @@ use url::Url;
 use uuid::Uuid;
 use crate::ai::{build_route_headers, resolve_route_path};
 use crate::managed::{ManagedError, ManagedErrorCode, Route};
-use crate::storage::{source::resolve_media_source, tos};
 
 const STORYBOARD_METADATA_PNG_TEXT_KEY: &str = "StoryboardCopilotMetadata";
 const DEFAULT_NODE_PREVIEW_MAX_DIMENSION: u32 = 1_024;
@@ -2820,59 +2819,6 @@ pub async fn save_image_source_to_directory(
 }
 
 #[tauri::command]
-pub async fn save_image_source_to_app_debug_dir(
-    app: AppHandle,
-    source: String,
-    category: Option<String>,
-    suggested_file_name: Option<String>,
-) -> Result<String, String> {
-    let trimmed_source = source.trim();
-    if trimmed_source.is_empty() {
-        return Err("Image source is empty".to_string());
-    }
-
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data dir: {}", e))?;
-    let normalized_category = sanitize_file_stem(category.as_deref().unwrap_or("grid"));
-    let target_dir = app_data_dir.join("debug").join(normalized_category);
-    let target_dir = tauri::async_runtime::spawn_blocking(move || {
-        std::fs::create_dir_all(&target_dir)
-            .map_err(|e| format!("Failed to create app debug dir: {}", e))?;
-        Ok::<_, String>(target_dir)
-    })
-    .await
-    .map_err(|error| format!("Image debug directory task failed: {error}"))??;
-
-    let (bytes, extension) = resolve_source_bytes(trimmed_source).await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let now_millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| format!("Failed to resolve current time: {}", e))?
-            .as_millis();
-        let stem = sanitize_file_stem(suggested_file_name.as_deref().unwrap_or(""));
-        let default_stem = if stem == "storyboard-image" {
-            format!("debug-{}", now_millis)
-        } else {
-            stem
-        };
-        let output_path = ensure_unique_path(target_dir.join(format!(
-            "{}.{}",
-            default_stem,
-            normalize_extension(&extension)
-        )));
-
-        std::fs::write(&output_path, bytes)
-            .map_err(|e| format!("Failed to save image to app debug dir: {}", e))?;
-
-        Ok(output_path.to_string_lossy().to_string())
-    })
-    .await
-    .map_err(|error| format!("save_image_source_to_app_debug_dir task failed: {error}"))?
-}
-
-#[tauri::command]
 pub async fn copy_image_source_to_clipboard(source: String) -> Result<(), String> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
@@ -3197,18 +3143,6 @@ pub async fn convert_image_to_data_url(source: String) -> Result<String, String>
     })
     .await
     .map_err(|error| format!("convert_image_to_data_url task failed: {error}"))?
-}
-
-#[tauri::command]
-pub async fn upload_image_to_volc_vod(source: String) -> Result<String, String> {
-    let media = resolve_media_source(&source).await?;
-    Ok(tos::upload_media(media, None).await?.url)
-}
-
-#[tauri::command]
-pub async fn upload_media_to_public_url(source: String) -> Result<String, String> {
-    let media = resolve_media_source(&source).await?;
-    Ok(tos::upload_media(media, None).await?.url)
 }
 
 /// Open a URL in Microsoft Edge browser on Windows

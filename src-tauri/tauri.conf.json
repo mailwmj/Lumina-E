@@ -3,7 +3,7 @@
   "productName": "Lumina",
   "mainBinaryName": "lumina",
   "version": "0.2.63",
-  "identifier": "com.storyboard.copilot",
+  "identifier": "lol.wmj.luminae",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -11,7 +11,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "macOSPrivateApi": true,
     "windows": [
       {
@@ -33,7 +33,7 @@
       }
     ],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost blob: data:; media-src 'self' asset: http://asset.localhost blob: data:; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost blob: data: http://127.0.0.1:17372",
       "assetProtocol": {
         "enable": true,
         "scope": [

@@ -16,17 +16,6 @@
     "core:window:allow-destroy",
     "core:window:allow-is-maximized",
     "core:window:allow-start-dragging",
-    "core:window:allow-is-minimized",
-    {
-      "identifier": "http:default",
-      "allow": [
-        {
-          "url": "https://*"
-        },
-        {
-          "url": "http://*"
-        }
-      ]
-    }
+    "core:window:allow-is-minimized"
   ]
 }

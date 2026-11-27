@@ -3,7 +3,6 @@ pub mod canvas_agent;
 pub mod commands;
 pub mod managed;
 pub mod session;
-pub mod storage;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,9 +16,7 @@ use commands::image_metadata;
 use commands::logging;
 use commands::project_state;
 use commands::system;
-use commands::storage as storage_commands;
 use commands::text as text_commands;
-use commands::update;
 use tauri::{Emitter, Manager};
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -194,7 +191,6 @@ pub fn run() {
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_http::init())
         .invoke_handler(tauri::generate_handler![
             frontend_ready,
             canvas_agent::get_canvas_agent_runtime,
@@ -215,11 +211,7 @@ pub fn run() {
             image::save_image_source_to_path,
             image::save_video_source_to_path,
             image::save_image_source_to_directory,
-            image::save_image_source_to_app_debug_dir,
             image::copy_image_source_to_clipboard,
-            image::upload_image_to_volc_vod,
-            image::upload_media_to_public_url,
-            storage_commands::upload_media_to_tos,
             commands::media::persist_media_bytes_to_project,
             commands::media::convert_video_to_mp4,
             commands::media::convert_audio_to_mp3,
@@ -233,16 +225,10 @@ pub fn run() {
             batch_image_crop::cleanup_batch_crop_cache,
             batch_image_composition::render_batch_fixed_canvas,
             batch_image_composition::export_batch_fixed_canvas,
-            ai_commands::set_api_key,
-            ai_commands::discover_image_models,
-            ai_commands::discover_text_models,
             ai_commands::submit_generate_image_job,
             ai_commands::get_generate_image_job,
             ai_commands::retry_generate_image_job,
             ai_commands::cancel_generate_image_job,
-            ai_commands::cancel_video_generation_task,
-            ai_commands::generate_image,
-            ai_commands::list_models,
             text_commands::polish_text,
             text_commands::generate_text,
             project_state::list_project_summaries,
@@ -260,7 +246,6 @@ pub fn run() {
             agent_threads::upsert_agent_node_origins,
             agent_threads::list_agent_node_origins,
             system::get_runtime_system_info,
-            update::check_latest_release_tag,
             logging::append_frontend_log,
             logging::open_log_dir,
             managed::commands::managed_login,
