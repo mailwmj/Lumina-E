@@ -19,12 +19,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     env:
-      LUMINA_EMBEDDED_TOS_BUCKET: ${{ vars.LUMINA_TOS_BUCKET }}
-      LUMINA_EMBEDDED_TOS_REGION: ${{ vars.LUMINA_TOS_REGION || 'cn-beijing' }}
-      LUMINA_EMBEDDED_TOS_ENDPOINT: ${{ vars.LUMINA_TOS_ENDPOINT || 'https://tos-cn-beijing.volces.com' }}
-      LUMINA_EMBEDDED_TOS_URL_TTL_SECONDS: ${{ vars.LUMINA_TOS_URL_TTL_SECONDS || '3600' }}
-      LUMINA_EMBEDDED_TOS_ACCESS_KEY: ${{ secrets.LUMINA_TOS_ACCESS_KEY }}
-      LUMINA_EMBEDDED_TOS_SECRET_KEY: ${{ secrets.LUMINA_TOS_SECRET_KEY }}
+      LUMINA_CONTROL_PLANE_URL: ${{ vars.LUMINA_CONTROL_PLANE_URL || 'https://luminae.wmj.lol' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -74,25 +69,20 @@ jobs:
           npm ci
           npm ci --prefix canvas-agent
 
-      - name: Verify embedded TOS configuration
-        shell: pwsh
-        run: |
-          $required = @(
-            'LUMINA_EMBEDDED_TOS_BUCKET',
-            'LUMINA_EMBEDDED_TOS_ACCESS_KEY',
-            'LUMINA_EMBEDDED_TOS_SECRET_KEY'
-          )
-          foreach ($name in $required) {
-            if ([string]::IsNullOrWhiteSpace((Get-Item "Env:$name").Value)) {
-              throw "Missing required GitHub Actions variable or secret: $name"
-            }
-          }
-
       - name: Test Canvas Agent
         run: npm run canvas-agent:test
 
       - name: Build application
         run: npm run tauri -- build
+
+      - name: White-label scan
+        shell: pwsh
+        run: |
+          $APP_BIN = "src-tauri/target/release/lumina.exe"
+          if (-not (Test-Path $APP_BIN)) {
+            throw "Built application executable not found: $APP_BIN"
+          }
+          node scripts/check-white-label.mjs dist $APP_BIN
 
       - name: Rename Windows installer
         shell: pwsh
@@ -126,12 +116,7 @@ jobs:
   build-macos:
     runs-on: macos-latest
     env:
-      LUMINA_EMBEDDED_TOS_BUCKET: ${{ vars.LUMINA_TOS_BUCKET }}
-      LUMINA_EMBEDDED_TOS_REGION: ${{ vars.LUMINA_TOS_REGION || 'cn-beijing' }}
-      LUMINA_EMBEDDED_TOS_ENDPOINT: ${{ vars.LUMINA_TOS_ENDPOINT || 'https://tos-cn-beijing.volces.com' }}
-      LUMINA_EMBEDDED_TOS_URL_TTL_SECONDS: ${{ vars.LUMINA_TOS_URL_TTL_SECONDS || '3600' }}
-      LUMINA_EMBEDDED_TOS_ACCESS_KEY: ${{ secrets.LUMINA_TOS_ACCESS_KEY }}
-      LUMINA_EMBEDDED_TOS_SECRET_KEY: ${{ secrets.LUMINA_TOS_SECRET_KEY }}
+      LUMINA_CONTROL_PLANE_URL: ${{ vars.LUMINA_CONTROL_PLANE_URL || 'https://luminae.wmj.lol' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -179,16 +164,6 @@ jobs:
           npm ci
           npm ci --prefix canvas-agent
 
-      - name: Verify embedded TOS configuration
-        shell: bash
-        run: |
-          for name in LUMINA_EMBEDDED_TOS_BUCKET LUMINA_EMBEDDED_TOS_ACCESS_KEY LUMINA_EMBEDDED_TOS_SECRET_KEY; do
-            if [[ -z "${!name:-}" ]]; then
-              echo "Missing required GitHub Actions variable or secret: $name"
-              exit 1
-            fi
-          done
-
       - name: Test Canvas Agent
         run: npm run canvas-agent:test
 
@@ -207,6 +182,15 @@ jobs:
           fi
           lipo "$SIDECAR_PATH" -verify_arch arm64 x86_64
           node scripts/smoke-canvas-agent-sidecar.mjs --executable "$SIDECAR_PATH"
+
+      - name: White-label scan
+        run: |
+          APP_BIN=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -path '*/Contents/MacOS/lumina' -print -quit)
+          if [[ -z "$APP_BIN" ]]; then
+            echo "Bundled application executable not found"
+            exit 1
+          fi
+          node scripts/check-white-label.mjs dist "$APP_BIN"
 
       - name: Rename macOS DMG
         run: |
