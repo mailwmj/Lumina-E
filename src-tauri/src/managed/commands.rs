@@ -1,9 +1,10 @@
+use crate::managed::session_file::{SessionFileStore, SESSION_FILE_NAME};
 use crate::managed::state::ManagedState;
 use crate::managed::types::{
     AgentStreamEvent, ManagedError, ManagedErrorCode, PublicModel, PublicSession,
 };
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
 pub async fn managed_login(
@@ -16,8 +17,14 @@ pub async fn managed_login(
 
 #[tauri::command]
 pub async fn managed_restore(
+    app: AppHandle,
     state: State<'_, ManagedState>,
 ) -> Result<Option<PublicSession>, ManagedError> {
+    if !state.has_session_store() {
+        if let Ok(app_data_dir) = app.path().app_data_dir() {
+            state.set_session_store(SessionFileStore::new(app_data_dir.join(SESSION_FILE_NAME)));
+        }
+    }
     state.restore().await
 }
 
