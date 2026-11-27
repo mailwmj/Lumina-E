@@ -32,6 +32,8 @@ L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；L6/G
 - 413 响应加 `Connection: close`；补 `/admin/assets/..%2f..%2fsrc/app.ts` 用例；`.refine` 改 v4 `{error}` 写法；后台批量建号接近 64 KB 时给 `payload_too_large` 中文提示（B1.2 评审建议）。
 
 ### Lumina-E
+- 模型自报底层模型名/厂商（内容层）无法在 Rust 过滤 → L5 在 `agentInstructions.ts` 加“不透露底层模型与供应商，自称 Lumina 助手”；G 卡实测问“你是什么模型”。
+- L3a 建议：Agent 的 `ModelPickers.tsx:120` 分辨率下拉改读白标模型 `resolutions`，`AgentImageGrid.tsx:25-32` 重试错误码映射 → L5。
 - L1b 建议：同 epoch 刷新与 login/change_password 写文件的极端调度用旧快照覆盖（持 file_lock 读最新会话或加轮换序号）；Windows 杀软锁文件时 rename 短退避重试；迟到 401 日志准确反映文件是否已删。
 - 登出与刷新竞态：刷新已在服务端轮换、回包未到时登出，服务端旧会话不会被撤销（新 refresh 已被 epoch 丢弃、无人持有，30 天后过期）。可选改进：登出走 refresh gate 等待在途刷新完成后再撤销（L1 第二轮探针，lead 改判为建议）。
 - 标题栏副标题 `AI Video Generation Workbench`（en.json:133 及 zh 对应键）与一期范围不符 → L3a 改。
