@@ -26,5 +26,6 @@
 - 413 响应加 `Connection: close`；补 `/admin/assets/..%2f..%2fsrc/app.ts` 用例；`.refine` 改 v4 `{error}` 写法；后台批量建号接近 64 KB 时给 `payload_too_large` 中文提示（B1.2 评审建议）。
 
 ### Lumina-E
+- 登出与刷新竞态：刷新已在服务端轮换、回包未到时登出，服务端旧会话不会被撤销（新 refresh 已被 epoch 丢弃、无人持有，30 天后过期）。可选改进：登出走 refresh gate 等待在途刷新完成后再撤销（L1 第二轮探针，lead 改判为建议）。
 - 标题栏副标题 `AI Video Generation Workbench`（en.json:133 及 zh 对应键）与一期范围不符 → L3a 改。
 - 图片节点比例选择器仍用全局选项，需在节点层用模型自身选项（L1 探针建议）→ L3a 验收已含。
