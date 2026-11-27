@@ -2,9 +2,11 @@
 
 ## 进行中（2026-11-27）
 
-- L1 会话层、B2 管理后台、B1.1 加固。
+- L1 修复轮、L2 图片路由、B2 小修。
 
 ## 最近完成
+
+- B1.1 加固 → tranapi `main` `6e65288`（Carbon APPROVE d14d936）。
 
 - S1 协议冒烟 → tranapi `main` `46cdba4`（报告 `spikes/protocol-report.md`；测试 Key 无文本模型，SSE 样例缺，L4 用 OpenAI 规范自造样例；响应头 `x-zntcode-node` 不得转发/记录）。
 
@@ -12,12 +14,11 @@
 
 ## 携带的建议（下一张碰到同区域的卡处理）
 
-### tranapi（计划卡 B1.1，B2 合并后派给 B1 原会话）
-- Key 最小长度校验（≥16），否则 `key_hint` 末 4 位即全文（Sol 探针 short-key）。
-- `request_profile` 拒绝 `__proto__` 等原型键；revision 规范化按 UTF-16 码点排序所有层级的键（Sol 探针 profile）。
-- 只改 Key 的 `note` 不推进 `updated_at`，避免无谓的 `route_changed`（Carbon 建议 3）。
-- `rotateClientSession` 过期分支在事务提交后再抛 401（Carbon 建议 1）。
-- 登录、刷新字段长度上限，超长输入在 scrypt 前拒绝（Sol）。
-- 管理端列表过滤参数用 Zod 枚举校验（Carbon 建议 2）。
-- 测试补：access/refresh 时间戳过期 401；停用员工调 change-password 403（Carbon 建议 4）。
-- 企业/员工/供应商一期只停用不删除；`docs/contract.md` 写明。
+### tranapi
+- `username` 先 `.max(64)` 再 `.trim().min(1)`（client.ts:24、adminSchemas.ts:77），避免空白包裹的短名进入 scrypt（B1.1 评审建议 2）。
+- 补测：`PATCH /providers/:id`、`PATCH /models/:id` 危险键 400；`change-password` 超长 `current_password` 400（B1.1 评审建议 3）。
+- revision 规范化对整数键的顺序与契约描述不一致（仅服务端内部、确定性不受影响）；如需严格一致，手写拼接或在契约注明（B1.1 评审建议 1）。
+
+### Lumina-E
+- 标题栏副标题 `AI Video Generation Workbench`（en.json:133 及 zh 对应键）与一期范围不符 → L3a 改。
+- 图片节点比例选择器仍用全局选项，需在节点层用模型自身选项（L1 探针建议）→ L3a 验收已含。
