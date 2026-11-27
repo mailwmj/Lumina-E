@@ -6,6 +6,8 @@ L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；B3 �
 
 ## 最近完成
 
+- L1b 会话文件持久化 → Lumina-E `main` `9e3c50e`（Carbon APPROVE、Sol 探针 13 项通过，均 fad7ea1；Sol 唯一阻塞为卡片未列 lib.rs 启动接入，lead 改判）。
+
 - L1 会话层 → Lumina-E `main` `4acd890`（Carbon APPROVE 494891e；Sol 探针 494891e BLOCK→d9d4a50 第二轮 7/7 修复、1 个回归→cad25e8 lead 用探针复跑 8/8；合并后 tsc、vitest 713、cargo test 148 全绿）。
 
 - B1.2 依赖安全升级 → tranapi `main` `16a6228`（Carbon APPROVE 3d765d2；npm audit 0）。
@@ -28,6 +30,7 @@ L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；B3 �
 - 413 响应加 `Connection: close`；补 `/admin/assets/..%2f..%2fsrc/app.ts` 用例；`.refine` 改 v4 `{error}` 写法；后台批量建号接近 64 KB 时给 `payload_too_large` 中文提示（B1.2 评审建议）。
 
 ### Lumina-E
+- L1b 建议：同 epoch 刷新与 login/change_password 写文件的极端调度用旧快照覆盖（持 file_lock 读最新会话或加轮换序号）；Windows 杀软锁文件时 rename 短退避重试；迟到 401 日志准确反映文件是否已删。
 - 登出与刷新竞态：刷新已在服务端轮换、回包未到时登出，服务端旧会话不会被撤销（新 refresh 已被 epoch 丢弃、无人持有，30 天后过期）。可选改进：登出走 refresh gate 等待在途刷新完成后再撤销（L1 第二轮探针，lead 改判为建议）。
 - 标题栏副标题 `AI Video Generation Workbench`（en.json:133 及 zh 对应键）与一期范围不符 → L3a 改。
 - 图片节点比例选择器仍用全局选项，需在节点层用模型自身选项（L1 探针建议）→ L3a 验收已含。
