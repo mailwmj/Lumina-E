@@ -50,14 +50,14 @@
    - `upstream_keys(id, enterprise_id, user_id NULL=企业兜底, provider_id, group_code DEFAULT '*', encrypted_api_key, key_hint, status active|revoked, note, updated_at)`；部分唯一索引 `UNIQUE(enterprise_id, COALESCE(user_id,0), provider_id, group_code) WHERE status='active'`。
    - Key 匹配四级：员工+分组 → 员工+`*` → 企业+分组 → 企业+`*`；都没有则该模型不下发。
    - Key 用 AES-256-GCM，主密钥在 systemd `EnvironmentFile`（0600，不进仓库、不进数据库备份）。
-   - **路由 revision**：下发给客户端的 `route.revision = hash(provider.adapter_type, provider.base_url, provider.auth_type, provider.extra_headers, model.upstream_model_id, model.request_profile, 命中 key 的 id)`，由服务端在组装时计算；改展示名、排序、选项不变，换供应商/地址/Key/真实模型必变。`models.revision` 列删除。
+   - **路由 revision**：下发给客户端的 `route.revision = hash(provider.adapter_type, provider.base_url, provider.auth_type, provider.extra_headers, model.upstream_model_id, model.request_profile, 命中 key 的 id 与 updated_at)`，由服务端在组装时计算；改展示名、排序、选项不变，换供应商/地址/Key/真实模型必变。`models.revision` 列删除。
 5. **adapter 与请求画像（客户端二进制不含任何供应商名或上游模型名）**：adapter 只有 `openai_image`、`openai_image_async`、`gemini_image`、`openai_chat`。现在按模型名写死在 Rust/TS 里的分支（quality、分辨率档、比例/像素尺寸、是否允许参考图、legacy 模型名映射、DeepSeek thinking、Responses API 切换）全部改成服务端下发的 `request_profile`，Rust 按画像组装请求；鉴权头按 `auth_type` + `extra_headers` 注入。画像字段由 L2/L4 从现有分支推导，用**差异测试**证明：现有每个 zntcode 模型在旧代码与“新代码 + 对应画像”下生成的请求体逐字段一致，然后删旧分支。
 6. **错误**：上游错误在 Rust 边界映射为封闭枚举 `ManagedErrorCode`，原文不进 WebView/SQLite/日志：
    `auth_expired | account_disabled | password_change_required | control_plane_unavailable | model_unavailable | route_changed | rate_limited | quota_exceeded | content_filtered | invalid_input | upstream_timeout | upstream_error | download_failed | cancelled`。日志只记 request_id、阶段、错误码、HTTP 状态。
-7. **任务与续查**：一张输出图一个 job（保持现有粒度与单张重试）。`ai_generation_jobs` 只存 `public_model_id`、`route_revision`、上游 task id（或剥离 origin 的 path+query）、状态、错误码、本地结果路径。续查时用内存路由重拼 URL；revision 与当前路由不同或模型已撤回 → 以 `route_changed` 结束，绝不拿新路由查旧任务。
+7. **任务与续查**：一张输出图一个 job（保持现有粒度与单张重试）。`ai_generation_jobs` 只存 `public_model_id`、`route_revision`、`output_scope`、上游 task id（或剥离 origin 的 path+query）、状态、错误码、本地结果路径。续查时先确保已加载 runtime-config（冷启动控制面不可达 → `control_plane_unavailable` 可重试退避，不判 `route_changed`），再用内存路由重拼 URL；revision 与当前路由不同或模型已撤回 → 以 `route_changed` 结束，绝不拿新路由查旧任务。前端不再自行保存结果（删除 `Canvas.tsx` 的 `autoSaveImageToProject` 调用、`useBatchAiFill.ts` 的 `persistImageSource` 调用）。
 8. **结果图**：Rust 一律下载、剥离非像素元数据（PNG `tEXt/iTXt/zTXt/eXIf`、JPEG EXIF/XMP/C2PA 等）后原子写入；文件名 `luminae_<public_model_id>_<随机>.ext`。写入位置由 `output_scope` 决定：`Project(project_id)` → 项目目录；`BatchCrop(batch_id)` → 批量工具自己的会话目录（不进 `app_data_dir/images`，不会被 prune）。下载用自定义 redirect policy：跨 origin 跳转清空全部鉴权与扩展头（所有敏感 `HeaderValue` 标记 `set_sensitive`）。
 9. **应用标识与目录**：`identifier` 改为 `lol.wmj.luminae`；日志改走 `app.path().app_log_dir()`；不迁移旧安装数据。控制面地址 `option_env!("LUMINA_CONTROL_PLANE_URL")`，默认 `https://luminae.wmj.lol`。
-10. **正式包加固**：去掉 `devtools` feature；CSP 放行 `'self' asset: http://asset.localhost blob: data:` 与 canvas-agent 的 `http://127.0.0.1:17372`；Agent 改走 Rust 后移除前端 http 插件与权限；`withGlobalTauri` 关闭（若无依赖）；从 `invoke_handler`、源码、`Cargo.toml` 删除 `set_api_key`、`discover_*`、`test_text_api`、`list_models`、`generate_image`（若无调用）、`upload_*_to_tos`、`save_image_source_to_app_debug_dir`、视频取消命令、更新检查，以及 ai-media/fhl/codingplan/volcvideo/未注册 provider、TOS、前端静态模型定义与供应商文案；白标扫描脚本进 verify。
+10. **正式包加固**：去掉 `devtools` feature；CSP：`default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost blob: data:; media-src 同 img-src; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost blob: data: http://127.0.0.1:17372`（L6 以打包产物实测为准）；内部图片元数据键 `StoryboardCopilotMetadata` 改为中性名；Agent 改走 Rust 后移除前端 http 插件与权限；`withGlobalTauri` 关闭（若无依赖）；从 `invoke_handler`、源码、`Cargo.toml` 删除 `set_api_key`、`discover_*`、`test_text_api`、`list_models`、`generate_image`（若无调用）、`upload_*_to_tos`、`save_image_source_to_app_debug_dir`、视频取消命令、更新检查，以及 ai-media/fhl/codingplan/volcvideo/未注册 provider、TOS、前端静态模型定义与供应商文案；白标扫描脚本进 verify。
 11. **外部 canvas-agent（MCP 桥）保留**：其快照已白名单裁剪（`canvasAgentSnapshot.ts:80-143`），错误码化后不泄露；音视频节点 `agent.creatable=false`。
 
 ## 5. 接口契约（B1 落成 `tranapi/docs/contract.md` + Zod schema；L1 用同一份做 Rust 类型）
@@ -147,6 +147,7 @@ L1 会话+命令面+追踪弹 ─┬─ L1b 钥匙串持久化                  
 
 - 第一批：B1、L1、S1（并行）。
 - 第二批（L1 合并后）：L1b、L2、L4、L3a 并行；B2 在 B1 后。
+- L1 额外做两件预备工作：把文本命令及其私有辅助、测试原样搬到 `commands/text.rs`（纯搬移）；注册已有但未注册的 `cancel_generate_image_job`。此后 L2 只改 `commands/ai.rs`，L4 只改 `commands/text.rs`。
 - 并行卡不共享文件：L1 配齐 `Cargo.toml` 依赖（reqwest `stream`、测试用 `mockito`；L1b 自己加加密依赖，同批其它卡不动 `Cargo.toml`）与 `lib.rs` 新命令注册；L2/L4 只改现有命令的函数体与签名、不动 `lib.rs`；旧命令注册的删除归 L6。
 - L3a → L3b → L5 → L6 顺序执行，可依次修改 `settingsStore.ts`。
 
@@ -158,8 +159,8 @@ L1 会话+命令面+追踪弹 ─┬─ L1b 钥匙串持久化                  
 | B3 | `tranapi/deploy/`、VPS | systemd、nginx 站点、certbot、每日 `VACUUM INTO` 备份（0600） |
 | L1 | `src-tauri/src/managed/*`、`lib.rs`、`Cargo.toml`、`src/commands/managed.ts`、`src/features/managed/*`、`App.tsx` 登录门、`availableModels.ts` 最小接入 | 追踪弹：登录 → 拉目录 → 画布图片节点下拉里出现白标模型（生成尚不可用） |
 | L1b | `src-tauri/src/managed/session_file.rs` 及其调用点、`Cargo.toml` | 加密会话文件存取 refresh、`managed_restore` |
-| L2 | `commands/ai.rs`（图片部分）、`ai/providers/{openai,gemini,image_input}.rs`、`ai/error.rs`、`commands/image.rs`（下载/落盘/元数据/文件名） | §4.5–4.8，差异测试后删旧分支 |
-| L4 | `commands/ai.rs` 中文本函数体（`generate_text`、`polish_text` 及其私有辅助）、`src-tauri/src/managed/agent_stream.rs` | 与 L2 同文件不同函数：L4 开工前 lead 确认两卡函数清单无交集 |
+| L2 | `commands/ai.rs`（图片部分）、`ai/providers/{openai,gemini,image_input}.rs`、`ai/error.rs`、`commands/image.rs`（下载/落盘/元数据/文件名） | §4.5–4.8，差异测试后删旧分支；`image_input.rs` 修 Windows `file:///C:/` 与 `asset://` 解析并删远程拉取分支 |
+| L4 | `commands/text.rs`、`src-tauri/src/managed/agent_stream.rs` | 文本图片入参改收本地路径，调用 `image_input.rs` 现有的读取函数转 data URL（不改该文件，Windows `file:///C:/`、`asset://` 修复由 L2 负责）；`test_text_api` 一并删除 |
 | L3a | `settingsStore.ts`（图片/视频字段）、设置页、`src/commands/ai.ts`、`tauriAiGateway.ts`、`ports.ts`、`imageProviderRuntime.ts`、`imageGenerationRun.ts`、`imageGenerationRetry.ts`、`ImageEditNode`、`StoryboardGenNode`、`GenerationRecordPopover`、`generationErrorReport.ts`、`Canvas.tsx`、`nodeRegistry.ts`、`ModelPickers.tsx`/`agentThreadActions.ts` 中读图片配置的部分、i18n | 节点用模型自身选项；生成记录只写白标名；音视频节点 menu/connectMenu/creatable 全关 |
 | L3b | `src/features/batch-image-crop/**` | 批量补全走白标，`output_scope=BatchCrop`，`supports_edit` 精确放行 |
 | L5 | `settingsStore.ts`（文本字段）、`textPolishService.ts`、`textGenerationService.ts`、`TextGenerationNode`、`TextModelSelector`、`src/features/agent/**` 中模型/传输部分 | 自定义 fetch → `agent_chat_stream`；删除 `agentModelProbe.ts`、`agentModelCapabilities.ts`（能力来自目录） |
@@ -173,8 +174,8 @@ L1 会话+命令面+追踪弹 ─┬─ L1b 钥匙串持久化                  
 - **B2**：截图；保存模型不丢 `options`/`request_profile`；Key 只显示末 4 位。
 - **B3**：部署前后其它站点 curl 状态不变；`/healthz` 200；并发写入下备份 `PRAGMA integrity_check=ok`，文件 0600。
 - **L1**：10 个并发过期请求只 refresh 一次；refresh 途中登出，返回后不恢复会话；控制面 403 → 清会话 + 事件；`password_change_required` 不登出且阻止进项目页；`PublicSession`/`PublicModel` 序列化不含 `api_key`/`base_url`/`upstream_model_id`/`request_profile`（测试断言）；登录页中英文截图；图片节点下拉出现 mock 目录里的白标模型。
-- **L1b**：重启后静默恢复；refresh 401 → 会话文件被删；登出 → 删；文件内容不含明文 refresh（字节搜索哨兵为 0）；换一个机器标识后解密失败并回到登录页（不崩溃）。
-- **L2**：差异测试覆盖现有全部 zntcode 模型；同步/异步都只回本地路径；种入带 `tEXt`/EXIF 标记的图，落盘与导出均已剥离，文件名无上游标识；跨 origin 302 不带 `x-api-key`/`x-goog-api-key`/extra 头（mockito 两个 origin）；下载失败不记成功；`BatchCrop` 产物在 `upsert_project_record` 后仍在；revision 变化后续查以 `route_changed` 结束且不重复提交；SQLite/日志 grep 哨兵 Key 与域名为 0。
+- **L1b**：重启后静默恢复；restore/refresh 遇 5xx 或断网不删会话文件（下次再试）；refresh 401 → 会话文件被删；登出 → 删；文件内容不含明文 refresh（字节搜索哨兵为 0）；换一个机器标识后解密失败并回到登录页（不崩溃）。
+- **L2**：差异测试覆盖现有全部 zntcode 模型；同步/异步都只回本地路径；种入带 `tEXt`/EXIF 标记的图，落盘与导出均已剥离，文件名无上游标识；跨 origin 302 不带 `x-api-key`/`x-goog-api-key`/extra 头（mockito 两个 origin）；下载失败不记成功；`BatchCrop` 产物在 `upsert_project_record` 后仍在；强杀重启后续查按库里的 `output_scope` 落到原位置；冷启动控制面不可达时任务保持可重试而非 `route_changed`；revision 变化后续查以 `route_changed` 结束且不重复提交；SQLite/日志 grep 哨兵 Key 与域名为 0。
 - **L3a**：不支持编辑的模型连参考图时不可提交；仅 1:1 的模型只给 1:1；`getConnectMenuNodeTypes` 与 agent creatable 表无音视频节点；`settings-storage` 无 apiKey/baseUrl；生成记录与复制报告只含白标名。
 - **L3b**：`supports_edit=false` 的模型被拦截；补全只改目标区；结果在项目保存后不丢。
 - **L4**：mock SSE 含上游 `model` 与 200 内 error 帧 → Chunk 内 `model` 已改写、错误转 `Failed{code}`；cancel 后上游连接关闭；跨分片的哨兵 Key/域名不出现在任何 Chunk；非 2xx → `Failed`。
