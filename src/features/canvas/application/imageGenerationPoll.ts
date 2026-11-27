@@ -160,6 +160,10 @@ export async function pollExportImageGenerationJob({
     }
 
     if (status.status === 'succeeded' && typeof status.local_path === 'string' && status.local_path.trim()) {
+      if (!isGenerationJobCurrent(nodeId, jobId)) {
+        break;
+      }
+
       const localImagePath = status.local_path.trim();
       const storyboardMetadataRaw = currentData.generationStoryboardMetadata as GenerationStoryboardMetadata | undefined;
       const hasStoryboardMetadata = Boolean(
@@ -181,6 +185,10 @@ export async function pollExportImageGenerationJob({
           });
           return localImagePath;
         });
+
+        if (!isGenerationJobCurrent(nodeId, jobId)) {
+          break;
+        }
       }
 
       const preview = await createNodeImagePreview(

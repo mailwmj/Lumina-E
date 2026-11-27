@@ -144,10 +144,21 @@ export function useBatchAiFill({
     () => listConfiguredImageModels(imageModelSettings),
     [imageModelSettings]
   );
-  const defaultModel = useMemo(
-    () => resolveConfiguredImageModel(imageModelSettings, lastBatchAiFillSelection?.modelId),
-    [imageModelSettings, lastBatchAiFillSelection?.modelId]
-  );
+  const defaultModel = useMemo(() => {
+    const editableModels = models.filter(resolveBatchAiFillSupported);
+    if (lastBatchAiFillSelection?.modelId) {
+      const remembered = editableModels.find(
+        (candidate) => candidate.id === lastBatchAiFillSelection.modelId
+      );
+      if (remembered) {
+        return remembered;
+      }
+    }
+    if (editableModels.length > 0) {
+      return editableModels[0];
+    }
+    return resolveConfiguredImageModel(imageModelSettings, lastBatchAiFillSelection?.modelId);
+  }, [imageModelSettings, lastBatchAiFillSelection?.modelId, models]);
 
   const formatJobError = useCallback((error: unknown): string => {
     const managedError = extractManagedError(error);

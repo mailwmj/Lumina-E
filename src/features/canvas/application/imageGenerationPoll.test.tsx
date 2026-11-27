@@ -196,4 +196,47 @@ describe('managed export image job polling', () => {
     expect(retryBtn).toBeTruthy();
     expect((retryBtn as HTMLButtonElement).disabled).toBe(false);
   });
+
+  it('checks isGenerationJobCurrent before embedStoryboardImageMetadata and createNodeImagePreview write to disk', async () => {
+    const { result } = setupPendingResultNode('job-stale');
+    useCanvasStore.getState().updateNodeDataWithoutHistory(result.id, {
+      generationStoryboardMetadata: {
+        gridRows: 2,
+        gridCols: 2,
+        frameNotes: ['A', 'B', 'C', 'D'],
+      },
+    });
+    let resolvePoll!: (value: unknown) => void;
+    tauri.invoke.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolvePoll = resolve;
+      })
+    );
+
+    const pollPromise = pollExportImageGenerationJob({
+      nodeId: result.id,
+      projectId: 'p1',
+      t: i18n.t.bind(i18n),
+      isMounted: () => true,
+      sleep: async () => undefined,
+    });
+
+    await vi.waitFor(() => expect(resolvePoll).toBeDefined());
+    // Simulate node retried with a newer job while poll is in flight
+    useCanvasStore.getState().updateNodeDataWithoutHistory(result.id, {
+      generationJobId: 'job-newer',
+    });
+
+    resolvePoll({
+      job_id: 'job-stale',
+      status: 'succeeded',
+      local_path: '/projects/p1/outputs/images/stale.png',
+      error: null,
+      recovery: null,
+    });
+    await pollPromise;
+
+    expect(imageCommands.embedStoryboardImageMetadata).not.toHaveBeenCalled();
+    expect(imageData.createNodeImagePreview).not.toHaveBeenCalled();
+  });
 });

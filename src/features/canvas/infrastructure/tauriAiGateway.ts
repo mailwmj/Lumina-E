@@ -15,6 +15,9 @@ import type {
 import { submitGenerationJobBatch } from '../application/generationJobBatch';
 
 function isRemoteOrDisallowedReferenceUrl(source: string): boolean {
+  if (source.startsWith('//') || source.startsWith('\\\\')) {
+    return true;
+  }
   const lower = source.toLowerCase();
   if (
     lower.startsWith('http://asset.localhost/')

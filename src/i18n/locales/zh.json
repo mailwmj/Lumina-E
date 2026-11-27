@@ -188,7 +188,8 @@
       "videos": "视频",
       "audio": "音频",
       "openFailed": "无法打开文件选择器，请重试",
-      "failed": "以下 {{count}} 个资源导入失败：{{names}}"
+      "failed": "以下 {{count}} 个资源导入失败：{{names}}",
+      "audioVideoUnsupported": "暂不支持导入音频或视频文件，请导入图片文件。"
     },
     "nodeContextMenu": {
       "label": "节点操作",

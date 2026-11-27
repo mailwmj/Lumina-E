@@ -76,7 +76,8 @@ export type ImageGenerationRunErrorCode =
 export class ImageGenerationRunError extends Error {
   constructor(
     readonly code: ImageGenerationRunErrorCode,
-    message: string
+    message: string,
+    readonly meta?: { maxReferenceImages?: number }
   ) {
     super(message);
     this.name = 'ImageGenerationRunError';
@@ -250,7 +251,8 @@ export async function runImageGenerationNode(
     ) {
       throw new ImageGenerationRunError(
         'TOO_MANY_REFERENCE_IMAGES',
-        `The selected image model supports at most ${configuredModel.maxReferenceImages} reference images.`
+        `The selected image model supports at most ${configuredModel.maxReferenceImages} reference images.`,
+        { maxReferenceImages: configuredModel.maxReferenceImages }
       );
     }
 

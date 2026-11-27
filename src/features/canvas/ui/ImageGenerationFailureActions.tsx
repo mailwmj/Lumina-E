@@ -35,7 +35,11 @@ export function ImageGenerationFailureActions({ id, data }: { id: string; data: 
         : code === 'SOURCE_NODE_NOT_FOUND' ? 'node.imageNode.retrySourceMissing'
         : code === 'ALREADY_RUNNING' ? 'node.imageNode.sourceBusy'
         : 'node.imageNode.retryUnavailable';
-      const message = t(key);
+      const message = code === 'TOO_MANY_REFERENCE_IMAGES'
+        ? t('node.imageEdit.maxReferenceImagesExceeded', {
+          max: (failure instanceof ImageGenerationRunError ? failure.meta?.maxReferenceImages : undefined) ?? 0,
+        })
+        : t(key);
       if (code === 'MODEL_REQUIRED' || !code) {
         void showErrorDialog(message, t('common.error'));
       } else {

@@ -91,11 +91,11 @@ import {
   nodeHasSourceHandle,
   nodeHasTargetHandle,
 } from '@/features/canvas/domain/nodeRegistry';
-import { convertAudioToMp3, convertVideoToMp4 } from '@/commands/media';
 import {
   createCanvasMediaImportDialogFilters,
   getCanvasMediaFileName,
   layoutCanvasMediaImportNodes,
+  partitionDroppedCanvasFiles,
   prepareCanvasMediaImportBatch,
 } from '@/features/canvas/application/canvasMediaImport';
 import { autoSaveVideoToProject } from '@/commands/image';
@@ -1526,8 +1526,6 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         directory: false,
         filters: createCanvasMediaImportDialogFilters({
           images: t('canvas.mediaImport.images'),
-          videos: t('canvas.mediaImport.videos'),
-          audio: t('canvas.mediaImport.audio'),
         }),
       });
     } catch (error) {
@@ -1540,7 +1538,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     }
 
     const paths = Array.isArray(selected) ? selected : [selected];
-    const { items, failures } = await prepareCanvasMediaImportBatch(
+    const { items, failures, unsupportedAudioVideoPaths } = await prepareCanvasMediaImportBatch(
       paths,
       getCurrentProject()?.id,
       useUploadFilenameAsNodeTitle,
@@ -1548,6 +1546,12 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     if (items.length > 0) {
       addNodeBatch(layoutCanvasMediaImportNodes(items, position));
       scheduleCanvasPersist(0);
+    }
+    if (unsupportedAudioVideoPaths.length > 0) {
+      void showErrorDialog(
+        t('canvas.mediaImport.audioVideoUnsupported'),
+        t('common.error'),
+      );
     }
     if (failures.length > 0) {
       const names = failures.map((failure) => getCanvasMediaFileName(failure.path)).join('、');
@@ -1568,21 +1572,20 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         return;
       }
 
-      const imageFiles: File[] = [];
-      const audioFiles: File[] = [];
-      const videoFiles: File[] = [];
-      for (let i = 0; i < fileList.length; i++) {
-        const file = fileList[i];
-        if (file.type.startsWith('image/')) {
-          imageFiles.push(file);
-        } else if (file.type.startsWith('audio/')) {
-          audioFiles.push(file);
-        } else if (file.type.startsWith('video/')) {
-          videoFiles.push(file);
-        }
+      const { imageFiles, unsupportedAudioVideoFiles } = partitionDroppedCanvasFiles(fileList);
+
+      if (imageFiles.length === 0 && unsupportedAudioVideoFiles.length === 0) {
+        return;
       }
 
-      if (imageFiles.length === 0 && audioFiles.length === 0 && videoFiles.length === 0) {
+      if (unsupportedAudioVideoFiles.length > 0) {
+        void showErrorDialog(
+          t('canvas.mediaImport.audioVideoUnsupported'),
+          t('common.error'),
+        );
+      }
+
+      if (imageFiles.length === 0) {
         return;
       }
 
@@ -1628,50 +1631,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
           logger.error('Failed to process dropped image:', error);
         }
       }
-
-      for (const file of audioFiles) {
-        try {
-          const filePath = (file as File & { path?: string }).path;
-          const sourcePath = typeof filePath === 'string' && filePath.trim().length > 0
-            ? filePath
-            : URL.createObjectURL(file);
-          const audioUrl = projectId && filePath
-            ? await convertAudioToMp3(sourcePath, projectId)
-            : sourcePath;
-          const newNodeId = addNode(CANVAS_NODE_TYPES.audioUpload, { x: currentX, y: baseY + 170 }, {
-            audioUrl,
-            sourceFileName: file.name,
-            ...(useUploadFilenameAsNodeTitle ? { displayName: file.name } : {}),
-          });
-          void newNodeId;
-          currentX += 240;
-        } catch (error) {
-          logger.error('Failed to process dropped audio:', error);
-        }
-      }
-
-      for (const file of videoFiles) {
-        try {
-          const filePath = (file as File & { path?: string }).path;
-          const sourcePath = typeof filePath === 'string' && filePath.trim().length > 0
-            ? filePath
-            : URL.createObjectURL(file);
-          const videoUrl = projectId && filePath
-            ? await convertVideoToMp4(sourcePath, projectId)
-            : sourcePath;
-          const newNodeId = addNode(CANVAS_NODE_TYPES.videoUpload, { x: currentX, y: baseY + 330 }, {
-            videoUrl,
-            sourceFileName: file.name,
-            ...(useUploadFilenameAsNodeTitle ? { displayName: file.name } : {}),
-          });
-          void newNodeId;
-          currentX += 260;
-        } catch (error) {
-          logger.error('Failed to process dropped video:', error);
-        }
-      }
     },
-    [addNode, getCurrentProject, nodes, reactFlowInstance, snapToGridEnabled, useUploadFilenameAsNodeTitle]
+    [addNode, getCurrentProject, nodes, reactFlowInstance, snapToGridEnabled, t, useUploadFilenameAsNodeTitle]
   );
 
   const handleCanvasDragOver = useCallback((event: ReactDragEvent<HTMLDivElement>) => {

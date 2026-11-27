@@ -112,6 +112,28 @@ describe('tauriAiGateway managed image IPC', () => {
     expect(tauri.invoke).not.toHaveBeenCalled();
   });
 
+  it('rejects protocol-relative // and Windows UNC \\\\ reference paths with invalid_input before invoking Rust', async () => {
+    await expect(tauriAiGateway.submitGenerateImageJob({
+      publicModelId: 'studio-edit-v1',
+      prompt: 'Edit portrait',
+      aspectRatio: '1:1',
+      resolution: '1K',
+      referenceImages: ['//upstream.invalid/share/ref.png'],
+      outputScope: { type: 'project', project_id: 'p1' },
+    })).rejects.toEqual({ code: 'invalid_input', retryable: false });
+
+    await expect(tauriAiGateway.submitGenerateImageJob({
+      publicModelId: 'studio-edit-v1',
+      prompt: 'Edit portrait',
+      aspectRatio: '1:1',
+      resolution: '1K',
+      referenceImages: ['\\\\fileserver\\share\\ref.png'],
+      outputScope: { type: 'project', project_id: 'p1' },
+    })).rejects.toEqual({ code: 'invalid_input', retryable: false });
+
+    expect(tauri.invoke).not.toHaveBeenCalled();
+  });
+
   it('polls, retries, and cancels jobs via managed IPC without providerConfig', async () => {
     tauri.invoke
       .mockResolvedValueOnce({

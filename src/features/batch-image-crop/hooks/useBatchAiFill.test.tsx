@@ -276,6 +276,21 @@ describe('useBatchAiFill', () => {
     expect(onToast).toHaveBeenCalledWith(i18n.t('batchCrop.fixed.ai.rangeInputUnsupported'));
   });
 
+  it('defaults to the first supports_edit=true model when catalog starts with a supports_edit=false model', async () => {
+    await act(async () => {
+      useSettingsStore.setState({
+        lastBatchAiFillSelection: null,
+        lastImageModelSelection: {
+          providerId: 'managed',
+          modelId: noEditCatalogModel.public_model_id,
+        },
+      });
+      useManagedCatalogStore.getState().setModels([noEditCatalogModel, editCatalogModel]);
+    });
+
+    expect(latest.defaultModelId).toBe(editCatalogModel.public_model_id);
+  });
+
   it('polls and completes multiple AI jobs independently after navigation', async () => {
     tauri.invoke.mockImplementation(async (cmd: string, args: { jobId?: string }) => {
       if (cmd === 'get_generate_image_job') {

@@ -141,4 +141,46 @@ describe('image generation error presentation', () => {
       expect.stringContaining('model-current')
     );
   });
+
+  it('interpolates max reference count when retrying a failed result whose source exceeds max_reference_images', async () => {
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-max-1',
+      display_name: '影棚单图模型',
+      capability: 'image',
+      sort_order: 1,
+      supports_edit: true,
+      max_reference_images: 1,
+      options: {
+        aspect_ratios: ['1:1'],
+        resolutions: ['1K'],
+        default_aspect_ratio: '1:1',
+        default_resolution: '1K',
+      },
+    }]);
+    const ref1 = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.upload, { x: -300, y: 0 }, { imageUrl: '/tmp/r1.png' });
+    const ref2 = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.upload, { x: -300, y: 120 }, { imageUrl: '/tmp/r2.png' });
+    const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
+      prompt: 'Edit portrait', model: 'studio-max-1', requestAspectRatio: '1:1', size: '1K', outputCount: 1,
+    });
+    const failed = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.exportImage, { x: 400, y: 0 }, {
+      imageUrl: null, aspectRatio: '1:1', resultKind: 'generic',
+      isGenerating: false, generationError: 'Previous failure', generationErrorRetryable: true,
+      generationDebugContext: { sourceType: 'imageEdit' },
+    });
+    useCanvasStore.getState().setCanvasData([ref1, ref2, source, failed], [
+      { id: 'e-ref-1', source: ref1.id, target: source.id },
+      { id: 'e-ref-2', source: ref2.id, target: source.id },
+      { id: 'e-out', source: source.id, target: failed.id },
+    ]);
+
+    await act(async () => root.render(
+      <ImageGenerationFailureActions id={failed.id} data={failed.data as ExportImageNodeData} />
+    ));
+    const retryBtn = Array.from(container.querySelectorAll('button'))
+      .find((item) => item.textContent?.includes(i18n.t('node.imageNode.retry')))!;
+    await act(async () => retryBtn.click());
+
+    expect(container.textContent).toContain(i18n.t('node.imageEdit.maxReferenceImagesExceeded', { max: 1 }));
+    expect(container.textContent).not.toContain('{{max}}');
+  });
 });

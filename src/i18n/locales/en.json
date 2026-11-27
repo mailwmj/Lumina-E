@@ -191,7 +191,8 @@
       "videos": "Videos",
       "audio": "Audio",
       "openFailed": "Unable to open the file picker. Please try again.",
-      "failed": "Failed to import {{count}} resource(s): {{names}}"
+      "failed": "Failed to import {{count}} resource(s): {{names}}",
+      "audioVideoUnsupported": "Audio and video files are not supported yet. Please import image files instead."
     },
     "nodeContextMenu": {
       "label": "Node actions",

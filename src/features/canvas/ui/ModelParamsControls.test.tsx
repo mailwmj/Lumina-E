@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import type { ImageModelDefinition } from '@/features/canvas/models';
 import { AUTO_REQUEST_ASPECT_RATIO } from '@/features/canvas/domain/canvasNodes';
+import { MANAGED_PROVIDER_ID } from '@/features/managed/managedModelMapping';
 import { ModelParamsControls } from './ModelParamsControls';
 
 function model(id: string, providerId: string, displayName: string): ImageModelDefinition {
@@ -63,4 +64,28 @@ it('closes the open panel on Escape', async () => {
   await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
   await flush();
   expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+});
+
+it('preserves exact displayName and catalog order for managed models with parenthesized suffixes', async () => {
+  const managedModels = [
+    model('studio-std', MANAGED_PROVIDER_ID, 'Studio (Standard)'),
+    model('studio-hd', MANAGED_PROVIDER_ID, 'Studio (HD)'),
+  ];
+  await act(async () => root.render(
+    <ModelParamsControls
+      imageModels={managedModels} selectedModel={managedModels[0]}
+      resolutionOptions={[resolution]} selectedResolution={resolution}
+      selectedAspectRatio={ratios[0]} aspectRatioOptions={ratios}
+      onModelChange={onModelChange} onResolutionChange={() => undefined}
+      onAspectRatioChange={() => undefined}
+    />
+  ));
+
+  expect(triggers()[0].textContent).toBe('Studio (Standard)');
+  await act(async () => triggers()[0].click());
+
+  const options = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+  expect(options.map((el) => el.textContent)).toEqual(['Studio (Standard)', 'Studio (HD)']);
+  await act(async () => options[1].click());
+  expect(onModelChange).toHaveBeenCalledWith('studio-hd');
 });

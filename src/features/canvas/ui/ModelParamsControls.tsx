@@ -194,8 +194,11 @@ export const ModelParamsControls = memo(({
   const [panelProviderId, setPanelProviderId] = useState(selectedModel.providerId);
 
   const selectedModelName = useMemo(
-    () => selectedModel.displayName.replace(/\s*\([^)]*\)\s*$/u, '').trim() || selectedModel.displayName,
-    [selectedModel.displayName]
+    () =>
+      selectedModel.providerId === MANAGED_PROVIDER_ID
+        ? selectedModel.displayName
+        : selectedModel.displayName.replace(/\s*\([^)]*\)\s*$/u, '').trim() || selectedModel.displayName,
+    [selectedModel.displayName, selectedModel.providerId]
   );
   const selectedProviderName = selectedModel.providerName || '';
   const sortedAspectRatioOptions = useMemo(
@@ -215,6 +218,13 @@ export const ModelParamsControls = memo(({
     [imageModels, panelProviderId]
   );
   const modelGroups = useMemo(() => {
+    if (panelProviderId === MANAGED_PROVIDER_ID) {
+      return providerModels.map((model) => ({
+        key: model.id,
+        name: model.displayName,
+        models: [model],
+      }));
+    }
     const grouped = new Map<string, ImageModelDefinition[]>();
     providerModels.forEach((model) => {
       const normalizedName = model.displayName.replace(/\s*\([^)]*\)\s*$/u, '').trim();
@@ -224,9 +234,9 @@ export const ModelParamsControls = memo(({
       grouped.set(key, current);
     });
     return Array.from(grouped.entries())
-      .map(([name, models]) => ({ name, models }))
+      .map(([name, models]) => ({ key: name, name, models }))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [providerModels]);
+  }, [panelProviderId, providerModels]);
   const isCompactTrigger = triggerSize === 'sm';
   const paramsIconClassName = isCompactTrigger ? 'h-2.5 w-2.5 shrink-0' : 'h-4 w-4 shrink-0';
   const modelTextClassName = isCompactTrigger
@@ -477,7 +487,7 @@ export const ModelParamsControls = memo(({
                   ?? group.models[0];
                 return (
                   <button
-                    key={group.name}
+                    key={group.key}
                     type="button"
                     role="option"
                     aria-selected={active}
