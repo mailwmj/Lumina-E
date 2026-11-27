@@ -34,7 +34,7 @@
 | 管理后台与客户端界面 | agy `gemini-4-neon` | agy `gemini-4-hydrogen` | xhigh |
 | 部署、构建、长脚本、协议冒烟 | pi `tb-ds/deepseek-flash` | deepseek-harness `tk/deepseek-flash` | high |
 | 代码评审、计划评审 | agy `gemini-4-carbon` | codex `gpt-6.1-terra` | high（Carbon 最高档）|
-| 复杂卡独立探针验证 | codex `gpt-6.2-sol` | codex `gpt-6.1-terra` | xhigh |
+| 复杂卡独立探针验证 | codex `gpt-6.2-sol` | pi `tk-gpt/gpt-6.1-sol`（独立额度；codex 额度耗尽时用） | xhigh |
 | 事实核对、代码搜索 | Haiku（Agent 子代理） | — | — |
 
 - Neon 写界面时卡片必须写行数上限、要求标准组件、禁止主代码中出现仅测试用代码（models.md：UI 卡易超 2–3 倍）。
