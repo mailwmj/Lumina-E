@@ -167,7 +167,7 @@ export function BatchAiFillDialog({
                 <option value="">{t('batchCrop.fixed.ai.noModel')}</option>
               ) : models.map((model) => (
                 <option key={model.id} value={model.id}>
-                  {model.providerName ? `${model.providerName} · ` : ''}{model.displayName}
+                  {model.displayName}
                 </option>
               ))}
             </UiSelect>

@@ -1,17 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCanvasStore } from '@/stores/canvasStore';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { canvasNodeFactory } from './canvasServices';
 import { CANVAS_NODE_TYPES, type ImageGenerationRecord } from '../domain/canvasNodes';
 import { buildGenerationRecord, restoreGenerationRecord } from './generationRecord';
 
 export const record: ImageGenerationRecord = {
-  prompt: 'Use {{image-ref:reference-edge}}', displayPrompt: 'Use 图片 1', modelId: 'ai-media/gpt-image-2',
-  modelName: 'GPT Image 2', providerName: 'OpenAI', size: '4K', requestAspectRatio: 'auto', resolvedAspectRatio: '16:9',
+  prompt: 'Use {{image-ref:reference-edge}}', displayPrompt: 'Use 图片 1', modelId: 'studio-image-v1',
+  modelName: '影棚精修模型', providerName: '', size: '4K', requestAspectRatio: 'auto', resolvedAspectRatio: '16:9',
   outputCount: 2, extraParams: { seed: 42, nested: { quality: 'high' } }, referenceImageCount: 1, createdAt: 100,
 };
-const originalSettings = useSettingsStore.getState();
-afterEach(() => { useCanvasStore.getState().setCanvasData([], []); useSettingsStore.setState(originalSettings); });
+afterEach(() => {
+  useCanvasStore.getState().setCanvasData([], []);
+  useManagedCatalogStore.getState().clear();
+});
 function fixture() {
   const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, { prompt: 'Before', model: 'old-model', size: '1K', outputCount: 1, requestAspectRatio: '1:1', extraParams: {} });
   const result = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.exportImage, { x: 700, y: 0 }, { imageUrl: '/image.png', generationRecord: record });
@@ -21,7 +23,12 @@ function fixture() {
 describe('generation record restore', () => {
   it('restores all parameters in one undoable update and selects and locates the source', () => {
     const { source, result } = fixture();
-    useSettingsStore.setState({ openAiImageApi: { apiKey: 'key', baseUrl: 'https://test/v1', modelCatalog: { models: [{ id: record.modelId }], refreshedAt: 1 }, selectedModelIds: [record.modelId] } });
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: record.modelId,
+      display_name: record.modelName,
+      capability: 'image',
+      sort_order: 1,
+    }]);
     const setCenter = vi.fn().mockResolvedValue(true);
     const restored = restoreGenerationRecord(result.id, {
       setSelectedNode: useCanvasStore.getState().setSelectedNode,
@@ -43,7 +50,7 @@ describe('generation record restore', () => {
   });
   it('keeps the current model when unavailable while restoring the other parameters', () => {
     const { source, result } = fixture();
-    useSettingsStore.setState({ openAiImageApi: { ...originalSettings.openAiImageApi, selectedModelIds: [] } });
+    useManagedCatalogStore.getState().clear();
     expect(restoreGenerationRecord(result.id)).toMatchObject({ status: 'restored', modelRestored: false });
     expect(useCanvasStore.getState().nodes.find((node) => node.id === source.id)?.data).toMatchObject({ model: 'old-model', prompt: record.prompt, size: '4K', outputCount: 2, extraParams: record.extraParams });
   });

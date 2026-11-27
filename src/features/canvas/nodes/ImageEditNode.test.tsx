@@ -6,12 +6,12 @@ import i18n from '@/i18n';
 import { canvasNodeFactory } from '../application/canvasServices';
 import { CANVAS_NODE_TYPES, type ImageEditNodeData, type ExportImageNodeData } from '../domain/canvasNodes';
 import { useCanvasStore } from '@/stores/canvasStore';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { ImageEditNode } from './ImageEditNode';
 import { ImageGenerationFailureActions } from '../ui/ImageGenerationFailureActions';
 
 const mocks = vi.hoisted(() => ({
-  showErrorDialog: vi.fn(), setApiKey: vi.fn(), submit: vi.fn(), updateInternals: vi.fn(),
+  showErrorDialog: vi.fn(), submit: vi.fn(), updateInternals: vi.fn(),
 }));
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...await importOriginal<typeof import('@xyflow/react')>(),
@@ -30,7 +30,7 @@ vi.mock('../application/errorDialog', async (importOriginal) => ({
 vi.mock('../application/canvasServices', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../application/canvasServices')>();
   return { ...actual, canvasAiGateway: { ...actual.canvasAiGateway,
-    setApiKey: mocks.setApiKey, submitGenerateImageJobs: mocks.submit,
+    submitGenerateImageJobs: mocks.submit,
   } };
 });
 
@@ -40,16 +40,21 @@ describe('image generation error presentation', () => {
   beforeEach(async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
-    mocks.setApiKey.mockResolvedValue(undefined);
     await i18n.changeLanguage('zh');
-    useSettingsStore.setState({
-      openAiImageApi: {
-        apiKey: 'test-key', baseUrl: 'https://example.test/v1',
-        modelCatalog: { models: [{ id: 'ai-media/gpt-image-2' }], refreshedAt: 1 },
-        selectedModelIds: ['ai-media/gpt-image-2'],
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-image-v1',
+      display_name: '影棚模型',
+      capability: 'image',
+      sort_order: 1,
+      supports_edit: true,
+      max_reference_images: 4,
+      options: {
+        aspect_ratios: ['1:1', '16:9'],
+        resolutions: ['1K', '2K'],
+        default_aspect_ratio: '1:1',
+        default_resolution: '1K',
       },
-      lastImageModelSelection: { providerId: 'ai-media', modelId: 'ai-media/gpt-image-2' },
-    });
+    }]);
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -58,12 +63,13 @@ describe('image generation error presentation', () => {
     await act(async () => root.unmount());
     container.remove();
     useCanvasStore.getState().setCanvasData([], []);
+    useManagedCatalogStore.getState().clear();
     vi.unstubAllGlobals();
   });
 
   async function renderSource(prompt: string) {
     const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
-      prompt, model: 'ai-media/gpt-image-2', requestAspectRatio: '1:1', size: '1K', outputCount: 1,
+      prompt, model: 'studio-image-v1', requestAspectRatio: '1:1', size: '1K', outputCount: 1,
     });
     useCanvasStore.getState().setCanvasData([source], []);
     function Source() {
@@ -134,5 +140,47 @@ describe('image generation error presentation', () => {
       'Provider failure', i18n.t('common.error'), 'Detailed provider response',
       expect.stringContaining('model-current')
     );
+  });
+
+  it('interpolates max reference count when retrying a failed result whose source exceeds max_reference_images', async () => {
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-max-1',
+      display_name: '影棚单图模型',
+      capability: 'image',
+      sort_order: 1,
+      supports_edit: true,
+      max_reference_images: 1,
+      options: {
+        aspect_ratios: ['1:1'],
+        resolutions: ['1K'],
+        default_aspect_ratio: '1:1',
+        default_resolution: '1K',
+      },
+    }]);
+    const ref1 = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.upload, { x: -300, y: 0 }, { imageUrl: '/tmp/r1.png' });
+    const ref2 = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.upload, { x: -300, y: 120 }, { imageUrl: '/tmp/r2.png' });
+    const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
+      prompt: 'Edit portrait', model: 'studio-max-1', requestAspectRatio: '1:1', size: '1K', outputCount: 1,
+    });
+    const failed = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.exportImage, { x: 400, y: 0 }, {
+      imageUrl: null, aspectRatio: '1:1', resultKind: 'generic',
+      isGenerating: false, generationError: 'Previous failure', generationErrorRetryable: true,
+      generationDebugContext: { sourceType: 'imageEdit' },
+    });
+    useCanvasStore.getState().setCanvasData([ref1, ref2, source, failed], [
+      { id: 'e-ref-1', source: ref1.id, target: source.id },
+      { id: 'e-ref-2', source: ref2.id, target: source.id },
+      { id: 'e-out', source: source.id, target: failed.id },
+    ]);
+
+    await act(async () => root.render(
+      <ImageGenerationFailureActions id={failed.id} data={failed.data as ExportImageNodeData} />
+    ));
+    const retryBtn = Array.from(container.querySelectorAll('button'))
+      .find((item) => item.textContent?.includes(i18n.t('node.imageNode.retry')))!;
+    await act(async () => retryBtn.click());
+
+    expect(container.textContent).toContain(i18n.t('node.imageEdit.maxReferenceImagesExceeded', { max: 1 }));
+    expect(container.textContent).not.toContain('{{max}}');
   });
 });

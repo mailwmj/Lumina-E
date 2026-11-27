@@ -1,8 +1,9 @@
 import { copyCanvasSelection, handleCanvasPasteShortcut, handleCanvasImagePaste } from './application/canvasClipboard';
 import { CanvasImageClipboardSession, isCanvasTypingTarget } from './application/imageClipboard';
-import { completeImageGenerationResult } from './application/completeImageGenerationResult';
 import { registerCanvasPersistFlush } from './application/canvasPersistFlush';
 import { isGenerationJobCurrent } from './application/generationJobGuard';
+import { pollExportImageGenerationJob } from './application/imageGenerationPoll';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import {
   useState,
   useCallback,
@@ -45,14 +46,12 @@ import {
 } from '@/features/canvas/domain/canvasNodes';
 import {
   CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
-  createNodeImagePreview,
   prepareNodeImageFromFile,
 } from '@/features/canvas/application/imageData';
 import {
   resolveGenerationPollDelay,
   resolveImageGenerationRecoveryState,
 } from '@/features/canvas/application/generationJobRecovery';
-import { resolveVideoApiConfig } from '@/features/canvas/application/videoApiSelection';
 import { showErrorDialog } from '@/features/canvas/application/errorDialog';
 import { shouldSuppressKeyboardCommand } from '@/features/canvas/application/compositionInputState';
 import {
@@ -63,7 +62,6 @@ import {
   selectSelectedNodeIds,
   selectWorkflowNodes,
 } from '@/features/canvas/application/canvasNodeSelectors';
-import { resolveImageProviderRuntime } from '@/features/canvas/application/imageProviderRuntime';
 import {
   CANVAS_IMAGE_QUALITY_SETTLE_DELAY_MS,
   findCanvasImageFocusCandidate,
@@ -93,14 +91,14 @@ import {
   nodeHasSourceHandle,
   nodeHasTargetHandle,
 } from '@/features/canvas/domain/nodeRegistry';
-import { convertAudioToMp3, convertVideoToMp4 } from '@/commands/media';
 import {
   createCanvasMediaImportDialogFilters,
   getCanvasMediaFileName,
   layoutCanvasMediaImportNodes,
+  partitionDroppedCanvasFiles,
   prepareCanvasMediaImportBatch,
 } from '@/features/canvas/application/canvasMediaImport';
-import { embedStoryboardImageMetadata, autoSaveVideoToProject, autoSaveImageToProject } from '@/commands/image';
+import { autoSaveVideoToProject } from '@/commands/image';
 import { shouldSuppressPaneClickAfterProjectOpen } from '@/features/app/projectOpenPaneClickGuard';
 import { nodeTypes } from './nodes';
 import { edgeTypes } from './edges';
@@ -182,12 +180,6 @@ const GENERATION_JOB_POLL_INTERVAL_MS = 1400;
 const NODE_CONTEXT_MENU_WIDTH = 256;
 const NODE_CONTEXT_MENU_HEIGHT = 216;
 const NODE_CONTEXT_MENU_INSET = 8;
-
-interface GenerationStoryboardMetadata {
-  gridRows: number;
-  gridCols: number;
-  frameNotes: string[];
-}
 
 function getNodeSize(node: CanvasNode): { width: number; height: number } {
   const styleWidth = typeof node.style?.width === 'number' ? node.style.width : null;
@@ -379,11 +371,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const imageViewer = useCanvasStore((state) => state.imageViewer);
   const closeImageViewer = useCanvasStore((state) => state.closeImageViewer);
   const navigateImageViewer = useCanvasStore((state) => state.navigateImageViewer);
-  const openAiImageApi = useSettingsStore((state) => state.openAiImageApi);
-  const chaomoImageApi = useSettingsStore((state) => state.chaomoImageApi);
-  const customImageApis = useSettingsStore((state) => state.customImageApis);
   const useUploadFilenameAsNodeTitle = useSettingsStore((state) => state.useUploadFilenameAsNodeTitle);
-  const videoApis = useSettingsStore((state) => state.videoApis);
   const snapToGridEnabled = useSettingsStore((state) => state.snapToGridEnabled);
   const snapGridSize = useSettingsStore((state) => state.snapGridSize);
   const snapGrid = useMemo<[number, number] | undefined>(
@@ -648,11 +636,6 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   }, [scheduleCanvasImageFocus, workflowNodes]);
 
   useEffect(() => {
-    const sleep = (delayMs: number) =>
-      new Promise<void>((resolve) => {
-        window.setTimeout(resolve, delayMs);
-      });
-
     const pendingExportNodes = nodes.filter((node) => {
       if (node.type !== CANVAS_NODE_TYPES.exportImage) {
         return false;
@@ -670,200 +653,25 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       void (async () => {
         try {
           const projectId = getCurrentProject()?.id;
-          while (true) {
-            if (!isCanvasMountedRef.current) {
-              break;
-            }
-            const currentNode = useCanvasStore.getState().nodes.find((node) => node.id === pendingNode.id);
-            if (!currentNode) {
-              break;
-            }
-
-            const currentData = currentNode.data as Record<string, unknown>;
-            const jobId = typeof currentData.generationJobId === 'string' ? currentData.generationJobId : '';
-            const isGenerating = currentData.isGenerating === true;
-            if (!jobId || !isGenerating) {
-              break;
-            }
-
-            const generationProviderId = typeof currentData.generationProviderId === 'string'
-              ? currentData.generationProviderId
-              : '';
-            const generationProviderName = typeof currentData.generationProviderName === 'string'
-              ? currentData.generationProviderName
-              : generationProviderId;
-            const generationModelName = typeof currentData.generationModelName === 'string'
-              ? currentData.generationModelName
-              : typeof currentData.model === 'string'
-                ? currentData.model
-                : '';
-            const providerRuntime = resolveImageProviderRuntime(generationProviderId, {
-              openAiImageApi,
-              chaomoImageApi,
-              customImageApis,
-            });
-            if (providerRuntime.apiKey) {
-                await canvasAiGateway.setApiKey(providerRuntime.backendProviderId, providerRuntime.apiKey).catch((error) => {
-                  logger.warn('[GenerationJob] set_api_key failed before poll', {
-                    nodeId: pendingNode.id,
-                    generationProviderId,
-                    error,
-                  });
-                });
-            }
-
-            const shouldRetryAfterManualIntervention = currentData.generationRecoveryState === 'retry_requested';
-            const status = await (
-              shouldRetryAfterManualIntervention
-                ? canvasAiGateway.retryGenerateImageJob(jobId, providerRuntime.providerConfig)
-                : canvasAiGateway.getGenerateImageJob(jobId, providerRuntime.providerConfig)
-            ).catch((error) => {
-              logger.warn('[GenerationJob] poll failed', {
-                nodeId: pendingNode.id,
-                jobId,
-                manualRequery: shouldRetryAfterManualIntervention,
-                error,
-              });
-              return null;
-            });
-            if (!isCanvasMountedRef.current) {
-              break;
-            }
-            if (!status) {
-              await sleep(GENERATION_JOB_POLL_INTERVAL_MS);
-              continue;
-            }
-
-            if (status.status === 'queued' || status.status === 'running') {
-              const recoveryState = resolveImageGenerationRecoveryState(status.recovery);
-              const recoveryRetryCount = status.recovery?.retry_count ?? 0;
-              const recoveryNextRetryAt = status.recovery?.next_retry_at ?? null;
-              const recoveryError = status.recovery?.last_error ?? null;
-              if (
-                currentData.generationRecoveryState !== recoveryState
-                || currentData.generationRetryCount !== recoveryRetryCount
-                || currentData.generationNextRetryAt !== recoveryNextRetryAt
-                || currentData.generationRetryError !== recoveryError
-              ) {
-                updateNodeDataWithoutHistory(pendingNode.id, {
-                  generationRecoveryState: recoveryState,
-                  generationRetryCount: recoveryRetryCount,
-                  generationNextRetryAt: recoveryNextRetryAt,
-                  generationRetryError: recoveryError,
-                });
-              }
-
-              if (recoveryState === 'attention_required') {
-                break;
-              }
-
-              await sleep(
-                resolveGenerationPollDelay(
-                  status.recovery,
-                  Date.now(),
-                  GENERATION_JOB_POLL_INTERVAL_MS
-                )
-              );
-              continue;
-            }
-
-            if (status.status === 'succeeded' && typeof status.result === 'string' && status.result.trim()) {
-              let localImagePath = status.result;
-              if (projectId) {
-                try {
-                  localImagePath = await autoSaveImageToProject(
-                    status.result,
-                    projectId,
-                    generationProviderName,
-                    generationModelName
-                  );
-                  logger.info('[GenerationJob] Generated image auto-saved to project directory:', localImagePath);
-                } catch (e) {
-                  logger.warn('[GenerationJob] Failed to auto-save image to project directory, using URL:', e);
-                }
-              }
-              const storyboardMetadataRaw = currentData.generationStoryboardMetadata as GenerationStoryboardMetadata | undefined;
-              const hasStoryboardMetadata = Boolean(
-                storyboardMetadataRaw
-                && Number.isFinite(storyboardMetadataRaw.gridRows)
-                && Number.isFinite(storyboardMetadataRaw.gridCols)
-                && Array.isArray(storyboardMetadataRaw.frameNotes)
-              );
-              let imageWithMetadata = localImagePath;
-              if (hasStoryboardMetadata && storyboardMetadataRaw) {
-                imageWithMetadata = await embedStoryboardImageMetadata(localImagePath, {
-                  gridRows: Math.max(1, Math.round(storyboardMetadataRaw.gridRows)),
-                  gridCols: Math.max(1, Math.round(storyboardMetadataRaw.gridCols)),
-                  frameNotes: storyboardMetadataRaw.frameNotes,
-                }, projectId).catch((error) => {
-                  logger.warn('[GenerationJob] embed storyboard metadata failed', {
-                    nodeId: pendingNode.id,
-                    error,
-                  });
-                  return localImagePath;
-                });
-              }
-
-              const preview = await createNodeImagePreview(
-                imageWithMetadata,
-                CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
-                projectId
-              )
-                .catch((error) => {
-                  logger.warn('[GenerationJob] Failed to create image preview, using original image', {
-                    nodeId: pendingNode.id,
-                    error,
-                  });
-                  return null;
-                });
-
-              if (!isGenerationJobCurrent(pendingNode.id, jobId)) {
-                break;
-              }
-
-              completeImageGenerationResult(pendingNode.id, {
-                imageUrl: imageWithMetadata,
-                previewImageUrl: preview?.previewImageUrl ?? imageWithMetadata,
-                referenceImageUrl: preview?.referenceImageUrl ?? imageWithMetadata,
-                aspectRatio: typeof currentData.aspectRatio === 'string' ? currentData.aspectRatio : undefined,
-              });
-              break;
-            }
-
-            const errorMessage = status.error ?? (status.status === 'not_found' ? t('node.imageNode.jobNotFound') : t('ai.error'));
-            updateNodeData(pendingNode.id, {
-              isGenerating: false,
-              generationStartedAt: null,
-              generationJobId: null,
-              generationProviderId: null,
-              generationProviderName: null,
-              generationModelName: null,
-              generationClientSessionId: null,
-              generationStoryboardMetadata: undefined,
-              generationError: errorMessage,
-              generationErrorDetails: status.error ?? null,
-              generationRecoveryState: null,
-              generationRetryCount: 0,
-              generationNextRetryAt: null,
-              generationRetryError: null,
-            });
-            break;
-          }
+          await pollExportImageGenerationJob({
+            nodeId: pendingNode.id,
+            projectId,
+            t,
+            isMounted: () => isCanvasMountedRef.current,
+            pollIntervalMs: GENERATION_JOB_POLL_INTERVAL_MS,
+          });
         } finally {
           activeGenerationPollNodeIdsRef.current.delete(pendingNode.id);
         }
       })();
     }
   }, [
-    chaomoImageApi,
-    customImageApis,
+    getCurrentProject,
     nodes,
-    openAiImageApi,
-    updateNodeData,
-    updateNodeDataWithoutHistory,
+    t,
   ]);
 
-  // Polling for export video nodes
+  // Polling for export video nodes (retained hidden for phase 2)
   useEffect(() => {
     const sleep = (delayMs: number) =>
       new Promise<void>((resolve) => {
@@ -904,33 +712,11 @@ export function Canvas({ toolbarActions }: CanvasProps) {
               break;
             }
 
-            const generationProviderId = typeof currentData.generationProviderId === 'string'
-              ? currentData.generationProviderId
-              : '';
-            const videoApiId = typeof currentData.videoApiId === 'string'
-              ? currentData.videoApiId
-              : '';
-            const configuredVideoApi = generationProviderId === 'volcvideo'
-              ? resolveVideoApiConfig(
-                videoApis,
-                videoApiId,
-                typeof currentData.model === 'string' ? currentData.model : undefined
-              )
-              : undefined;
-            const videoProviderConfig = configuredVideoApi?.apiKey && configuredVideoApi.baseUrl
-              ? {
-                api_key: configuredVideoApi.apiKey.trim(),
-                base_url: configuredVideoApi.baseUrl.trim(),
-                config_id: configuredVideoApi.id,
-                protocol: configuredVideoApi.protocol ?? 'volcengine-seedance',
-              }
-              : undefined;
-
             const shouldRetryAfterManualIntervention = currentData.generationRecoveryState === 'retry_requested';
             const status = await (
               shouldRetryAfterManualIntervention
-                ? canvasAiGateway.retryGenerateImageJob(jobId, videoProviderConfig)
-                : canvasAiGateway.getGenerateImageJob(jobId, videoProviderConfig)
+                ? canvasAiGateway.retryGenerateImageJob(jobId)
+                : canvasAiGateway.getGenerateImageJob(jobId)
             ).catch((error) => {
               logger.warn('[VideoJob] poll failed', {
                 nodeId: pendingNode.id,
@@ -970,16 +756,16 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
             pollFailureCount = 0;
 
-            if (status.status === 'queued' || status.status === 'running') {
-              // Check if there's an error message even when status is running
+            if (status.status === 'running') {
               if (status.error) {
-                logger.warn('[VideoJob] poll returned error:', { nodeId: pendingNode.id, jobId, error: status.error, status: status.status });
+                const errMsg = getManagedErrorMessage(t, status.error);
+                logger.warn('[VideoJob] poll returned error:', { nodeId: pendingNode.id, jobId, code: status.error.code, status: status.status });
                 updateNodeData(pendingNode.id, {
                   isGenerating: false,
                   generationStartedAt: null,
                   generationJobId: null,
                   generationProviderId: null,
-                  generationError: status.error,
+                  generationError: errMsg,
                   generationRecoveryState: null,
                   generationRetryCount: 0,
                   generationNextRetryAt: null,
@@ -990,7 +776,9 @@ export function Canvas({ toolbarActions }: CanvasProps) {
               const recoveryState = resolveImageGenerationRecoveryState(status.recovery);
               const recoveryRetryCount = status.recovery?.retry_count ?? 0;
               const recoveryNextRetryAt = status.recovery?.next_retry_at ?? null;
-              const recoveryError = status.recovery?.last_error ?? null;
+              const recoveryError = status.recovery?.last_error
+                ? getManagedErrorMessage(t, status.recovery.last_error)
+                : null;
               if (
                 currentData.generationRecoveryState !== recoveryState
                 || currentData.generationRetryCount !== recoveryRetryCount
@@ -1019,12 +807,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
               continue;
             }
 
-            // Handle cancelled status - task was successfully cancelled
             if (status.status === 'cancelled') {
               logger.info('[VideoJob] Task was cancelled:', { nodeId: pendingNode.id, jobId });
-              // Keep the error message that was set when cancel was clicked, or use default
-              const currentNode = useCanvasStore.getState().nodes.find((node) => node.id === pendingNode.id);
-              const existingError = (currentNode?.data as Record<string, unknown>)?.generationError as string | undefined;
+              const latestNode = useCanvasStore.getState().nodes.find((node) => node.id === pendingNode.id);
+              const existingError = (latestNode?.data as Record<string, unknown>)?.generationError as string | undefined;
               updateNodeData(pendingNode.id, {
                 isGenerating: false,
                 generationStartedAt: null,
@@ -1039,21 +825,18 @@ export function Canvas({ toolbarActions }: CanvasProps) {
               break;
             }
 
-            if (status.status === 'succeeded' && typeof status.result === 'string' && status.result.trim()) {
-              // Auto-save video to project directory if project context is available
+            if (status.status === 'succeeded' && typeof status.local_path === 'string' && status.local_path.trim()) {
               const currentProject = getCurrentProject();
               const projectId = currentProject?.id;
-              let localVideoPath = status.result;
+              let localVideoPath = status.local_path;
               if (projectId) {
                 try {
-                  localVideoPath = await autoSaveVideoToProject(status.result, projectId);
+                  localVideoPath = await autoSaveVideoToProject(status.local_path, projectId);
                   logger.info('[VideoJob] Video auto-saved to project directory:', localVideoPath);
                 } catch (e) {
-                  logger.warn('[VideoJob] Failed to auto-save video to project directory, using URL:', e);
+                  logger.warn('[VideoJob] Failed to auto-save video to project directory, using local path:', e);
                 }
               }
-              // If seed is returned from API, use it to update the node
-              const isDraft = currentData.draft === true;
               const updateData: Record<string, unknown> = {
                 videoUrl: localVideoPath,
                 isGenerating: false,
@@ -1066,16 +849,6 @@ export function Canvas({ toolbarActions }: CanvasProps) {
                 generationNextRetryAt: null,
                 generationRetryError: null,
               };
-              // If this was a draft video, preserve the external task ID (not internal jobId) for generating final video
-              if (isDraft && status.external_task_id) {
-                updateData.draftTaskId = status.external_task_id;
-                logger.info('[VideoJob] Draft video completed, preserving externalTaskId:', status.external_task_id);
-              }
-              // If API returned a seed value, use it; otherwise keep existing seed
-              if (status.seed !== undefined && status.seed !== null) {
-                updateData.seed = status.seed;
-                logger.info('[VideoJob] Received seed from API:', status.seed);
-              }
               if (!isGenerationJobCurrent(pendingNode.id, jobId)) {
                 break;
               }
@@ -1083,7 +856,9 @@ export function Canvas({ toolbarActions }: CanvasProps) {
               break;
             }
 
-            const errorMessage = status.error ?? (status.status === 'not_found' ? 'video generation job not found' : 'video generation failed');
+            const errorMessage = status.error
+              ? getManagedErrorMessage(t, status.error)
+              : (status.status === 'not_found' ? 'video generation job not found' : 'video generation failed');
             updateNodeData(pendingNode.id, {
               isGenerating: false,
               generationStartedAt: null,
@@ -1102,7 +877,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         }
       })();
     }
-  }, [nodes, updateNodeData, updateNodeDataWithoutHistory, videoApis]);
+  }, [getCurrentProject, nodes, t, updateNodeData, updateNodeDataWithoutHistory]);
 
   useEffect(() => {
     const element = wrapperRef.current;
@@ -1751,8 +1526,6 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         directory: false,
         filters: createCanvasMediaImportDialogFilters({
           images: t('canvas.mediaImport.images'),
-          videos: t('canvas.mediaImport.videos'),
-          audio: t('canvas.mediaImport.audio'),
         }),
       });
     } catch (error) {
@@ -1765,7 +1538,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     }
 
     const paths = Array.isArray(selected) ? selected : [selected];
-    const { items, failures } = await prepareCanvasMediaImportBatch(
+    const { items, failures, unsupportedAudioVideoPaths } = await prepareCanvasMediaImportBatch(
       paths,
       getCurrentProject()?.id,
       useUploadFilenameAsNodeTitle,
@@ -1773,6 +1546,12 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     if (items.length > 0) {
       addNodeBatch(layoutCanvasMediaImportNodes(items, position));
       scheduleCanvasPersist(0);
+    }
+    if (unsupportedAudioVideoPaths.length > 0) {
+      void showErrorDialog(
+        t('canvas.mediaImport.audioVideoUnsupported'),
+        t('common.error'),
+      );
     }
     if (failures.length > 0) {
       const names = failures.map((failure) => getCanvasMediaFileName(failure.path)).join('、');
@@ -1793,21 +1572,20 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         return;
       }
 
-      const imageFiles: File[] = [];
-      const audioFiles: File[] = [];
-      const videoFiles: File[] = [];
-      for (let i = 0; i < fileList.length; i++) {
-        const file = fileList[i];
-        if (file.type.startsWith('image/')) {
-          imageFiles.push(file);
-        } else if (file.type.startsWith('audio/')) {
-          audioFiles.push(file);
-        } else if (file.type.startsWith('video/')) {
-          videoFiles.push(file);
-        }
+      const { imageFiles, unsupportedAudioVideoFiles } = partitionDroppedCanvasFiles(fileList);
+
+      if (imageFiles.length === 0 && unsupportedAudioVideoFiles.length === 0) {
+        return;
       }
 
-      if (imageFiles.length === 0 && audioFiles.length === 0 && videoFiles.length === 0) {
+      if (unsupportedAudioVideoFiles.length > 0) {
+        void showErrorDialog(
+          t('canvas.mediaImport.audioVideoUnsupported'),
+          t('common.error'),
+        );
+      }
+
+      if (imageFiles.length === 0) {
         return;
       }
 
@@ -1853,50 +1631,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
           logger.error('Failed to process dropped image:', error);
         }
       }
-
-      for (const file of audioFiles) {
-        try {
-          const filePath = (file as File & { path?: string }).path;
-          const sourcePath = typeof filePath === 'string' && filePath.trim().length > 0
-            ? filePath
-            : URL.createObjectURL(file);
-          const audioUrl = projectId && filePath
-            ? await convertAudioToMp3(sourcePath, projectId)
-            : sourcePath;
-          const newNodeId = addNode(CANVAS_NODE_TYPES.audioUpload, { x: currentX, y: baseY + 170 }, {
-            audioUrl,
-            sourceFileName: file.name,
-            ...(useUploadFilenameAsNodeTitle ? { displayName: file.name } : {}),
-          });
-          void newNodeId;
-          currentX += 240;
-        } catch (error) {
-          logger.error('Failed to process dropped audio:', error);
-        }
-      }
-
-      for (const file of videoFiles) {
-        try {
-          const filePath = (file as File & { path?: string }).path;
-          const sourcePath = typeof filePath === 'string' && filePath.trim().length > 0
-            ? filePath
-            : URL.createObjectURL(file);
-          const videoUrl = projectId && filePath
-            ? await convertVideoToMp4(sourcePath, projectId)
-            : sourcePath;
-          const newNodeId = addNode(CANVAS_NODE_TYPES.videoUpload, { x: currentX, y: baseY + 330 }, {
-            videoUrl,
-            sourceFileName: file.name,
-            ...(useUploadFilenameAsNodeTitle ? { displayName: file.name } : {}),
-          });
-          void newNodeId;
-          currentX += 260;
-        } catch (error) {
-          logger.error('Failed to process dropped video:', error);
-        }
-      }
     },
-    [addNode, getCurrentProject, nodes, reactFlowInstance, snapToGridEnabled, useUploadFilenameAsNodeTitle]
+    [addNode, getCurrentProject, nodes, reactFlowInstance, snapToGridEnabled, t, useUploadFilenameAsNodeTitle]
   );
 
   const handleCanvasDragOver = useCallback((event: ReactDragEvent<HTMLDivElement>) => {

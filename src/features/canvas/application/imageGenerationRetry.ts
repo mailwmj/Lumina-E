@@ -1,6 +1,11 @@
 import { isImageEditNode, type CanvasEdge, type CanvasNode } from '@/features/canvas/domain/canvasNodes';
 import { isReusableFailedImageOutput } from './imageOutputBatch';
-import { ImageGenerationRunError, runImageGenerationNode, type RunImageGenerationNodeOptions } from './imageGenerationRun';
+import {
+  ImageGenerationRunError,
+  isImageGenerationNodeInFlight,
+  runImageGenerationNode,
+  type RunImageGenerationNodeOptions,
+} from './imageGenerationRun';
 import { useCanvasStore } from '@/stores/canvasStore';
 
 export function findImageGenerationSource(
@@ -24,6 +29,9 @@ export async function retryImageGenerationResult(
   const sourceNodeId = findImageGenerationSource(resultNodeId, nodes, edges);
   if (!sourceNodeId) {
     throw new ImageGenerationRunError('SOURCE_NODE_NOT_FOUND', 'The upstream image generation node is missing or disconnected.');
+  }
+  if (isImageGenerationNodeInFlight(sourceNodeId)) {
+    throw new ImageGenerationRunError('ALREADY_RUNNING', `Node "${sourceNodeId}" is already submitting.`);
   }
   const resultNode = nodes.find((node) => node.id === resultNodeId);
   if (!resultNode || !isReusableFailedImageOutput(resultNode)) {

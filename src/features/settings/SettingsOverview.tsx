@@ -20,28 +20,16 @@ interface SettingsOverviewProps {
 }
 
 function useCapabilities(): Capability[] {
-  const openAiImageApi = useSettingsStore((state) => state.openAiImageApi);
-  const chaomoImageApi = useSettingsStore((state) => state.chaomoImageApi);
-  const customImageApis = useSettingsStore((state) => state.customImageApis);
   const textApis = useSettingsStore((state) => state.textApis);
-  const videoApis = useSettingsStore((state) => state.videoApis);
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
   const textPolishConfig = useSettingsStore((state) => state.textPolishConfig);
 
   return useMemo(() => deriveCapabilities({
-    openAiImageApi,
-    chaomoImageApi,
-    customImageApis,
     textApis,
-    videoApis,
     imagePolishConfig,
     textPolishConfig,
   }), [
-    openAiImageApi,
-    chaomoImageApi,
-    customImageApis,
     textApis,
-    videoApis,
     imagePolishConfig,
     textPolishConfig,
   ]);
@@ -50,22 +38,10 @@ function useCapabilities(): Capability[] {
 function useCapabilitySummary() {
   const { t } = useTranslation();
   return (capability: Capability): string => {
-    const isPolish = capability.key === 'imagePolish' || capability.key === 'textPolish';
-    if (isPolish) {
-      if (capability.level === 'ready') {
-        return t('settings.capabilitySummary.polishReady', { model: capability.polishModelLabel });
-      }
-      return t(`settings.capabilitySummary.polish_${capability.level}`);
-    }
     if (capability.level === 'ready') {
-      return capability.key === 'video'
-        ? t('settings.capabilitySummary.videoReady', { providers: capability.providerCount })
-        : t('settings.capabilitySummary.imageReady', {
-          providers: capability.providerCount,
-          models: capability.modelCount,
-        });
+      return t('settings.capabilitySummary.polishReady', { model: capability.polishModelLabel });
     }
-    return t(`settings.capabilitySummary.media_${capability.level}`);
+    return t(`settings.capabilitySummary.polish_${capability.level}`);
   };
 }
 

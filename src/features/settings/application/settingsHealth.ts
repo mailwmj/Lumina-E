@@ -1,11 +1,6 @@
 import { isSeedance20Model } from '@/features/canvas/application/seedanceVideoRequestPlan';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
-import {
-  listConfiguredImageModels,
-  type ImageModelSettings,
-} from '@/features/canvas/models/availableModels';
 import type {
-  ImageProviderApiConfig,
   PromptPolishConfig,
   TextApiConfig,
   VideoApiConfig,
@@ -14,9 +9,9 @@ import type {
 /** Persisted readiness of one provider entry; connection tests are transient and not part of it. */
 export type ProviderHealth = 'ready' | 'unconfigured' | 'noModels' | 'disabled';
 
-export type SettingsProviderKind = 'image' | 'text' | 'video';
+export type SettingsProviderKind = 'text';
 
-export type CapabilityKey = 'image' | 'video' | 'imagePolish' | 'textPolish';
+export type CapabilityKey = 'imagePolish' | 'textPolish';
 export type CapabilityLevel = 'ready' | 'warn' | 'missing';
 
 export interface Capability {
@@ -24,34 +19,20 @@ export interface Capability {
   level: CapabilityLevel;
   /** Where the user should go to act on this capability. */
   target: { kind: 'services'; providerKind: SettingsProviderKind } | { kind: 'generation' };
-  /** Number of usable providers (media) or the resolved polish model (polish). */
+  /** Number of usable providers or resolved polish model count. */
   providerCount: number;
   modelCount: number;
   polishModelLabel?: string;
 }
 
-export interface SettingsHealthInput extends ImageModelSettings {
+export interface SettingsHealthInput {
   textApis: TextApiConfig[];
-  videoApis: VideoApiConfig[];
   imagePolishConfig: PromptPolishConfig;
   textPolishConfig: PromptPolishConfig;
 }
 
 function hasConnection(config: { apiKey: string; baseUrl: string }): boolean {
   return config.apiKey.trim().length > 0 && config.baseUrl.trim().length > 0;
-}
-
-export function imageProviderHealth(
-  providerId: string,
-  config: ImageProviderApiConfig,
-  settings: ImageModelSettings
-): ProviderHealth {
-  if (!hasConnection(config)) {
-    return 'unconfigured';
-  }
-  const modelCount = listConfiguredImageModels(settings)
-    .filter((model) => model.providerId === providerId).length;
-  return modelCount > 0 ? 'ready' : 'noModels';
 }
 
 export function textProviderHealth(api: TextApiConfig): ProviderHealth {
@@ -69,13 +50,6 @@ export function videoProviderHealth(api: VideoApiConfig): ProviderHealth {
     return 'unconfigured';
   }
   return api.modelId.trim() && isSeedance20Model(api.modelId) ? 'ready' : 'noModels';
-}
-
-function mediaLevel(healths: ProviderHealth[]): CapabilityLevel {
-  if (healths.includes('ready')) {
-    return 'ready';
-  }
-  return healths.includes('noModels') ? 'warn' : 'missing';
 }
 
 function polishCapability(
@@ -114,29 +88,7 @@ function polishCapability(
 }
 
 export function deriveCapabilities(input: SettingsHealthInput): Capability[] {
-  const imageModels = listConfiguredImageModels(input);
-  const imageHealths: ProviderHealth[] = [
-    imageProviderHealth('ai-media', input.openAiImageApi, input),
-    imageProviderHealth('chaomo', input.chaomoImageApi, input),
-    ...input.customImageApis.map((config) => imageProviderHealth(config.id, config, input)),
-  ];
-  const videoHealths = input.videoApis.map(videoProviderHealth);
-
   return [
-    {
-      key: 'image',
-      level: mediaLevel(imageHealths),
-      target: { kind: 'services', providerKind: 'image' },
-      providerCount: imageHealths.filter((health) => health === 'ready').length,
-      modelCount: imageModels.length,
-    },
-    {
-      key: 'video',
-      level: mediaLevel(videoHealths),
-      target: { kind: 'services', providerKind: 'video' },
-      providerCount: videoHealths.filter((health) => health === 'ready').length,
-      modelCount: videoHealths.filter((health) => health === 'ready').length,
-    },
     polishCapability('imagePolish', input.imagePolishConfig, input.textApis),
     polishCapability('textPolish', input.textPolishConfig, input.textApis),
   ];

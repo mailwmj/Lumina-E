@@ -28,14 +28,19 @@ export function ImageGenerationFailureActions({ id, data }: { id: string; data: 
     } catch (failure) {
       const code = failure instanceof ImageGenerationRunError ? failure.code : null;
       const key = code === 'MODEL_REQUIRED' ? 'node.imageEdit.modelRequired'
-        : code === 'API_KEY_REQUIRED' ? 'node.imageEdit.apiKeyRequired'
+        : code === 'EDIT_UNSUPPORTED' ? 'node.imageEdit.editUnsupported'
+        : code === 'TOO_MANY_REFERENCE_IMAGES' ? 'node.imageEdit.maxReferenceImagesExceeded'
         : code === 'PROMPT_REQUIRED' ? 'node.imageEdit.promptRequired'
         : code === 'REFERENCE_IMAGES_UNAVAILABLE' ? 'node.textGeneration.imageUnavailable'
         : code === 'SOURCE_NODE_NOT_FOUND' ? 'node.imageNode.retrySourceMissing'
         : code === 'ALREADY_RUNNING' ? 'node.imageNode.sourceBusy'
         : 'node.imageNode.retryUnavailable';
-      const message = t(key);
-      if (code === 'MODEL_REQUIRED' || code === 'API_KEY_REQUIRED' || !code) {
+      const message = code === 'TOO_MANY_REFERENCE_IMAGES'
+        ? t('node.imageEdit.maxReferenceImagesExceeded', {
+          max: (failure instanceof ImageGenerationRunError ? failure.meta?.maxReferenceImages : undefined) ?? 0,
+        })
+        : t(key);
+      if (code === 'MODEL_REQUIRED' || !code) {
         void showErrorDialog(message, t('common.error'));
       } else {
         setError(message);
@@ -45,10 +50,12 @@ export function ImageGenerationFailureActions({ id, data }: { id: string; data: 
     }
   };
 
+  const canRetry = isImageGenerationOutput(data) && data.generationErrorRetryable !== false;
+
   return (
     <>
       <div className="nodrag nowheel flex gap-2">
-        {isImageGenerationOutput(data) && <UiTooltip content={!sourceNodeId ? t('node.imageNode.retrySourceMissing') : t('node.imageNode.retry')}>
+        {canRetry && <UiTooltip content={!sourceNodeId ? t('node.imageNode.retrySourceMissing') : t('node.imageNode.retry')}>
           <span>
             <UiButton
               type="button" size="sm" variant="muted"
@@ -66,9 +73,12 @@ export function ImageGenerationFailureActions({ id, data }: { id: string; data: 
           onClick={(event) => {
             event.stopPropagation();
             const errorMessage = typeof data.generationError === 'string' ? data.generationError : t('ai.error');
-            const details = typeof data.generationErrorDetails === 'string' ? data.generationErrorDetails : undefined;
+            const errorCode = typeof data.generationErrorCode === 'string' && data.generationErrorCode.trim()
+              ? data.generationErrorCode.trim()
+              : undefined;
+            const details = errorCode ?? (typeof data.generationErrorDetails === 'string' ? data.generationErrorDetails : undefined);
             void showErrorDialog(errorMessage, t('common.error'), details, buildGenerationErrorReport({
-              errorMessage, errorDetails: details, context: data.generationDebugContext,
+              errorMessage, errorCode, errorDetails: details, context: data.generationDebugContext,
             }));
           }}
         >

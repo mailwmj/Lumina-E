@@ -3,9 +3,10 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import i18n from '@/i18n';
+import type { PublicModel } from '@/commands/managed';
 import { persistImageSource } from '@/commands/image';
-import { canvasAiGateway } from '@/features/canvas/application/canvasServices';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import i18n from '@/i18n';
 import { useSettingsStore } from '@/stores/settingsStore';
 import {
   createDefaultFixedCanvasDraft,
@@ -14,54 +15,48 @@ import {
 import { renderBatchFixedCanvas } from '../infrastructure/tauriBatchImageCropGateway';
 import { useBatchAiFill } from './useBatchAiFill';
 
-const testModel = vi.hoisted(() => ({
-  id: 'provider/edit-model',
-  mediaType: 'image' as const,
-  displayName: 'Edit Model',
-  providerId: 'provider',
-  providerName: 'Provider',
-  description: '',
-  eta: '1min',
-  defaultAspectRatio: '1:1',
-  defaultResolution: '2K',
-  aspectRatios: [{ value: '1:1', label: '1:1' }],
-  resolutions: [{ value: '1K', label: '1K' }, { value: '2K', label: '2K' }],
-  resolveRequest: vi.fn(({ referenceImageCount }: { referenceImageCount: number }) => ({
-    requestModel: 'provider/edit-model',
-    modeLabel: referenceImageCount > 0 ? 'edit' : 'generate',
-  })),
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn(),
 }));
 
-function resolveTestModelRequest({ referenceImageCount }: { referenceImageCount: number }) {
-  return {
-    requestModel: 'provider/edit-model',
-    modeLabel: referenceImageCount > 0 ? 'edit' : 'generate',
-  };
-}
-
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: tauri.invoke,
+  isTauri: () => true,
+  convertFileSrc: (path: string) => `asset://localhost/${encodeURIComponent(path)}`,
+}));
 vi.mock('@/commands/image', () => ({ persistImageSource: vi.fn() }));
-vi.mock('@/features/canvas/application/canvasServices', () => ({
-  canvasAiGateway: {
-    setApiKey: vi.fn(),
-    submitGenerateImageJob: vi.fn(),
-    getGenerateImageJob: vi.fn(),
-    retryGenerateImageJob: vi.fn(),
-  },
-}));
-vi.mock('@/features/canvas/application/imageProviderRuntime', () => ({
-  resolveImageProviderRuntime: () => ({
-    backendProviderId: 'provider',
-    apiKey: 'key',
-    providerConfig: { provider_id: 'provider' },
-  }),
-}));
-vi.mock('@/features/canvas/models/availableModels', () => ({
-  listConfiguredImageModels: () => [testModel],
-  resolveConfiguredImageModel: () => testModel,
-}));
 vi.mock('../infrastructure/tauriBatchImageCropGateway', () => ({
   renderBatchFixedCanvas: vi.fn(),
 }));
+
+const editCatalogModel: PublicModel = {
+  public_model_id: 'studio-edit-v1',
+  display_name: '影棚补全模型',
+  capability: 'image',
+  sort_order: 1,
+  supports_edit: true,
+  max_reference_images: 4,
+  options: {
+    aspect_ratios: ['1:1'],
+    resolutions: ['1K', '2K'],
+    default_aspect_ratio: '1:1',
+    default_resolution: '2K',
+  },
+};
+
+const noEditCatalogModel: PublicModel = {
+  public_model_id: 'studio-no-edit-v1',
+  display_name: '影棚仅文生',
+  capability: 'image',
+  sort_order: 2,
+  supports_edit: false,
+  options: {
+    aspect_ratios: ['1:1'],
+    resolutions: ['1K', '2K'],
+    default_aspect_ratio: '1:1',
+    default_resolution: '2K',
+  },
+};
 
 function createItem(): BatchCropImageItem {
   return {
@@ -157,8 +152,8 @@ describe('useBatchAiFill', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('zh');
     vi.clearAllMocks();
-    testModel.resolveRequest.mockReset();
-    testModel.resolveRequest.mockImplementation(resolveTestModelRequest);
+    tauri.invoke.mockReset();
+    useManagedCatalogStore.getState().setModels([editCatalogModel, noEditCatalogModel]);
     vi.useFakeTimers();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     useSettingsStore.setState({ lastBatchAiFillSelection: null });
@@ -167,8 +162,7 @@ describe('useBatchAiFill', () => {
       renderedPath: '/cache/fixed.jpg',
       blankMaskPath: '/cache/fixed-blank-mask.png',
     });
-    vi.mocked(canvasAiGateway.setApiKey).mockResolvedValue(undefined);
-    vi.mocked(persistImageSource).mockResolvedValue('/outputs/filled.jpg');
+    vi.mocked(persistImageSource).mockResolvedValue('/outputs/should-not-be-called.jpg');
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -178,12 +172,13 @@ describe('useBatchAiFill', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    useManagedCatalogStore.getState().clear();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  it('auto-accepts a successful result and remembers model plus resolution', async () => {
+  it('auto-accepts a successful result using local_path without calling persistImageSource', async () => {
     vi.mocked(renderBatchFixedCanvas)
       .mockResolvedValueOnce({
         renderedPath: '/cache/fixed.jpg',
@@ -193,15 +188,22 @@ describe('useBatchAiFill', () => {
         renderedPath: '/cache/protected-fill.jpg',
         blankMaskPath: '/cache/protected-fill-mask.png',
       });
-    vi.mocked(canvasAiGateway.submitGenerateImageJob).mockResolvedValue('job-1');
-    vi.mocked(canvasAiGateway.getGenerateImageJob).mockResolvedValue({
-      job_id: 'job-1',
-      status: 'succeeded',
-      result: 'data:image/jpeg;base64,result',
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'submit_generate_image_job') return 'job-1';
+      if (cmd === 'get_generate_image_job') {
+        return {
+          job_id: 'job-1',
+          status: 'succeeded',
+          local_path: '/outputs/batch-crop/batch-1/job-1.png',
+          error: null,
+          recovery: null,
+        };
+      }
+      return null;
     });
 
     await act(async () => latest.submit({
-      modelId: testModel.id,
+      modelId: editCatalogModel.public_model_id,
       resolution: '1K',
       prompt: 'fill the background',
     }));
@@ -215,87 +217,113 @@ describe('useBatchAiFill', () => {
     expect(latestItems[0]?.fixedCanvas.ready).toBe(true);
     expect(latestItems[0]?.fixedCanvas.ai.resultPath).toBe('/cache/protected-fill.jpg');
     expect(renderBatchFixedCanvas).toHaveBeenLastCalledWith('batch-1', expect.objectContaining({
-      resultSourcePath: '/outputs/filled.jpg',
+      resultSourcePath: '/outputs/batch-crop/batch-1/job-1.png',
     }));
+    expect(persistImageSource).not.toHaveBeenCalled();
     expect(useSettingsStore.getState().lastBatchAiFillSelection).toEqual({
-      modelId: testModel.id,
+      modelId: editCatalogModel.public_model_id,
       resolution: '1K',
     });
-    expect(canvasAiGateway.getGenerateImageJob).toHaveBeenCalledWith(
-      'job-1',
-      { provider_id: 'provider' }
-    );
+    expect(tauri.invoke).toHaveBeenCalledWith('get_generate_image_job', { jobId: 'job-1' });
   });
 
-  it('submits the geometric blank mask as a separate range input', async () => {
+  it('submits strictly ImageJobInput with batch_crop output_scope and no legacy credential/provider fields', async () => {
     vi.mocked(renderBatchFixedCanvas).mockResolvedValue({
       renderedPath: '/cache/fixed.jpg',
       blankMaskPath: '/cache/fixed-blank-mask.png',
     });
-    vi.mocked(canvasAiGateway.submitGenerateImageJob).mockResolvedValue('job-mask');
+    tauri.invoke.mockResolvedValue('job-mask');
 
     await act(async () => latest.submit({
-      modelId: testModel.id,
+      modelId: editCatalogModel.public_model_id,
       resolution: '1K',
       prompt: 'fill the background',
     }));
 
-    expect(testModel.resolveRequest).toHaveBeenCalledWith({ referenceImageCount: 2 });
-    expect(canvasAiGateway.submitGenerateImageJob).toHaveBeenCalledWith(expect.objectContaining({
-      prompt: expect.stringContaining('Only white pixels in the range mask may be generated.'),
-      referenceImages: [
-        '/cache/fixed.jpg',
-        '/cache/fixed-blank-mask.png',
-      ],
-    }));
+    expect(tauri.invoke).toHaveBeenCalledWith('submit_generate_image_job', {
+      input: {
+        public_model_id: 'studio-edit-v1',
+        prompt: expect.stringContaining('Only white pixels in the range mask may be generated.'),
+        aspect_ratio: '1:1',
+        resolution: '1K',
+        reference_images: ['/cache/fixed.jpg', '/cache/fixed-blank-mask.png'],
+        output_scope: { type: 'batch_crop', batch_id: 'batch-1' },
+      },
+    });
+    const submitPayload = tauri.invoke.mock.calls[0]?.[1] as { input: Record<string, unknown> };
+    expect(Object.keys(submitPayload.input).sort()).toEqual([
+      'aspect_ratio',
+      'output_scope',
+      'prompt',
+      'public_model_id',
+      'reference_images',
+      'resolution',
+    ]);
+    for (const forbidden of ['api_key', 'base_url', 'provider_config', 'provider_id', 'model']) {
+      expect(submitPayload.input).not.toHaveProperty(forbidden);
+    }
   });
 
-  it('blocks a model that does not declare reference-image editing support', async () => {
-    testModel.resolveRequest.mockReturnValue({
-      requestModel: 'provider/generation-only-model',
-      modeLabel: 'generate',
-    });
-
+  it('blocks a model with supports_edit=false from managedCatalogStore', async () => {
     await act(async () => latest.submit({
-      modelId: testModel.id,
+      modelId: noEditCatalogModel.public_model_id,
       resolution: '1K',
       prompt: 'fill the background',
     }));
 
     expect(renderBatchFixedCanvas).not.toHaveBeenCalled();
-    expect(canvasAiGateway.setApiKey).not.toHaveBeenCalled();
-    expect(canvasAiGateway.submitGenerateImageJob).not.toHaveBeenCalled();
+    expect(tauri.invoke).not.toHaveBeenCalled();
     expect(onToast).toHaveBeenCalledWith(i18n.t('batchCrop.fixed.ai.rangeInputUnsupported'));
   });
 
+  it('defaults to the first supports_edit=true model when catalog starts with a supports_edit=false model', async () => {
+    await act(async () => {
+      useSettingsStore.setState({
+        lastBatchAiFillSelection: null,
+        lastImageModelSelection: {
+          providerId: 'managed',
+          modelId: noEditCatalogModel.public_model_id,
+        },
+      });
+      useManagedCatalogStore.getState().setModels([noEditCatalogModel, editCatalogModel]);
+    });
+
+    expect(latest.defaultModelId).toBe(editCatalogModel.public_model_id);
+  });
+
   it('polls and completes multiple AI jobs independently after navigation', async () => {
-    vi.mocked(canvasAiGateway.getGenerateImageJob).mockImplementation(async (jobId) => ({
-      job_id: jobId,
-      status: 'succeeded',
-      result: `data:image/jpeg;base64,${jobId}`,
-    }));
-    vi.mocked(persistImageSource).mockImplementation(async (source) => (
-      String(source).includes('job-1') ? '/outputs/filled-1.jpg' : '/outputs/filled-2.jpg'
-    ));
+    tauri.invoke.mockImplementation(async (cmd: string, args: { jobId?: string }) => {
+      if (cmd === 'get_generate_image_job') {
+        return {
+          job_id: args.jobId,
+          status: 'succeeded',
+          local_path: `/outputs/batch-crop/batch-1/${args.jobId}.png`,
+          error: null,
+          recovery: null,
+        };
+      }
+      return null;
+    });
     await act(async () => root.render(<MultiJobHarness />));
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1800);
     });
 
-    expect(canvasAiGateway.getGenerateImageJob).toHaveBeenCalledTimes(2);
+    expect(tauri.invoke).toHaveBeenCalledTimes(2);
+    expect(persistImageSource).not.toHaveBeenCalled();
     expect(latestItems.map((item) => item.fixedCanvas.ai.status)).toEqual(['accepted', 'accepted']);
     expect(latestItems.map((item) => item.status)).toEqual(['aiGenerated', 'aiGenerated']);
   });
 
   it('cancels an in-flight submission and ignores its late task id', async () => {
     const submission = deferred<string>();
-    vi.mocked(canvasAiGateway.submitGenerateImageJob).mockReturnValue(submission.promise);
+    tauri.invoke.mockReturnValue(submission.promise);
 
     let pending!: Promise<void>;
     await act(async () => {
       pending = latest.submit({
-        modelId: testModel.id,
+        modelId: editCatalogModel.public_model_id,
         resolution: '2K',
         prompt: 'fill the background',
       });
@@ -314,14 +342,14 @@ describe('useBatchAiFill', () => {
     expect(useSettingsStore.getState().lastBatchAiFillSelection).toBeNull();
   });
 
-  it('does not contact the provider when cancellation finishes before submission', async () => {
+  it('does not invoke submit when cancellation finishes before submission', async () => {
     const rendering = deferred<{ renderedPath: string; blankMaskPath: string }>();
     vi.mocked(renderBatchFixedCanvas).mockReturnValue(rendering.promise);
 
     let pending!: Promise<void>;
     await act(async () => {
       pending = latest.submit({
-        modelId: testModel.id,
+        modelId: editCatalogModel.public_model_id,
         resolution: '2K',
         prompt: 'fill the background',
       });
@@ -334,22 +362,34 @@ describe('useBatchAiFill', () => {
     });
     await act(async () => pending);
 
-    expect(canvasAiGateway.submitGenerateImageJob).not.toHaveBeenCalled();
+    expect(tauri.invoke).not.toHaveBeenCalled();
     expect(latestItems[0]?.fixedCanvas.ready).toBe(true);
   });
 
-  it('restores the pre-AI canvas and ignores a result persisted after cancellation', async () => {
-    const persisted = deferred<string>();
-    vi.mocked(canvasAiGateway.submitGenerateImageJob).mockResolvedValue('job-2');
-    vi.mocked(canvasAiGateway.getGenerateImageJob).mockResolvedValue({
-      job_id: 'job-2',
-      status: 'succeeded',
-      result: 'data:image/jpeg;base64,result',
+  it('restores the pre-AI canvas and ignores a result rendered after cancellation', async () => {
+    const protectedRender = deferred<{ renderedPath: string; blankMaskPath: string }>();
+    vi.mocked(renderBatchFixedCanvas)
+      .mockResolvedValueOnce({
+        renderedPath: '/cache/fixed.jpg',
+        blankMaskPath: '/cache/fixed-blank-mask.png',
+      })
+      .mockReturnValueOnce(protectedRender.promise);
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'submit_generate_image_job') return 'job-2';
+      if (cmd === 'get_generate_image_job') {
+        return {
+          job_id: 'job-2',
+          status: 'succeeded',
+          local_path: '/outputs/batch-crop/batch-1/job-2.png',
+          error: null,
+          recovery: null,
+        };
+      }
+      return null;
     });
-    vi.mocked(persistImageSource).mockReturnValue(persisted.promise);
 
     await act(async () => latest.submit({
-      modelId: testModel.id,
+      modelId: editCatalogModel.public_model_id,
       resolution: '2K',
       prompt: 'fill the background',
     }));
@@ -357,13 +397,17 @@ describe('useBatchAiFill', () => {
       await vi.advanceTimersByTimeAsync(1800);
       await Promise.resolve();
     });
-    expect(persistImageSource).toHaveBeenCalled();
+    expect(renderBatchFixedCanvas).toHaveBeenCalledTimes(2);
+    expect(persistImageSource).not.toHaveBeenCalled();
 
     await act(async () => latest.cancelSelectedAi());
     expect(latestItems[0]?.fixedCanvas.ai.status).toBe('idle');
     expect(latestItems[0]?.fixedCanvas.ready).toBe(true);
 
-    persisted.resolve('/outputs/late.jpg');
+    protectedRender.resolve({
+      renderedPath: '/cache/late-protected.jpg',
+      blankMaskPath: '/cache/late-protected-mask.png',
+    });
     await act(async () => { await Promise.resolve(); });
     expect(latestItems[0]?.fixedCanvas.ai.resultPath).toBeUndefined();
   });

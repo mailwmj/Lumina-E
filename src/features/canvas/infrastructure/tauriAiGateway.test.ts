@@ -2,177 +2,169 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tauriAiGateway } from './tauriAiGateway';
 
-const commands = vi.hoisted(() => ({
-  generateImage: vi.fn(),
-  getGenerateImageJob: vi.fn(),
-  retryGenerateImageJob: vi.fn(),
-  setApiKey: vi.fn(),
-  submitGenerateImageJob: vi.fn(),
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn(),
 }));
 
 const imageData = vi.hoisted(() => ({
   persistImageLocally: vi.fn(),
 }));
 
-const media = vi.hoisted(() => ({
-  uploadMediaToTos: vi.fn(),
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: tauri.invoke,
+  isTauri: () => true,
 }));
 
-vi.mock('@/commands/ai', () => commands);
-vi.mock('@/commands/image', () => ({ uploadImageToVolcVod: vi.fn() }));
-vi.mock('@/features/canvas/application/imageData', () => ({
-  isLikelyLocalImagePath: () => true,
-  persistImageLocally: imageData.persistImageLocally,
-}));
-vi.mock('@/commands/media', () => media);
+vi.mock('@/features/canvas/application/imageData', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/canvas/application/imageData')>();
+  return {
+    ...actual,
+    persistImageLocally: imageData.persistImageLocally,
+  };
+});
 
-describe('tauriAiGateway batch submission boundary', () => {
+describe('tauriAiGateway managed image IPC', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('revalidates only after asynchronous reference normalization and before submit', async () => {
+  it('revalidates only after asynchronous data-URL normalization and before submit', async () => {
     let finishNormalization: ((path: string) => void) | undefined;
     imageData.persistImageLocally.mockReturnValue(new Promise<string>((resolve) => {
       finishNormalization = resolve;
     }));
     const order: string[] = [];
-    commands.submitGenerateImageJob.mockImplementation(async () => {
-      order.push('submit');
-      return 'job-1';
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'submit_generate_image_job') {
+        order.push('submit');
+        return 'job-1';
+      }
+      return null;
     });
 
     const submission = tauriAiGateway.submitGenerateImageJobs({
+      publicModelId: 'studio-v1',
       prompt: 'Generate one image',
-      model: 'provider/edit-model',
-      size: '1K',
+      resolution: '1K',
       aspectRatio: '1:1',
-      referenceImages: ['/local/reference.png'],
-      projectId: 'project-1',
+      referenceImages: ['data:image/png;base64,AAAA'],
+      outputScope: { type: 'project', project_id: 'project-1' },
     }, 1, vi.fn(), () => {
       order.push('guard');
     });
 
     await Promise.resolve();
     expect(order).toEqual([]);
-    finishNormalization?.('/project/reference.png');
+    finishNormalization?.('/project/uploads/grid.png');
     await submission;
 
     expect(order).toEqual(['guard', 'submit']);
-  });
-
-  it('forwards a selected Volcengine-compatible video configuration at submission time', async () => {
-    commands.submitGenerateImageJob.mockResolvedValue('video-job-1');
-    const providerConfig = {
-      api_key: 'yunxin-key',
-      base_url: 'https://ai.yunxinapi.com/hub/volcengine',
-      config_id: 'yunxin-seedance',
-      protocol: 'volcengine-seedance',
-    };
-
-    await tauriAiGateway.submitGenerateImageJob({
-      prompt: 'A rainy city at night',
-      model: 'custom-seedance-model',
-      providerId: 'volcvideo',
-      size: '720p',
-      aspectRatio: '16:9',
-      providerConfig,
-    });
-
-    expect(commands.submitGenerateImageJob).toHaveBeenCalledWith({
-      prompt: 'A rainy city at night',
-      model: 'custom-seedance-model',
-      provider_id: 'volcvideo',
-      size: '720p',
-      aspect_ratio: '16:9',
-      reference_images: undefined,
-      extra_params: undefined,
-      provider_config: providerConfig,
-      draftTaskId: undefined,
-      project_id: undefined,
+    expect(tauri.invoke).toHaveBeenCalledWith('submit_generate_image_job', {
+      input: {
+        public_model_id: 'studio-v1',
+        prompt: 'Generate one image',
+        aspect_ratio: '1:1',
+        resolution: '1K',
+        reference_images: ['/project/uploads/grid.png'],
+        output_scope: { type: 'project', project_id: 'project-1' },
+      },
     });
   });
 
-  it('forwards ordered typed Seedance content without encoding roles into the prompt', async () => {
-    commands.submitGenerateImageJob.mockResolvedValue('video-job-2');
-    media.uploadMediaToTos
-      .mockResolvedValueOnce({ key: 'ref', url: 'https://tos.example/ref.png', expiresAt: 1, contentType: 'image/png', sizeBytes: 1 })
-      .mockResolvedValueOnce({ key: 'video', url: 'https://tos.example/source.mp4', expiresAt: 1, contentType: 'video/mp4', sizeBytes: 1 })
-      .mockResolvedValueOnce({ key: 'audio', url: 'https://tos.example/music.mp3', expiresAt: 1, contentType: 'audio/mpeg', sizeBytes: 1 });
-    const providerConfig = {
-      api_key: 'seedance-key',
-      base_url: 'https://ark.example/api/v3',
-      config_id: 'seedance-2',
-      protocol: 'volcengine-seedance',
-    };
+  it('passes local reference paths directly without TOS upload or re-persisting', async () => {
+    tauri.invoke.mockResolvedValue('job-local-1');
 
-    await tauriAiGateway.submitGenerateImageJob({
-      prompt: 'The provider receives its typed content separately',
-      model: 'doubao-seedance-2-0-260128',
-      providerId: 'volcvideo',
-      size: '720p',
-      aspectRatio: '16:9',
-      videoContent: [
-        { type: 'image_url', role: 'reference_image', url: 'https://media.example/ref.png' },
-        { type: 'video_url', role: 'reference_video', url: 'https://media.example/source.mp4' },
-        { type: 'audio_url', role: 'reference_audio', url: 'https://media.example/music.mp3' },
-        { type: 'text', text: 'The provider receives its typed content separately' },
-      ],
-      providerConfig,
+    const jobId = await tauriAiGateway.submitGenerateImageJob({
+      publicModelId: 'studio-edit-v1',
+      prompt: 'Edit portrait',
+      aspectRatio: '3:4',
+      resolution: '2K',
+      referenceImages: ['/projects/p1/uploads/a.png', 'file:///projects/p1/uploads/b.png'],
+      outputScope: { type: 'batch_crop', batch_id: 'batch-1' },
+      extraParams: { seed: 12 },
     });
 
-    expect(commands.submitGenerateImageJob).toHaveBeenCalledWith({
-      prompt: 'The provider receives its typed content separately',
-      model: 'doubao-seedance-2-0-260128',
-      provider_id: 'volcvideo',
-      size: '720p',
-      aspect_ratio: '16:9',
-      reference_images: undefined,
-      video_content: [
-        { type: 'image_url', role: 'reference_image', url: 'https://tos.example/ref.png' },
-        { type: 'video_url', role: 'reference_video', url: 'https://tos.example/source.mp4' },
-        { type: 'audio_url', role: 'reference_audio', url: 'https://tos.example/music.mp3' },
-        { type: 'text', text: 'The provider receives its typed content separately' },
-      ],
-      extra_params: undefined,
-      provider_config: providerConfig,
-      draftTaskId: undefined,
-      project_id: undefined,
+    expect(jobId).toBe('job-local-1');
+    expect(imageData.persistImageLocally).not.toHaveBeenCalled();
+    expect(tauri.invoke).toHaveBeenCalledWith('submit_generate_image_job', {
+      input: {
+        public_model_id: 'studio-edit-v1',
+        prompt: 'Edit portrait',
+        aspect_ratio: '3:4',
+        resolution: '2K',
+        reference_images: ['/projects/p1/uploads/a.png', 'file:///projects/p1/uploads/b.png'],
+        output_scope: { type: 'batch_crop', batch_id: 'batch-1' },
+        extra_params: { seed: 12 },
+      },
     });
   });
 
-  it('normalizes local typed image, video, and audio media without changing public URLs or content order', async () => {
-    commands.submitGenerateImageJob.mockResolvedValue('video-job-3');
-    media.uploadMediaToTos
-      .mockResolvedValueOnce({ key: 'reference', url: 'https://public.example/reference.png', expiresAt: 1, contentType: 'image/png', sizeBytes: 1 })
-      .mockResolvedValueOnce({ key: 'source', url: 'https://public.example/source.mp4', expiresAt: 1, contentType: 'video/mp4', sizeBytes: 1 })
-      .mockResolvedValueOnce({ key: 'music', url: 'https://public.example/music.mp3', expiresAt: 1, contentType: 'audio/mpeg', sizeBytes: 1 })
-      .mockResolvedValueOnce({ key: 'remote', url: 'https://public.example/remote.png', expiresAt: 1, contentType: 'image/png', sizeBytes: 1 });
+  it('rejects remote reference image URLs with invalid_input before invoking Rust', async () => {
+    await expect(tauriAiGateway.submitGenerateImageJob({
+      publicModelId: 'studio-edit-v1',
+      prompt: 'Edit portrait',
+      aspectRatio: '1:1',
+      resolution: '1K',
+      referenceImages: ['https://upstream.invalid/remote.png'],
+      outputScope: { type: 'project', project_id: 'p1' },
+    })).rejects.toEqual({ code: 'invalid_input', retryable: false });
 
-    await tauriAiGateway.submitGenerateImageJob({
-      prompt: 'Typed content remains ordered after upload',
-      model: 'doubao-seedance-2-0-260128',
-      providerId: 'volcvideo',
-      size: '720p',
-      aspectRatio: '16:9',
-      videoContent: [
-        { type: 'image_url', role: 'reference_image', url: '/project/reference.png' },
-        { type: 'video_url', role: 'reference_video', url: 'file:///project/source.mp4' },
-        { type: 'audio_url', role: 'reference_audio', url: 'data:audio/mpeg;base64,AAAA' },
-        { type: 'image_url', role: 'reference_image', url: 'https://media.example/remote.png' },
-        { type: 'text', text: 'Typed content remains ordered after upload' },
-      ],
+    expect(tauri.invoke).not.toHaveBeenCalled();
+  });
+
+  it('rejects protocol-relative // and Windows UNC \\\\ reference paths with invalid_input before invoking Rust', async () => {
+    await expect(tauriAiGateway.submitGenerateImageJob({
+      publicModelId: 'studio-edit-v1',
+      prompt: 'Edit portrait',
+      aspectRatio: '1:1',
+      resolution: '1K',
+      referenceImages: ['//upstream.invalid/share/ref.png'],
+      outputScope: { type: 'project', project_id: 'p1' },
+    })).rejects.toEqual({ code: 'invalid_input', retryable: false });
+
+    await expect(tauriAiGateway.submitGenerateImageJob({
+      publicModelId: 'studio-edit-v1',
+      prompt: 'Edit portrait',
+      aspectRatio: '1:1',
+      resolution: '1K',
+      referenceImages: ['\\\\fileserver\\share\\ref.png'],
+      outputScope: { type: 'project', project_id: 'p1' },
+    })).rejects.toEqual({ code: 'invalid_input', retryable: false });
+
+    expect(tauri.invoke).not.toHaveBeenCalled();
+  });
+
+  it('polls, retries, and cancels jobs via managed IPC without providerConfig', async () => {
+    tauri.invoke
+      .mockResolvedValueOnce({
+        job_id: 'job-9',
+        status: 'succeeded',
+        local_path: '/projects/p1/outputs/images/luminae_studio_9.png',
+        error: null,
+        recovery: null,
+      })
+      .mockResolvedValueOnce({
+        job_id: 'job-9',
+        status: 'running',
+        local_path: null,
+        error: null,
+        recovery: null,
+      })
+      .mockResolvedValueOnce(undefined);
+
+    await expect(tauriAiGateway.getGenerateImageJob('job-9')).resolves.toMatchObject({
+      job_id: 'job-9',
+      status: 'succeeded',
+      local_path: '/projects/p1/outputs/images/luminae_studio_9.png',
     });
+    await expect(tauriAiGateway.retryGenerateImageJob('job-9')).resolves.toMatchObject({
+      job_id: 'job-9',
+      status: 'running',
+    });
+    await tauriAiGateway.cancelGenerateImageJob('job-9');
 
-    expect(media.uploadMediaToTos).toHaveBeenCalledTimes(4);
-    expect(commands.submitGenerateImageJob).toHaveBeenCalledWith(expect.objectContaining({
-      video_content: [
-        { type: 'image_url', role: 'reference_image', url: 'https://public.example/reference.png' },
-        { type: 'video_url', role: 'reference_video', url: 'https://public.example/source.mp4' },
-        { type: 'audio_url', role: 'reference_audio', url: 'https://public.example/music.mp3' },
-        { type: 'image_url', role: 'reference_image', url: 'https://public.example/remote.png' },
-        { type: 'text', text: 'Typed content remains ordered after upload' },
-      ],
-    }));
+    expect(tauri.invoke).toHaveBeenNthCalledWith(1, 'get_generate_image_job', { jobId: 'job-9' });
+    expect(tauri.invoke).toHaveBeenNthCalledWith(2, 'retry_generate_image_job', { jobId: 'job-9' });
+    expect(tauri.invoke).toHaveBeenNthCalledWith(3, 'cancel_generate_image_job', { jobId: 'job-9' });
   });
 });

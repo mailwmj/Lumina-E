@@ -1,6 +1,7 @@
 export interface GenerationDebugContext {
   sourceType: 'imageEdit' | 'storyboardGen' | 'unknown';
   providerId?: string;
+  modelName?: string;
   requestModel?: string;
   requestSize?: string;
   requestAspectRatio?: string;
@@ -25,6 +26,7 @@ let runtimeDiagnosticsPromise: Promise<Pick<
 
 interface BuildGenerationErrorReportInput {
   errorMessage: string;
+  errorCode?: string;
   errorDetails?: string;
   context?: unknown;
 }
@@ -131,7 +133,9 @@ export function buildGenerationErrorReport(
   sections.push('# Generation Error Report');
   sections.push('');
   sections.push(`- Error: ${input.errorMessage || 'unknown error'}`);
-  if (input.errorDetails) {
+  if (input.errorCode) {
+    sections.push(`- Error Code: ${input.errorCode}`);
+  } else if (input.errorDetails) {
     sections.push(`- Details: ${input.errorDetails}`);
   }
   sections.push(`- App Version: ${context.appVersion ?? 'unknown'}`);
@@ -140,11 +144,10 @@ export function buildGenerationErrorReport(
   sections.push('');
   sections.push('## Request Context');
   sections.push(`- Source: ${context.sourceType ?? 'unknown'}`);
-  if (context.providerId) {
-    sections.push(`- Provider: ${context.providerId}`);
-  }
-  if (context.requestModel) {
-    sections.push(`- Model: ${context.requestModel}`);
+  if (context.modelName && context.requestModel && context.modelName !== context.requestModel) {
+    sections.push(`- Model: ${context.modelName} (${context.requestModel})`);
+  } else if (context.modelName || context.requestModel) {
+    sections.push(`- Model: ${context.modelName || context.requestModel}`);
   }
   if (context.requestSize) {
     sections.push(`- Size: ${context.requestSize}`);

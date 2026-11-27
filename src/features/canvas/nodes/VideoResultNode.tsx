@@ -28,7 +28,6 @@ import {
 import { NodeProgressOverlay } from '@/features/canvas/ui/NodeProgressOverlay';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useSettingsStore } from '@/stores/settingsStore';
-import { submitGenerateImageJob } from '@/commands/ai';
 import { resolveVideoDisplayUrl } from '@/features/canvas/application/imageData';
 import { resolveVideoApiConfig } from '@/features/canvas/application/videoApiSelection';
 import { logger } from '@/lib/logger';
@@ -169,30 +168,10 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
     }
     log('Created exportVideo node, newNodeId=' + newNodeId);
 
-    // Step 2: Submit API
+    // Step 2: Submit API (video generation deferred to phase 2)
     try {
       log('Submitting job with draftTaskId=' + data.draftTaskId);
-      const jobId = await submitGenerateImageJob({
-        prompt: '.',
-        model: data.model,
-        provider_id: 'volcvideo',
-        size: data.resolution || '720p',
-        aspect_ratio: data.aspectRatio || '16:9',
-        reference_images: [],
-        provider_config: {
-          api_key: apiKey,
-          base_url: apiConfig.baseUrl.trim(),
-          config_id: apiConfig.id,
-          protocol: apiConfig.protocol ?? 'volcengine-seedance',
-        },
-        draftTaskId: data.draftTaskId,
-      });
-      log('Job submitted successfully. jobId=' + jobId);
-
-      // Step 3: Update node with jobId - Canvas polling will pick it up
-      updateNodeData(newNodeId, {
-        generationJobId: jobId,
-      });
+      throw new Error(t('managed.error.model_unavailable'));
     } catch (err) {
       log('ERROR: Failed to submit final generation: ' + (err instanceof Error ? err.message : String(err)));
       const msg = err instanceof Error ? err.message : String(err);

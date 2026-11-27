@@ -9,6 +9,7 @@ import { useAgentUiStore } from '@/features/agent/stores/agentUiStore';
 import { importCanvasAgentImages } from '@/features/canvas-agent/application/importCanvasAgentImages';
 import { listConfiguredTextModels } from '@/features/canvas/application/textModelSelection';
 import { listConfiguredImageModels } from '@/features/canvas/models/availableModels';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { useProjectStore } from '@/stores/projectStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { collectNodeOrigins, deriveThreadTitle, persistAgentMessages } from './agentThreadService';
@@ -18,7 +19,9 @@ import { parseRequestedImageCount } from './turnBudget';
 export function resolveDefaultModelChoice(): AgentModelChoice {
   const settings = useSettingsStore.getState();
   const textModels = listConfiguredTextModels(settings.textApis);
-  const imageModels = listConfiguredImageModels(settings);
+  const imageModels = listConfiguredImageModels({
+    managedModels: useManagedCatalogStore.getState().models,
+  });
   const last = useAgentSettingsStore.getState().lastModelChoice;
   const llm = textModels.find((model) => model.apiId === last.llm?.apiId && model.modelId === last.llm?.modelId)
     ?? textModels[0];

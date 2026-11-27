@@ -8,7 +8,7 @@ import { canvasNodeFactory } from '../application/canvasServices';
 import { CANVAS_NODE_TYPES, type ImageGenerationRecord } from '../domain/canvasNodes';
 import { NodeActionToolbar } from './NodeActionToolbar';
 import { GenerationRecordPopover } from './GenerationRecordPopover';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 
 const mocks = vi.hoisted(() => ({ writeText: vi.fn(), setCenter: vi.fn().mockResolvedValue(true) }));
 vi.mock('@xyflow/react', async (original) => ({
@@ -46,16 +46,13 @@ describe('generation info toolbar and popover', () => {
     expect(button(i18n.t('nodeToolbar.copied'))).toBeTruthy();
   });
   it('keeps a model-unavailable notice in the popover after restoring and locating the source', async () => {
-    const settings = useSettingsStore.getState();
-    useSettingsStore.setState({ openAiImageApi: { ...settings.openAiImageApi, selectedModelIds: [] } });
-    try {
-      const { source } = await render(true, true);
-      await act(async () => button(i18n.t('generationRecord.title')).click());
-      await act(async () => button(i18n.t('generationRecord.restore')).click());
-      expect(container.querySelector('[role="status"]')?.textContent).toBe(i18n.t('generationRecord.modelUnavailable'));
-      expect(useCanvasStore.getState().nodes.find((node) => node.id === source.id)?.data).toMatchObject({ model: 'current-model', size: '4K', prompt: record.prompt });
-      expect(mocks.setCenter).toHaveBeenCalled();
-      expect(container.querySelector('[role="dialog"]')?.closest('[data-toolbar-node]')?.getAttribute('data-toolbar-node')).toBe(source.id);
-    } finally { useSettingsStore.setState(settings); }
+    useManagedCatalogStore.getState().clear();
+    const { source } = await render(true, true);
+    await act(async () => button(i18n.t('generationRecord.title')).click());
+    await act(async () => button(i18n.t('generationRecord.restore')).click());
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(i18n.t('generationRecord.modelUnavailable'));
+    expect(useCanvasStore.getState().nodes.find((node) => node.id === source.id)?.data).toMatchObject({ model: 'current-model', size: '4K', prompt: record.prompt });
+    expect(mocks.setCenter).toHaveBeenCalled();
+    expect(container.querySelector('[role="dialog"]')?.closest('[data-toolbar-node]')?.getAttribute('data-toolbar-node')).toBe(source.id);
   });
 });

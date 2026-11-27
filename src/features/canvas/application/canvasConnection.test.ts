@@ -92,7 +92,7 @@ describe('batch canvas connections', () => {
     expect(plan.invalidSourceIds).toEqual(['source-9']);
   });
 
-  it('offers the unified Seedance video target that can accept every selected image source', () => {
+  it('does not offer video targets when connecting from image sources', () => {
     const sourceA = createNode(CANVAS_NODE_TYPES.upload, 'source-a');
     const sourceB = createNode(CANVAS_NODE_TYPES.upload, 'source-b');
 
@@ -102,7 +102,7 @@ describe('batch canvas connections', () => {
     );
 
     expect(targetTypes).toContain(CANVAS_NODE_TYPES.imageEdit);
-    expect(targetTypes).toContain(CANVAS_NODE_TYPES.seedanceAutoVideo);
+    expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.seedanceAutoVideo);
     expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.videoFrame);
   });
 
@@ -135,12 +135,12 @@ describe('batch canvas connections', () => {
     ]);
   });
 
-  it('does not offer the unfinished SD2 advanced node as a new target', () => {
+  it('does not offer any video node as a new batch-connect target', () => {
     const source = createNode(CANVAS_NODE_TYPES.upload, 'source');
 
     const targetTypes = getBatchConnectMenuNodeTypes([source.id], [source]);
 
-    expect(targetTypes).toContain(CANVAS_NODE_TYPES.seedanceAutoVideo);
+    expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.seedanceAutoVideo);
     expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.videoSingle);
     expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.sd2VideoGen);
   });

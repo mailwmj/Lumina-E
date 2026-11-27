@@ -18,13 +18,7 @@ import {
   type ImageSize,
   type StoryboardRatioControlMode,
 } from '@/features/canvas/domain/canvasNodes';
-import {
-  DEFAULT_CUSTOM_IMAGE_PROTOCOL,
-  FHL_IMAGE_DEFAULT_BASE_URL,
-  isFhlImageBaseUrl,
-  normalizeCustomImageProtocol,
-  type CustomImageProtocol,
-} from '@/features/canvas/models/imageProviderProtocols';
+import { MANAGED_PROVIDER_ID } from '@/features/managed/managedModelMapping';
 
 export type CanvasEdgeRoutingMode = 'spline' | 'orthogonal' | 'smartOrthogonal';
 export const DEFAULT_EXTERNAL_AGENT_URL = 'http://127.0.0.1:17372';
@@ -81,16 +75,6 @@ export function normalizeExternalAgentUrl(input: unknown): string | null {
     return null;
   }
 }
-export type BuiltInImageProviderId = 'ai-media' | 'chaomo';
-export const CUSTOM_IMAGE_PROVIDER_ID_PREFIX = 'custom-openai:';
-export type CustomImageProviderId = `${typeof CUSTOM_IMAGE_PROVIDER_ID_PREFIX}${string}`;
-export type ImageProviderId = BuiltInImageProviderId | CustomImageProviderId;
-
-export const DEFAULT_OPENAI_IMAGE_BASE_URL = 'https://api.ai-media.vip/v1';
-export const DEFAULT_CHAOMO_IMAGE_BASE_URL = 'https://zntcode.net/v1';
-
-const LEGACY_CHAOMO_IMAGE_HOSTS = new Set(['chaomoapi.com', 'www.chaomoapi.com']);
-
 export interface DiscoveredImageModel {
   id: string;
   label?: string;
@@ -150,59 +134,6 @@ export interface PromptPolishConfig {
   textModelId: string | null;
   reasoningEffort: TextReasoningEffort | null;
   prompt: string;
-}
-
-export interface ImageProviderApiConfig {
-  apiKey: string;
-  baseUrl: string;
-  modelCatalog: ImageModelCatalog | null;
-  selectedModelIds: string[];
-}
-
-export type OpenAiImageApiConfig = ImageProviderApiConfig;
-export type ChaomoImageApiConfig = ImageProviderApiConfig;
-
-export interface CustomImageApiConfig extends ImageProviderApiConfig {
-  id: CustomImageProviderId;
-  name: string;
-  protocol: CustomImageProtocol;
-}
-
-export function isCustomImageProviderId(providerId: string): providerId is CustomImageProviderId {
-  return providerId.startsWith(CUSTOM_IMAGE_PROVIDER_ID_PREFIX)
-    && providerId.length > CUSTOM_IMAGE_PROVIDER_ID_PREFIX.length;
-}
-
-export function createCustomImageApiConfig(
-  id: CustomImageProviderId = `${CUSTOM_IMAGE_PROVIDER_ID_PREFIX}${crypto.randomUUID()}`
-): CustomImageApiConfig {
-  return {
-    id,
-    name: '',
-    protocol: DEFAULT_CUSTOM_IMAGE_PROTOCOL,
-    apiKey: '',
-    baseUrl: '',
-    modelCatalog: null,
-    selectedModelIds: [],
-  };
-}
-
-export function createDefaultOpenAiImageApiConfig(): OpenAiImageApiConfig {
-  return {
-    apiKey: '',
-    baseUrl: DEFAULT_OPENAI_IMAGE_BASE_URL,
-    modelCatalog: null,
-    selectedModelIds: [],
-  };
-}
-
-export function createDefaultChaomoImageApiConfig(): ChaomoImageApiConfig {
-  return {
-    apiKey: '',
-    baseUrl: DEFAULT_CHAOMO_IMAGE_BASE_URL,
-    modelCatalog: null,
-    selectedModelIds: [],
-  };
 }
 
 export interface TextApiConfig {
@@ -491,9 +422,6 @@ function mergeVideoApis(existingApis?: VideoApiConfig[]): VideoApiConfig[] {
 
 interface SettingsState {
   isHydrated: boolean;
-  openAiImageApi: OpenAiImageApiConfig;
-  chaomoImageApi: ChaomoImageApiConfig;
-  customImageApis: CustomImageApiConfig[];
   downloadPresetPaths: string[];
   lastDownloadDirectory: string | null;
   useUploadFilenameAsNodeTitle: boolean;
@@ -520,9 +448,6 @@ interface SettingsState {
   lastBatchAiFillSelection: BatchAiFillSelection | null;
   lastImageGenerationOptions: LastImageGenerationOptions;
   lastTextGenerationModelSelection: TextGenerationModelSelection | null;
-  setOpenAiImageApi: (config: OpenAiImageApiConfig) => void;
-  setChaomoImageApi: (config: ChaomoImageApiConfig) => void;
-  setCustomImageApis: (configs: CustomImageApiConfig[]) => void;
   setLastImageModelSelection: (selection: ImageModelSelection | null) => void;
   setLastBatchAiFillSelection: (selection: BatchAiFillSelection | null) => void;
   updateLastImageGenerationOptions: (options: LastImageGenerationOptionsPatch) => void;
@@ -630,110 +555,6 @@ export function normalizeTextApiConfigs(input: unknown): TextApiConfig[] {
   });
 }
 
-function normalizeSelectedModelIds(input: unknown, catalog: ImageModelCatalog | null): string[] {
-  if (!catalog || !Array.isArray(input)) {
-    return [];
-  }
-
-  const availableIds = new Set(catalog.models.map((model) => model.id));
-  return Array.from(
-    new Set(
-      input
-        .filter((value): value is string => typeof value === 'string')
-        .map((value) => value.trim())
-        .filter((value) => availableIds.has(value))
-    )
-  );
-}
-
-function normalizeOpenAiImageApiConfig(
-  input: Partial<OpenAiImageApiConfig> | null | undefined
-): OpenAiImageApiConfig {
-  const defaults = createDefaultOpenAiImageApiConfig();
-  const baseUrl = typeof input?.baseUrl === 'string' ? input.baseUrl.trim() : '';
-  const modelCatalog = normalizeImageModelCatalog(input?.modelCatalog);
-
-  return {
-    apiKey: normalizeApiKey(input?.apiKey ?? ''),
-    baseUrl: baseUrl || defaults.baseUrl,
-    modelCatalog,
-    selectedModelIds: normalizeSelectedModelIds(input?.selectedModelIds, modelCatalog),
-  };
-}
-
-function normalizeChaomoImageApiConfig(
-  input: Partial<ChaomoImageApiConfig> | null | undefined
-): ChaomoImageApiConfig {
-  const defaults = createDefaultChaomoImageApiConfig();
-  const configuredBaseUrl = typeof input?.baseUrl === 'string' ? input.baseUrl.trim() : '';
-  let baseUrl = configuredBaseUrl;
-  if (configuredBaseUrl) {
-    try {
-      const url = new URL(configuredBaseUrl);
-      if (LEGACY_CHAOMO_IMAGE_HOSTS.has(url.hostname.toLowerCase())) {
-        url.hostname = 'zntcode.net';
-        baseUrl = url.toString();
-      }
-    } catch {
-      // Keep malformed custom input unchanged; request validation handles it later.
-    }
-  }
-  const modelCatalog = normalizeImageModelCatalog(input?.modelCatalog);
-
-  return {
-    apiKey: normalizeApiKey(input?.apiKey ?? ''),
-    baseUrl: baseUrl || defaults.baseUrl,
-    modelCatalog,
-    selectedModelIds: normalizeSelectedModelIds(input?.selectedModelIds, modelCatalog),
-  };
-}
-
-function normalizeCustomImageApiConfigs(input: unknown): CustomImageApiConfig[] {
-  if (!Array.isArray(input)) {
-    return [];
-  }
-
-  const seenIds = new Set<string>();
-  return input.flatMap((item) => {
-    if (!item || typeof item !== 'object') {
-      return [];
-    }
-    const record = item as Record<string, unknown>;
-    const id = typeof record.id === 'string' ? record.id.trim() : '';
-    if (!isCustomImageProviderId(id) || seenIds.has(id)) {
-      return [];
-    }
-    seenIds.add(id);
-
-    const name = typeof record.name === 'string' ? record.name.trim() : '';
-    const protocol = normalizeCustomImageProtocol(record.protocol);
-    const configuredBaseUrl = typeof record.baseUrl === 'string' ? record.baseUrl.trim() : '';
-    const baseUrl = protocol === 'fhl-images' && !configuredBaseUrl
-      ? FHL_IMAGE_DEFAULT_BASE_URL
-      : configuredBaseUrl;
-    const modelCatalog = normalizeImageModelCatalog(record.modelCatalog);
-    return [{
-      id,
-      name,
-      protocol,
-      apiKey: normalizeApiKey(typeof record.apiKey === 'string' ? record.apiKey : ''),
-      baseUrl,
-      modelCatalog,
-      selectedModelIds: normalizeSelectedModelIds(record.selectedModelIds, modelCatalog),
-    }];
-  });
-}
-
-function migrateLegacyFhlImageApiConfigs(
-  configs: CustomImageApiConfig[]
-): CustomImageApiConfig[] {
-  return configs.map((config) => (
-    config.protocol === 'openai-images' && isFhlImageBaseUrl(config.baseUrl)
-      ? { ...config, protocol: 'fhl-images' }
-      : config
-  ));
-}
-
 function normalizeImageModelSelection(input: unknown): ImageModelSelection | null {
   if (!input || typeof input !== 'object') {
     return null;
@@ -741,12 +562,7 @@ function normalizeImageModelSelection(input: unknown): ImageModelSelection | nul
   const record = input as Record<string, unknown>;
   const providerId = record.providerId;
   const modelId = typeof record.modelId === 'string' ? record.modelId.trim() : '';
-  if (
-    (providerId !== 'ai-media'
-      && providerId !== 'chaomo'
-      && !(typeof providerId === 'string' && isCustomImageProviderId(providerId)))
-    || !modelId
-  ) {
+  if (providerId !== MANAGED_PROVIDER_ID || !modelId) {
     return null;
   }
   return { providerId, modelId };
@@ -907,12 +723,42 @@ function normalizeCanvasEdgeRoutingMode(
   return 'spline';
 }
 
+function normalizeDownloadPresetPaths(input: unknown): string[] {
+  if (!Array.isArray(input)) {
+    return [];
+  }
+  return Array.from(
+    new Set(
+      input
+        .filter((value): value is string => typeof value === 'string')
+        .map((path) => path.trim())
+        .filter((path) => path.length > 0)
+    )
+  ).slice(0, 8);
+}
+
+function normalizeBooleanSetting(input: unknown, fallback: boolean): boolean {
+  return typeof input === 'boolean' ? input : fallback;
+}
+
 export function migrateSettingsState(persistedState: unknown, persistedVersion: number) {
   const state = migrateAppearanceSettings(persistedState) as Record<string, unknown> & {
-    openAiImageApi?: Partial<OpenAiImageApiConfig>;
-    chaomoImageApi?: Partial<ChaomoImageApiConfig>;
-    customImageApis?: CustomImageApiConfig[];
+    downloadPresetPaths?: unknown;
+    lastDownloadDirectory?: unknown;
+    useUploadFilenameAsNodeTitle?: unknown;
+    storyboardGenKeepStyleConsistent?: unknown;
+    storyboardGenDisableTextInImage?: unknown;
+    storyboardGenAutoInferEmptyFrame?: unknown;
+    ignoreAtTagWhenCopyingAndGenerating?: unknown;
+    enableStoryboardGenGridPreviewShortcut?: unknown;
+    showStoryboardGenAdvancedRatioControls?: unknown;
+    accentColor?: unknown;
     canvasEdgeRoutingMode?: CanvasEdgeRoutingMode | string;
+    snapToGridEnabled?: unknown;
+    snapGridSize?: unknown;
+    autoCheckAppUpdateOnLaunch?: unknown;
+    enableUpdateDialog?: unknown;
+    externalAgentConnection?: ExternalAgentConnectionConfig;
     textApis?: TextApiConfig[];
     activeTextApiId?: string | null;
     textPolishReasoningEffort?: TextReasoningEffort | null;
@@ -925,60 +771,50 @@ export function migrateSettingsState(persistedState: unknown, persistedVersion: 
     lastBatchAiFillSelection?: BatchAiFillSelection | null;
     lastImageGenerationOptions?: LastImageGenerationOptions;
     lastTextGenerationModelSelection?: TextGenerationModelSelection | null;
-    accentColor?: unknown;
-    externalAgentConnection?: ExternalAgentConnectionConfig;
-    lastDownloadDirectory?: unknown;
   };
-  const {
-    apiKey: _legacyApiKey,
-    apiKeys: _legacyApiKeys,
-    grsaiNanoBananaProModel: _legacyGrsaiModel,
-    hideProviderGuidePopover: _legacyProviderGuide,
-    showNodePrice: _legacyShowNodePrice,
-    priceDisplayCurrencyMode: _legacyPriceCurrency,
-    usdToCnyRate: _legacyUsdToCnyRate,
-    preferDiscountedPrice: _legacyDiscountPreference,
-    grsaiCreditTierId: _legacyGrsaiCreditTier,
-    textPolishReasoningEffort: legacyTextPolishReasoningEffort,
-    imagePolishPrompt: legacyImagePolishPrompt,
-    ...retainedState
-  } = state;
 
   const textApis = normalizeTextApiConfigs(state.textApis);
-  const normalizedCustomImageApis = normalizeCustomImageApiConfigs(state.customImageApis);
-  const customImageApis = persistedVersion < 28
-    ? migrateLegacyFhlImageApiConfigs(normalizedCustomImageApis)
-    : normalizedCustomImageApis;
   const legacyImagePolishConfig = createLegacyImagePolishConfig(
     textApis,
-    legacyTextPolishReasoningEffort,
-    legacyImagePolishPrompt
+    state.textPolishReasoningEffort,
+    state.imagePolishPrompt
   );
   const imagePolishConfig = normalizePromptPolishConfig(
     state.imagePolishConfig ?? legacyImagePolishConfig,
     DEFAULT_IMAGE_POLISH_PROMPT
   );
+  const rawSnapGridSize = typeof state.snapGridSize === 'number' && Number.isFinite(state.snapGridSize)
+    ? Math.max(5, Math.min(100, state.snapGridSize))
+    : 72;
+  const snapGridSize = persistedVersion < 22 && (rawSnapGridSize === 20 || rawSnapGridSize === 36)
+    ? 72
+    : rawSnapGridSize;
 
   return {
-    ...retainedState,
     isHydrated: true,
-    openAiImageApi: normalizeOpenAiImageApiConfig(state.openAiImageApi),
-    chaomoImageApi: normalizeChaomoImageApiConfig(state.chaomoImageApi),
-    customImageApis,
+    downloadPresetPaths: normalizeDownloadPresetPaths(state.downloadPresetPaths),
     lastDownloadDirectory:
       typeof state.lastDownloadDirectory === 'string' && state.lastDownloadDirectory.trim().length > 0
         ? state.lastDownloadDirectory.trim()
         : null,
-    canvasEdgeRoutingMode: normalizeCanvasEdgeRoutingMode(state.canvasEdgeRoutingMode),
+    useUploadFilenameAsNodeTitle: normalizeBooleanSetting(state.useUploadFilenameAsNodeTitle, true),
+    storyboardGenKeepStyleConsistent: normalizeBooleanSetting(state.storyboardGenKeepStyleConsistent, true),
+    storyboardGenDisableTextInImage: normalizeBooleanSetting(state.storyboardGenDisableTextInImage, true),
+    storyboardGenAutoInferEmptyFrame: normalizeBooleanSetting(state.storyboardGenAutoInferEmptyFrame, true),
+    ignoreAtTagWhenCopyingAndGenerating: normalizeBooleanSetting(state.ignoreAtTagWhenCopyingAndGenerating, true),
+    enableStoryboardGenGridPreviewShortcut: normalizeBooleanSetting(state.enableStoryboardGenGridPreviewShortcut, false),
+    showStoryboardGenAdvancedRatioControls: normalizeBooleanSetting(state.showStoryboardGenAdvancedRatioControls, false),
     accentColor: migrateAccentColor(state.accentColor),
+    canvasEdgeRoutingMode: normalizeCanvasEdgeRoutingMode(state.canvasEdgeRoutingMode),
+    snapToGridEnabled: normalizeBooleanSetting(state.snapToGridEnabled, false),
+    snapGridSize,
+    autoCheckAppUpdateOnLaunch: normalizeBooleanSetting(state.autoCheckAppUpdateOnLaunch, true),
+    enableUpdateDialog: normalizeBooleanSetting(state.enableUpdateDialog, true),
     externalAgentConnection: normalizeExternalAgentConnectionConfig(
       state.externalAgentConnection
     ),
-    ...(persistedVersion < 22 && (state.snapGridSize === 20 || state.snapGridSize === 36)
-      ? { snapGridSize: 72 }
-      : {}),
     textApis,
-    activeTextApiId: state.activeTextApiId ?? null,
+    activeTextApiId: typeof state.activeTextApiId === 'string' ? state.activeTextApiId : null,
     imagePolishConfig,
     textPolishConfig: normalizePromptPolishConfig(
       state.textPolishConfig ?? {
@@ -990,7 +826,7 @@ export function migrateSettingsState(persistedState: unknown, persistedVersion: 
       DEFAULT_TEXT_POLISH_PROMPT
     ),
     videoApis: mergeVideoApis(state.videoApis),
-    activeVideoApiId: state.activeVideoApiId ?? null,
+    activeVideoApiId: typeof state.activeVideoApiId === 'string' ? state.activeVideoApiId : null,
     lastImageModelSelection: normalizeImageModelSelection(state.lastImageModelSelection),
     lastBatchAiFillSelection: normalizeBatchAiFillSelection(state.lastBatchAiFillSelection),
     lastImageGenerationOptions: normalizeLastImageGenerationOptions(
@@ -1009,9 +845,6 @@ export const useSettingsStore = create<SettingsState>()(
   persist(
     (set) => ({
       isHydrated: false,
-      openAiImageApi: createDefaultOpenAiImageApiConfig(),
-      chaomoImageApi: createDefaultChaomoImageApiConfig(),
-      customImageApis: [],
       downloadPresetPaths: [],
       lastDownloadDirectory: null,
       useUploadFilenameAsNodeTitle: true,
@@ -1028,42 +861,8 @@ export const useSettingsStore = create<SettingsState>()(
       autoCheckAppUpdateOnLaunch: true,
       enableUpdateDialog: true,
       externalAgentConnection: createDefaultExternalAgentConnectionConfig(),
-      setOpenAiImageApi: (config) =>
-        set((state) => {
-          const openAiImageApi = normalizeOpenAiImageApiConfig(config);
-          const lastImageModelSelection = state.lastImageModelSelection?.providerId === 'ai-media' &&
-            !openAiImageApi.selectedModelIds.includes(state.lastImageModelSelection.modelId)
-            ? null
-            : state.lastImageModelSelection;
-          return { openAiImageApi, lastImageModelSelection };
-        }),
-      setChaomoImageApi: (config) =>
-        set((state) => {
-          const chaomoImageApi = normalizeChaomoImageApiConfig(config);
-          const lastImageModelSelection = state.lastImageModelSelection?.providerId === 'chaomo' &&
-            !chaomoImageApi.selectedModelIds.includes(state.lastImageModelSelection.modelId)
-            ? null
-            : state.lastImageModelSelection;
-          return { chaomoImageApi, lastImageModelSelection };
-        }),
-      setCustomImageApis: (configs) =>
-        set((state) => {
-          const customImageApis = normalizeCustomImageApiConfigs(configs);
-          const lastSelection = state.lastImageModelSelection;
-          const selectedProvider = lastSelection && isCustomImageProviderId(lastSelection.providerId)
-            ? customImageApis.find((config) => config.id === lastSelection.providerId)
-            : undefined;
-          const lastImageModelSelection = lastSelection && isCustomImageProviderId(lastSelection.providerId)
-            && (!selectedProvider || !selectedProvider.selectedModelIds.includes(lastSelection.modelId))
-            ? null
-            : lastSelection;
-          return { customImageApis, lastImageModelSelection };
-        }),
       setDownloadPresetPaths: (paths) => {
-        const uniquePaths = Array.from(
-          new Set(paths.map((path) => path.trim()).filter((path) => path.length > 0))
-        ).slice(0, 8);
-        set({ downloadPresetPaths: uniquePaths });
+        set({ downloadPresetPaths: normalizeDownloadPresetPaths(paths) });
       },
       setLastDownloadDirectory: (path) => {
         const normalizedPath = typeof path === 'string' ? path.trim() : '';
@@ -1131,7 +930,7 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'settings-storage',
-      version: 32,
+      version: 33,
       onRehydrateStorage: () => {
         return (_state, error) => {
           if (error) {

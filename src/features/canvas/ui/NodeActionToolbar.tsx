@@ -120,6 +120,11 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     && typeof (node.data as { generationError?: unknown }).generationError === 'string'
       ? ((node.data as { generationError?: string }).generationError ?? '').trim()
       : '';
+  const generationErrorCode =
+    isExportImageNode(node)
+    && typeof node.data.generationErrorCode === 'string'
+      ? node.data.generationErrorCode.trim()
+      : '';
   const generationErrorDetails =
     isExportImageNode(node)
     && typeof (node.data as { generationErrorDetails?: unknown }).generationErrorDetails === 'string'
@@ -130,10 +135,11 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     () =>
       buildGenerationErrorReport({
         errorMessage: generationError || t('ai.error'),
-        errorDetails: generationErrorDetails || undefined,
+        errorCode: generationErrorCode || undefined,
+        errorDetails: generationErrorCode ? undefined : (generationErrorDetails || undefined),
         context: (node.data as { generationDebugContext?: unknown }).generationDebugContext,
       }),
-    [generationError, generationErrorDetails, node.data, t]
+    [generationError, generationErrorCode, generationErrorDetails, node.data, t]
   );
 
   const closeDownloadMenu = useCallback(() => {

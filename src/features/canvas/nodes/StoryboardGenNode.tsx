@@ -60,17 +60,17 @@ import {
   type ReferenceTokenMatch,
 } from '@/features/canvas/application/referenceTokenEditing';
 import {
-  IMAGE_GENERATION_ASPECT_RATIO_OPTIONS,
-  IMAGE_GENERATION_RESOLUTION_OPTIONS,
-  getModelProvider,
+  buildImageModelAspectRatioOptions,
   listConfiguredImageModels,
-  pickClosestImageGenerationAspectRatio,
-  resolveImageGenerationResolution,
   resolveConfiguredImageModel,
+  resolveImageModelAspectRatio,
+  resolveImageModelResolution,
   UNCONFIGURED_IMAGE_MODEL,
 } from '@/features/canvas/models';
 import { ModelParamsControls } from '@/features/canvas/ui/ModelParamsControls';
-import { resolveImageProviderRuntime } from '@/features/canvas/application/imageProviderRuntime';
+import { buildGenerationRecord } from '@/features/canvas/application/generationRecordSnapshot';
+import { extractManagedError } from '@/commands/managed';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
 import { createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
 import { CanvasNodeImage } from '@/features/canvas/ui/CanvasNodeImage';
@@ -89,7 +89,6 @@ import {
   NODE_CONTROL_PRIMARY_BUTTON_CLASS,
 } from '@/features/canvas/ui/nodeControlStyles';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
-import { openSettingsDialog } from '@/features/settings/settingsEvents';
 
 type StoryboardGenNodeProps = {
   id: string;
@@ -593,9 +592,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   const addNode = useCanvasStore((state) => state.addNode);
   const addEdge = useCanvasStore((state) => state.addEdge);
   const findNodePosition = useCanvasStore((state) => state.findNodePosition);
-  const openAiImageApi = useSettingsStore((state) => state.openAiImageApi);
-  const chaomoImageApi = useSettingsStore((state) => state.chaomoImageApi);
-  const customImageApis = useSettingsStore((state) => state.customImageApis);
   const lastImageModelSelection = useSettingsStore((state) => state.lastImageModelSelection);
   const setLastImageModelSelection = useSettingsStore((state) => state.setLastImageModelSelection);
   const updateLastImageGenerationOptions = useSettingsStore(
@@ -680,60 +676,72 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   const imageModels = useMemo(
     () =>
       listConfiguredImageModels({
-        openAiImageApi,
-        chaomoImageApi,
-        customImageApis,
         lastImageModelSelection,
         managedModels,
       }),
-    [chaomoImageApi, customImageApis, lastImageModelSelection, managedModels, openAiImageApi]
+    [lastImageModelSelection, managedModels]
   );
 
   const configuredModel = useMemo(
     () =>
       resolveConfiguredImageModel(
-        { openAiImageApi, chaomoImageApi, customImageApis, lastImageModelSelection, managedModels },
+        { lastImageModelSelection, managedModels },
         nodeData.model
       ),
-    [chaomoImageApi, customImageApis, lastImageModelSelection, managedModels, nodeData.model, openAiImageApi]
+    [lastImageModelSelection, managedModels, nodeData.model]
   );
   const hasConfiguredModel = configuredModel !== null;
   const selectedModel = configuredModel ?? UNCONFIGURED_IMAGE_MODEL;
-  const providerRuntime = useMemo(
-    () => resolveImageProviderRuntime(selectedModel.providerId, {
-      openAiImageApi,
-      chaomoImageApi,
-      customImageApis,
-    }),
-    [chaomoImageApi, customImageApis, openAiImageApi, selectedModel.providerId]
-  );
-  const providerApiKey = providerRuntime.apiKey;
   const effectiveExtraParams = useMemo(
     () => ({ ...(nodeData.extraParams ?? {}) }),
     [nodeData.extraParams]
   );
-  const resolutionOptions = IMAGE_GENERATION_RESOLUTION_OPTIONS;
+  const resolutionOptions = selectedModel.resolutions;
 
   const selectedResolution = useMemo((): AspectRatioChoice => {
-    return resolveImageGenerationResolution(nodeData.size);
-  }, [nodeData.size]);
+    return resolveImageModelResolution(selectedModel, nodeData.size);
+  }, [nodeData.size, selectedModel]);
+
+  const autoAspectRatioLabel = t('modelParams.autoAspectRatio');
 
   const aspectRatioOptions = useMemo<AspectRatioChoice[]>(
-    () => [{
-      value: AUTO_REQUEST_ASPECT_RATIO,
-      label: t('modelParams.autoAspectRatio'),
-    }, ...IMAGE_GENERATION_ASPECT_RATIO_OPTIONS],
-    [t]
+    () => buildImageModelAspectRatioOptions(selectedModel, autoAspectRatioLabel),
+    [autoAspectRatioLabel, selectedModel]
   );
 
   const selectedAspectRatio = useMemo((): AspectRatioChoice => {
-    const nodeAspectRatio = nodeData.requestAspectRatio;
-    const found = nodeAspectRatio ? aspectRatioOptions.find((item) => item.value === nodeAspectRatio) : undefined;
-    if (found) {
-      return found;
+    return resolveImageModelAspectRatio(
+      selectedModel,
+      nodeData.requestAspectRatio,
+      autoAspectRatioLabel
+    );
+  }, [autoAspectRatioLabel, nodeData.requestAspectRatio, selectedModel]);
+
+  const referenceConstraintError = useMemo(() => {
+    if (!hasConfiguredModel) {
+      return null;
     }
-    return aspectRatioOptions[0];
-  }, [aspectRatioOptions, nodeData.requestAspectRatio]);
+    if (selectedModel.supportsEdit === false) {
+      return t('node.storyboardGen.editUnsupported');
+    }
+    const totalReferenceCount = incomingImages.length + 1;
+    if (
+      typeof selectedModel.maxReferenceImages === 'number'
+      && totalReferenceCount > selectedModel.maxReferenceImages
+    ) {
+      return t('node.storyboardGen.maxReferenceImagesExceeded', {
+        max: selectedModel.maxReferenceImages,
+        count: totalReferenceCount,
+      });
+    }
+    return null;
+  }, [
+    hasConfiguredModel,
+    incomingImages.length,
+    selectedModel.maxReferenceImages,
+    selectedModel.supportsEdit,
+    t,
+  ]);
 
   const ratioControlMode: StoryboardRatioControlMode = showStoryboardGenAdvancedRatioControls
     ? (nodeData.ratioControlMode === 'overall' ? 'overall' : 'cell')
@@ -802,9 +810,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     };
   }, [frameAspectRatioValue, nodeData.gridCols, nodeData.gridRows]);
 
-  const requestResolution = selectedModel.resolveRequest({
-    referenceImageCount: incomingImages.length,
-  });
   const totalFrames = useMemo(
     () => (nodeData.gridRows ?? 1) * (nodeData.gridCols ?? 1),
     [nodeData.gridRows, nodeData.gridCols]
@@ -1090,13 +1095,19 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       safeRows,
       safeCols
     );
-    return pickClosestImageGenerationAspectRatio(autoResolvedRatios.overallRatioValue);
+    const modelAspectRatios = selectedModel.aspectRatios.map((item) => item.value);
+    return pickClosestAspectRatioFromCandidates(
+      autoResolvedRatios.overallRatioValue,
+      modelAspectRatios.length > 0 ? modelAspectRatios : [selectedModel.defaultAspectRatio || DEFAULT_ASPECT_RATIO]
+    );
   }, [
     incomingImages,
     nodeData.gridCols,
     nodeData.gridRows,
     ratioControlMode,
     selectedAspectRatio.value,
+    selectedModel.aspectRatios,
+    selectedModel.defaultAspectRatio,
   ]);
 
   useEffect(() => {
@@ -1189,16 +1200,13 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       return;
     }
 
-    const prompt = buildPrompt();
-    if (!prompt) {
-      const errorMessage = '请填写至少一个分镜内容描述';
-      setError(errorMessage);
-      void showErrorDialog(errorMessage, '错误');
+    if (referenceConstraintError) {
       return;
     }
 
-    if (!providerApiKey) {
-      const errorMessage = '请在设置中填写 API Key';
+    const prompt = buildPrompt();
+    if (!prompt) {
+      const errorMessage = '请填写至少一个分镜内容描述';
       setError(errorMessage);
       void showErrorDialog(errorMessage, '错误');
       return;
@@ -1215,6 +1223,20 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       EXPORT_RESULT_NODE_DEFAULT_WIDTH,
       EXPORT_RESULT_NODE_LAYOUT_HEIGHT
     );
+    const generationRecord = buildGenerationRecord({
+      prompt,
+      displayPrompt: prompt,
+      modelId: selectedModel.id,
+      modelName: selectedModel.displayName,
+      providerName: '',
+      size: selectedResolution.value as ImageSize,
+      requestAspectRatio: nodeData.requestAspectRatio ?? AUTO_REQUEST_ASPECT_RATIO,
+      resolvedAspectRatio: resolvedRequestAspectRatio,
+      outputCount: 1,
+      extraParams: effectiveExtraParams,
+      referenceImageCount: incomingImages.length + 1,
+      createdAt: generationStartedAt,
+    });
     const newNodeId = addNode(
       CANVAS_NODE_TYPES.exportImage,
       newNodePosition,
@@ -1228,6 +1250,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         model: selectedModel.id,
         size: selectedResolution.value as ImageSize,
         requestAspectRatio: resolvedRequestAspectRatio,
+        generationRecord,
       }
     );
 
@@ -1238,8 +1261,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     setError(null);
 
     try {
-      await canvasAiGateway.setApiKey(providerRuntime.backendProviderId, providerApiKey);
-
       // 生成网格图片作为最后一张参考图片
       const gridImageDataUrl = generateGridImageDataUrl(
         resolvedRequestAspectRatio,
@@ -1258,21 +1279,21 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           return sanitizeStoryboardText(description, ignoreAtTagWhenCopyingAndGenerating);
         });
 
-      const projectId = useProjectStore.getState().getCurrentProject()?.id;
+      const projectState = useProjectStore.getState();
+      const projectId = projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
       const jobId = await canvasAiGateway.submitGenerateImageJob({
+        publicModelId: selectedModel.id,
         prompt,
-        model: requestResolution.requestModel,
-        size: selectedResolution.value,
+        resolution: selectedResolution.value,
         aspectRatio: resolvedRequestAspectRatio,
         referenceImages: allReferenceImages,
-        extraParams: effectiveExtraParams,
-        providerConfig: providerRuntime.providerConfig,
-        projectId,
+        outputScope: { type: 'project', project_id: projectId },
+        extraParams: Object.keys(effectiveExtraParams).length > 0 ? effectiveExtraParams : undefined,
       });
       const generationDebugContext: GenerationDebugContext = {
         sourceType: 'storyboardGen',
-        providerId: selectedModel.providerId,
-        requestModel: requestResolution.requestModel,
+        modelName: selectedModel.displayName,
+        requestModel: selectedModel.id,
         requestSize: selectedResolution.value,
         requestAspectRatio: resolvedRequestAspectRatio,
         prompt,
@@ -1288,11 +1309,8 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       updateNodeData(newNodeId, {
         generationJobId: jobId,
         generationSourceType: 'storyboardGen',
-        generationProviderId: selectedModel.providerId,
-        generationProviderName: getModelProvider(
-          selectedModel.providerId,
-          selectedModel.providerName
-        ).name,
+        generationProviderId: null,
+        generationProviderName: null,
         generationModelName: selectedModel.displayName,
         generationClientSessionId: CURRENT_RUNTIME_SESSION_ID,
         generationDebugContext,
@@ -1303,11 +1321,14 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         },
       });
     } catch (generationError) {
-      const resolvedError = resolveErrorContent(generationError, '生成失败');
+      const managedError = extractManagedError(generationError);
+      const resolvedError = managedError
+        ? { message: getManagedErrorMessage(t, managedError), details: managedError.code }
+        : resolveErrorContent(generationError, '生成失败');
       const generationDebugContext: GenerationDebugContext = {
         sourceType: 'storyboardGen',
-        providerId: selectedModel.providerId,
-        requestModel: requestResolution.requestModel,
+        modelName: selectedModel.displayName,
+        requestModel: selectedModel.id,
         requestSize: selectedResolution.value,
         requestAspectRatio: resolvedRequestAspectRatio,
         prompt,
@@ -1322,7 +1343,8 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       };
       const reportText = buildGenerationErrorReport({
         errorMessage: resolvedError.message,
-        errorDetails: resolvedError.details,
+        errorCode: managedError?.code,
+        errorDetails: managedError ? undefined : resolvedError.details,
         context: generationDebugContext,
       });
       setError(resolvedError.message);
@@ -1338,29 +1360,27 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         generationClientSessionId: null,
         generationStoryboardMetadata: undefined,
         generationError: resolvedError.message,
-        generationErrorDetails: resolvedError.details ?? null,
+        generationErrorCode: managedError?.code ?? null,
+        generationErrorRetryable: managedError ? managedError.retryable : null,
+        generationErrorDetails: managedError ? managedError.code : (resolvedError.details ?? null),
         generationDebugContext,
       });
     }
   }, [
-    providerApiKey,
-    providerRuntime.providerConfig,
     nodeData,
     incomingImages,
-    requestResolution.requestModel,
     effectiveExtraParams,
     hasConfiguredModel,
+    referenceConstraintError,
+    selectedModel.displayName,
     selectedModel.expectedDurationMs,
     selectedModel.id,
-    selectedModel.providerId,
-    selectedModel.providerName,
     setSelectedNode,
     selectedAspectRatio.value,
     selectedResolution.value,
     addNode,
     addEdge,
     buildPrompt,
-    selectedModel.id,
     findNodePosition,
     updateNodeData,
     resolveEffectiveRequestAspectRatio,
@@ -1968,7 +1988,9 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         document.body
       )}
 
-      {(polishError || error) && <NodeInlineError message={polishError || error || ''} className="mb-1.5" />}
+      {(referenceConstraintError || polishError || error) && (
+        <NodeInlineError message={referenceConstraintError || polishError || error || ''} className="mb-1.5" />
+      )}
 
       {/* AI Parameters */}
       <div
@@ -1991,7 +2013,17 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
               if (!model) {
                 return;
               }
-              updateNodeData(id, { model: modelId });
+              const nextSize = resolveImageModelResolution(model, nodeData.size).value as ImageSize;
+              const nextAspectRatio = resolveImageModelAspectRatio(
+                model,
+                nodeData.requestAspectRatio,
+                autoAspectRatioLabel
+              ).value;
+              updateNodeData(id, {
+                model: modelId,
+                size: nextSize,
+                requestAspectRatio: nextAspectRatio,
+              });
               setLastImageModelSelection({ providerId: model.providerId, modelId });
             }}
             onResolutionChange={(resolution) => {
@@ -2028,9 +2060,9 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           <UiButton
             variant="muted"
             size="sm"
-            onClick={() => openSettingsDialog({ category: 'services', providerKind: 'image' })}
+            disabled
           >
-            {t('modelParams.configureImageModel')}
+            {t('modelParams.noImageModel')}
           </UiButton>
         )}
 
@@ -2044,7 +2076,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           variant="primary"
           size="sm"
           className={`!min-w-0 shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
-          disabled={!hasConfiguredModel}
+          disabled={!hasConfiguredModel || Boolean(referenceConstraintError)}
         >
           <Sparkles className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
           {t('canvas.generate')}

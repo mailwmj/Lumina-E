@@ -9,19 +9,6 @@ import { MANAGED_PROVIDER_ID, mapManagedModelToImageDefinition } from './managed
 
 function createEmptySettings(): ImageModelSettings {
   return {
-    openAiImageApi: {
-      apiKey: '',
-      baseUrl: '',
-      modelCatalog: null,
-      selectedModelIds: [],
-    },
-    chaomoImageApi: {
-      apiKey: '',
-      baseUrl: '',
-      modelCatalog: null,
-      selectedModelIds: [],
-    },
-    customImageApis: [],
     lastImageModelSelection: null,
   };
 }
@@ -51,12 +38,28 @@ describe('managedModelMapping and availableModels integration', () => {
     expect(mapped.id).toBe('studio-square-v1');
     expect(mapped.displayName).toBe('Studio Square');
     expect(mapped.providerId).toBe(MANAGED_PROVIDER_ID);
+    expect(mapped.supportsEdit).toBe(true);
+    expect(mapped.maxReferenceImages).toBe(2);
     expect(mapped.aspectRatios).toEqual([{ value: '1:1', label: '1:1' }]);
     expect(mapped.defaultAspectRatio).toBe('1:1');
     expect(mapped.resolutions).toEqual([{ value: '2K', label: '2K' }]);
     expect(mapped.defaultResolution).toBe('2K');
     expect(mapped.resolveRequest({ referenceImageCount: 0 }).requestModel).toBe('studio-square-v1');
     expect(mapped.resolveRequest({ referenceImageCount: 2 }).requestModel).toBe('studio-square-v1');
+  });
+
+  it('maps supports_edit=false and omits maxReferenceImages when unset', () => {
+    const model: PublicModel = {
+      public_model_id: 'studio-txt2img-only',
+      display_name: 'Studio Txt2Img',
+      capability: 'image',
+      sort_order: 2,
+      supports_edit: false,
+    };
+
+    const mapped = mapManagedModelToImageDefinition(model);
+    expect(mapped.supportsEdit).toBe(false);
+    expect(mapped.maxReferenceImages).toBeUndefined();
   });
 
   it('adds only the 2 image models when managed catalog has 2 image models and 1 text model', () => {

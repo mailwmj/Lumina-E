@@ -42,7 +42,7 @@
       "noToolSupport": "No tool calling",
       "visionUnsupported": "This model cannot see images, so the Agent cannot check results.",
       "noTextModel": "Configure a text API in Settings first",
-      "noImageModel": "Configure an image model in Settings first",
+      "noImageModel": "No image model available",
       "probeFailed": "Model check failed: {{message}}"
     },
     "thread": {
@@ -130,7 +130,7 @@
   },
   "app": {
     "title": "Lumina",
-    "subtitle": "AI Video Generation Workbench"
+    "subtitle": "AI Creative Workbench"
   },
   "common": {
     "save": "Save",
@@ -170,7 +170,7 @@
     "splitStoryboard": "Split Storyboard",
     "generate": "Generate",
     "emptyHintTitle": "Start creating with a node",
-    "emptyHintSubtitle": "Add references, write prompts, and connect nodes to create images and videos.",
+    "emptyHintSubtitle": "Add references, write prompts, and connect nodes to create.",
     "disconnectEdge": "Disconnect Connection",
     "toolbar": {
       "selectMode": "Select Tool (V)",
@@ -191,7 +191,8 @@
       "videos": "Videos",
       "audio": "Audio",
       "openFailed": "Unable to open the file picker. Please try again.",
-      "failed": "Failed to import {{count}} resource(s): {{names}}"
+      "failed": "Failed to import {{count}} resource(s): {{names}}",
+      "audioVideoUnsupported": "Audio and video files are not supported yet. Please import image files instead."
     },
     "nodeContextMenu": {
       "label": "Node actions",
@@ -256,6 +257,7 @@
   "modelParams": {
     "provider": "Provider",
     "model": "Model",
+    "noImageModel": "No model available",
     "configureImageModel": "Configure models",
     "providerKeyRequiredTitle": "Provider API key required",
     "providerKeyRequiredDesc": "{{provider}} is not configured yet. Please add its API key in Settings before using it.",
@@ -269,7 +271,6 @@
     "enableWebSearch": "Enable web search",
     "otherParams": "Other Params",
     "thinkingLevel": "Thinking level",
-    "thinkingLevelDesc": "Only applies to fal Nano Banana 2.",
     "thinkingDisabled": "Off",
     "thinkingMinimal": "Standard",
     "thinkingHigh": "High"
@@ -335,7 +336,9 @@
     "imageEdit": {
       "promptRequired": "Please enter a prompt",
       "apiKeyRequired": "Please set API key in Settings",
-      "modelRequired": "Fetch and select an image model in Settings first",
+      "modelRequired": "No image model available",
+      "editUnsupported": "This model does not support reference images. Disconnect references or switch models.",
+      "maxReferenceImagesExceeded": "This model supports up to {{max}} reference images.",
       "resultTitle": "Result Image",
       "submitting": "Submitting",
       "promptLabel": "Prompt",
@@ -366,7 +369,9 @@
       "emptyFrame": "Empty frame"
     },
     "storyboardGen": {
-      "modelRequired": "Fetch and select an image model in Settings first",
+      "modelRequired": "No image model available",
+      "editUnsupported": "This model does not support reference images. Switch to a model that supports editing.",
+      "maxReferenceImagesExceeded": "This model supports up to {{max}} reference images (including the grid guide).",
       "rowsShort": "R",
       "colsShort": "C",
       "frameCount": "{{count}} frames",
@@ -701,7 +706,7 @@
         "promptRequired": "Enter a prompt before starting AI fill.",
         "uploadNotice": "The complete current canvas will be sent to the selected model provider. Existing content is used as scene context and AI fills the blank areas.",
         "feeNotice": "This operation may incur model provider charges. Actual cost depends on the selected provider.",
-        "noModel": "Configure an available image editing model in Settings first",
+        "noModel": "No image editing model available",
         "rangeInputUnsupported": "The selected model cannot edit with a blank-area range. Choose another model.",
         "noBlank": "The current canvas has no blank area to fill",
         "start": "Start AI Fill",
@@ -762,8 +767,6 @@
     "apiKey": "API Key",
     "model": "Model",
     "enterApiKey": "Enter API Key",
-    "nanoBananaProModel": "Nano Banana Pro Model",
-    "nanoBananaProModelDesc": "Switch the Nano Banana Pro endpoint for this provider. If one endpoint fails, try another one. See the <modelListLink>model list</modelListLink> for details.",
     "addProvider": "Add Provider",
     "providerPpioName": "PPIO",
     "comingSoon": "Coming soon...",
@@ -794,7 +797,7 @@
     "missingAnyApiKeyMessage": "You have not configured any API keys yet. Please open Settings to configure one.",
     "openProvidersSettings": "Open Settings",
     "aboutAppName": "Lumina",
-    "aboutIntro": "An AI video generation workbench based on node canvas, supporting Seedance models for video creation.",
+    "aboutIntro": "An AI visual creative workbench based on node canvas for reference management, prompt authoring, and image generation.",
     "aboutVersionLabel": "Version",
     "aboutVersionUnknown": "Unknown",
     "aboutRepositoryLabel": "Repository",
@@ -813,46 +816,12 @@
     "checkUpdateHasUpdate": "New version detected.",
     "checkUpdateUpToDate": "You are on the latest version.",
     "checkUpdateFailed": "Update check failed. Please try again later.",
-    "openAiImageApi": "AI Media Image Service",
-    "openAiImageApiDesc": "Use AI Media's GPT Image 2 generation and editing endpoints.",
-    "chaomoImageApi": "zntcode Image Service",
-    "chaomoImageApiDesc": "Use zntcode image generation and editing endpoints.",
-    "openAiImageBaseUrl": "Base URL",
-    "openAiImageApiKey": "API Key",
     "showApiKey": "Show API Key",
     "hideApiKey": "Hide API Key",
-    "imageModelsSelect": "Available models",
-    "imageModelsFetch": "Fetch models",
-    "imageModelsFetching": "Fetching",
-    "imageModelsEmpty": "No models have been fetched",
-    "imageModelsFetchFailed": "Failed to fetch models",
     "providerBuiltIn": "Built-in",
     "providerModelsCount": "{{count}} models",
-    "noCustomImageApisConfigured": "No custom providers yet. Add one from the top right.",
-    "customImageApis": "Custom Providers",
-    "customImageApisDesc": "Add third-party image providers and choose their API protocol.",
-    "addCustomImageApi": "Add Provider",
-    "removeCustomImageApi": "Remove Provider",
-    "customImageApiUntitled": "Unnamed Provider",
-    "customImageApiDesc": "Configure the connection, protocol, and available models.",
-    "customImageApiName": "Provider Name",
-    "customImageApiNamePlaceholder": "For example: Internal Gateway",
-    "customImageProtocol": "Protocol",
-    "customImageProtocolOpenAiImages": "OpenAI Images Compatible",
-    "customImageProtocolOpenAiImagesSummary": "Uses /v1/images/generations and /v1/images/edits with Bearer API key authentication.",
-    "customImageProtocolChaomoImages": "zntcode Images Compatible",
-    "customImageProtocolChaomoImagesSummary": "Uses zntcode's ratio, async task, and URL result format for API keys with different model groups.",
-    "customImageProtocolFhlImages": "FHL Images API",
-    "customImageProtocolFhlImagesSummary": "Uses FHL /v1/images/generations and /v1/images/edits, sends explicit pixel sizes, and requests PNG Base64 output.",
-    "customImageProtocolGeminiNative": "Gemini Native",
-    "customImageProtocolGeminiNativeSummary": "Uses /v1beta/models/<model>:generateContent with x-goog-api-key authentication and inline reference images.",
-    "customImageProtocolChangeTitle": "Change provider protocol?",
-    "customImageProtocolChangeMessage": "Changing to {{protocol}} clears {{count}} selected model(s) and the current model catalog. The provider name and API key stay unchanged; a Base URL ending in /v1 or /v1beta is switched for the selected protocol.",
-    "customImageProtocolChangeConfirm": "Change and clear",
-    "customImageModelId": "Add Model ID Manually",
-    "addCustomImageModel": "Add Model",
     "imagePolish": "Image Polishing",
-    "imagePolishDesc": "Model and reasoning effort for image, storyboard, and video prompt polishing.",
+    "imagePolishDesc": "Model and reasoning effort for image and storyboard prompt polishing.",
     "imagePolishPromptTemplate": "Image Polishing Template",
     "imagePolishPromptPlaceholder": "Set the system prompt template used to polish image and storyboard prompts.",
     "textPolish": "Text Polishing",
@@ -921,7 +890,7 @@
     "capability": {
       "image": "Image generation",
       "video": "Video generation",
-      "imagePolish": "Image / video prompt polish",
+      "imagePolish": "Image prompt polish",
       "textPolish": "Text node polish"
     },
     "capabilityLevel": {

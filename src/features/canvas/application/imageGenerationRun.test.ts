@@ -1,63 +1,87 @@
-import { completeImageGenerationResult } from './completeImageGenerationResult';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { PublicModel } from '@/commands/managed';
 import { canvasNodeFactory } from '@/features/canvas/application/canvasServices';
 import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
-import { retryImageGenerationResult } from './imageGenerationRetry';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { useCanvasStore } from '@/stores/canvasStore';
+import { useProjectStore } from '@/stores/projectStore';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { completeImageGenerationResult } from './completeImageGenerationResult';
+import { retryImageGenerationResult } from './imageGenerationRetry';
 import {
   runImageGenerationNode,
   runImageGenerationNodes,
 } from './imageGenerationRun';
 
-const gateway = vi.hoisted(() => ({
-  setApiKey: vi.fn(),
-  submitGenerateImageJobs: vi.fn(),
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn(),
 }));
 
-vi.mock('@/features/canvas/application/canvasServices', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/features/canvas/application/canvasServices')>();
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: tauri.invoke,
+  isTauri: () => true,
+}));
+
+const STUDIO_MODEL_ID = 'studio-image-v1';
+const STUDIO_DISPLAY_NAME = '影棚精修模型';
+
+function createStudioModel(overrides: Partial<PublicModel> = {}): PublicModel {
   return {
-    ...actual,
-    canvasAiGateway: {
-      ...actual.canvasAiGateway,
-      setApiKey: gateway.setApiKey,
-      submitGenerateImageJobs: gateway.submitGenerateImageJobs,
+    public_model_id: STUDIO_MODEL_ID,
+    display_name: STUDIO_DISPLAY_NAME,
+    capability: 'image',
+    sort_order: 1,
+    supports_edit: true,
+    max_reference_images: 4,
+    options: {
+      aspect_ratios: ['1:1', '4:5', '16:9'],
+      resolutions: ['1K', '2K', '4K'],
+      default_aspect_ratio: '1:1',
+      default_resolution: '2K',
     },
+    ...overrides,
   };
-});
+}
+
+function setCurrentProject(projectId: string) {
+  useProjectStore.setState({
+    currentProjectId: projectId,
+    currentProject: {
+      id: projectId,
+      name: 'Test Project',
+      nodes: [],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      history: { past: [], future: [] },
+      nodeCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  });
+}
 
 describe('shared image generation execution', () => {
   beforeEach(() => {
-    gateway.setApiKey.mockResolvedValue(undefined);
-    gateway.submitGenerateImageJobs.mockImplementation(async (
-      _payload: unknown,
-      outputCount: number,
-      onSettled: (result: { status: 'fulfilled'; jobId: string }, index: number) => void,
-      beforeSubmit?: () => void
-    ) => {
-      beforeSubmit?.();
-      return Array.from({ length: outputCount }, (_, index) => {
-        const result = { status: 'fulfilled' as const, jobId: `job-${index + 1}` };
-        onSettled(result, index);
-        return result;
-      });
+    tauri.invoke.mockReset();
+    let jobSeq = 0;
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'submit_generate_image_job') {
+        jobSeq += 1;
+        return `job-${jobSeq}`;
+      }
+      return null;
     });
+    useManagedCatalogStore.getState().setModels([createStudioModel()]);
+    setCurrentProject('project-1');
   });
 
   afterEach(() => {
     vi.clearAllMocks();
     useCanvasStore.getState().setCanvasData([], []);
-    useSettingsStore.setState({
-      openAiImageApi: {
-        apiKey: '',
-        baseUrl: 'https://api.openai.com/v1',
-        modelCatalog: null,
-        selectedModelIds: [],
-      },
-      lastImageModelSelection: null,
-    });
+    useManagedCatalogStore.getState().clear();
+    useSettingsStore.setState({ lastImageModelSelection: null });
+    useProjectStore.setState({ currentProjectId: null, currentProject: null });
   });
 
   it('rejects nodes outside the existing image-generation node type', async () => {
@@ -82,30 +106,16 @@ describe('shared image generation execution', () => {
     expect(useCanvasStore.getState().nodes).toEqual([upload]);
   });
 
-  it('names generated results after the source node instead of its prompt', async () => {
+  it('names generated results after the source node instead of its prompt and sends strictly ImageJobInput', async () => {
     const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
       displayName: 'Sweater front full-body',
       prompt: 'A very long production prompt that should remain in node data, not the result title.',
-      model: 'ai-media/gpt-image-2',
+      model: STUDIO_MODEL_ID,
       requestAspectRatio: '4:5',
+      size: '2K',
       outputCount: 1,
     });
     useCanvasStore.getState().setCanvasData([source], []);
-    useSettingsStore.setState({
-      openAiImageApi: {
-        apiKey: 'test-key',
-        baseUrl: 'https://example.test/v1',
-        modelCatalog: {
-          models: [{ id: 'ai-media/gpt-image-2' }],
-          refreshedAt: 1,
-        },
-        selectedModelIds: ['ai-media/gpt-image-2'],
-      },
-      lastImageModelSelection: {
-        providerId: 'ai-media',
-        modelId: 'ai-media/gpt-image-2',
-      },
-    });
 
     const result = await runImageGenerationNode(source.id);
     const resultNode = useCanvasStore.getState().nodes.find(
@@ -114,6 +124,21 @@ describe('shared image generation execution', () => {
 
     expect(resultNode?.data.displayName).toBe('Sweater front full-body · 结果');
     expect(resultNode?.data.displayName).not.toContain('production prompt');
+
+    const submitCall = tauri.invoke.mock.calls.find(([cmd]) => cmd === 'submit_generate_image_job');
+    expect(submitCall).toBeTruthy();
+    const sentInput = (submitCall![1] as { input: Record<string, unknown> }).input;
+    expect(sentInput).toEqual({
+      public_model_id: STUDIO_MODEL_ID,
+      prompt: 'A very long production prompt that should remain in node data, not the result title.',
+      aspect_ratio: '4:5',
+      resolution: '2K',
+      reference_images: [],
+      output_scope: { type: 'project', project_id: 'project-1' },
+    });
+    for (const forbidden of ['api_key', 'base_url', 'provider_config', 'provider_id', 'model']) {
+      expect(sentInput).not.toHaveProperty(forbidden);
+    }
   });
 
   it('submits the bounded reference asset while retaining the original node image', async () => {
@@ -125,7 +150,7 @@ describe('shared image generation execution', () => {
     });
     const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 300, y: 0 }, {
       prompt: 'Create a model turnaround.',
-      model: 'ai-media/gpt-image-2',
+      model: STUDIO_MODEL_ID,
       requestAspectRatio: '16:9',
       outputCount: 1,
     });
@@ -135,58 +160,27 @@ describe('shared image generation execution', () => {
       target: source.id,
       data: { valueType: 'image', inputOrder: 0 },
     }]);
-    useSettingsStore.setState({
-      openAiImageApi: {
-        apiKey: 'test-key',
-        baseUrl: 'https://example.test/v1',
-        modelCatalog: {
-          models: [{ id: 'ai-media/gpt-image-2' }],
-          refreshedAt: 1,
-        },
-        selectedModelIds: ['ai-media/gpt-image-2'],
-      },
-      lastImageModelSelection: {
-        providerId: 'ai-media',
-        modelId: 'ai-media/gpt-image-2',
-      },
-    });
 
     await runImageGenerationNode(source.id);
 
-    expect(gateway.submitGenerateImageJobs).toHaveBeenCalledWith(
-      expect.objectContaining({
-        referenceImages: ['file:///reference-4k.jpg'],
+    expect(tauri.invoke).toHaveBeenCalledWith('submit_generate_image_job', {
+      input: expect.objectContaining({
+        public_model_id: STUDIO_MODEL_ID,
+        reference_images: ['file:///reference-4k.jpg'],
+        output_scope: { type: 'project', project_id: 'project-1' },
       }),
-      1,
-      expect.any(Function),
-      expect.any(Function)
-    );
+    });
     expect(reference.data.imageUrl).toBe('file:///original-8k.png');
   });
 
   it('announces its result placeholders as soon as they are on the canvas, before any job settles', async () => {
     const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
       prompt: 'Create two product images.',
-      model: 'ai-media/gpt-image-2',
+      model: STUDIO_MODEL_ID,
       requestAspectRatio: '1:1',
       outputCount: 2,
     });
     useCanvasStore.getState().setCanvasData([source], []);
-    useSettingsStore.setState({
-      openAiImageApi: {
-        apiKey: 'test-key',
-        baseUrl: 'https://example.test/v1',
-        modelCatalog: {
-          models: [{ id: 'ai-media/gpt-image-2' }],
-          refreshedAt: 1,
-        },
-        selectedModelIds: ['ai-media/gpt-image-2'],
-      },
-      lastImageModelSelection: {
-        providerId: 'ai-media',
-        modelId: 'ai-media/gpt-image-2',
-      },
-    });
     const announced: Array<{ nodeIds: readonly string[]; pendingJobIds: unknown[] }> = [];
 
     const result = await runImageGenerationNode(source.id, {
@@ -199,7 +193,6 @@ describe('shared image generation execution', () => {
       },
     });
 
-    // Placeholders exist (no job ID yet) when announced, so the view can follow them immediately.
     expect(announced).toEqual([{ nodeIds: result.resultNodeIds, pendingJobIds: [null, null] }]);
     expect(result.resultNodeIds).toHaveLength(2);
   });
@@ -207,26 +200,11 @@ describe('shared image generation execution', () => {
   it('registers its result nodes before revalidating the authorized canvas', async () => {
     const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
       prompt: 'Create one product image.',
-      model: 'ai-media/gpt-image-2',
+      model: STUDIO_MODEL_ID,
       requestAspectRatio: '1:1',
       outputCount: 1,
     });
     useCanvasStore.getState().setCanvasData([source], []);
-    useSettingsStore.setState({
-      openAiImageApi: {
-        apiKey: 'test-key',
-        baseUrl: 'https://example.test/v1',
-        modelCatalog: {
-          models: [{ id: 'ai-media/gpt-image-2' }],
-          refreshedAt: 1,
-        },
-        selectedModelIds: ['ai-media/gpt-image-2'],
-      },
-      lastImageModelSelection: {
-        providerId: 'ai-media',
-        modelId: 'ai-media/gpt-image-2',
-      },
-    });
     const ownedResultNodeIds = new Set<string>();
 
     const result = await runImageGenerationNode(source.id, {
@@ -247,43 +225,35 @@ describe('shared image generation execution', () => {
   });
 
   it('revalidates after asynchronous request preparation before creating jobs or result nodes', async () => {
+    const reference = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.upload, { x: -300, y: 0 }, {
+      imageUrl: 'data:image/png;base64,AAAA',
+    });
     const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
       prompt: 'Authorized prompt',
-      model: 'ai-media/gpt-image-2',
+      model: STUDIO_MODEL_ID,
       requestAspectRatio: '1:1',
       outputCount: 1,
     });
-    useCanvasStore.getState().setCanvasData([source], []);
-    useSettingsStore.setState({
-      openAiImageApi: {
-        apiKey: 'test-key',
-        baseUrl: 'https://example.test/v1',
-        modelCatalog: {
-          models: [{ id: 'ai-media/gpt-image-2' }],
-          refreshedAt: 1,
-        },
-        selectedModelIds: ['ai-media/gpt-image-2'],
-      },
-      lastImageModelSelection: {
-        providerId: 'ai-media',
-        modelId: 'ai-media/gpt-image-2',
-      },
-    });
-    let finishPreparation: (() => void) | undefined;
-    const preparation = new Promise<void>((resolve) => {
-      finishPreparation = resolve;
-    });
+    useCanvasStore.getState().setCanvasData([reference, source], [{
+      id: 'ref-edge',
+      source: reference.id,
+      target: source.id,
+      data: { valueType: 'image', inputOrder: 0 },
+    }]);
+
+    let finishPreparation: ((path: string) => void) | undefined;
     let providerSubmitted = false;
-    gateway.submitGenerateImageJobs.mockImplementation(async (
-      _payload: unknown,
-      _outputCount: number,
-      _onSettled: unknown,
-      beforeSubmit?: () => void
-    ) => {
-      await preparation;
-      beforeSubmit?.();
-      providerSubmitted = true;
-      return [];
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'persist_image_source') {
+        return await new Promise<string>((resolve) => {
+          finishPreparation = resolve;
+        });
+      }
+      if (cmd === 'submit_generate_image_job') {
+        providerSubmitted = true;
+        return 'job-late';
+      }
+      return null;
     });
     const staleError = new Error('canvas_changed');
     let stale = false;
@@ -294,51 +264,31 @@ describe('shared image generation execution', () => {
         }
       },
     });
-    await vi.waitFor(() => expect(gateway.submitGenerateImageJobs).toHaveBeenCalled());
+    await vi.waitFor(() => expect(finishPreparation).toBeDefined());
 
     stale = true;
-    finishPreparation?.();
+    finishPreparation?.('/projects/project-1/uploads/ref.png');
 
     await expect(run).rejects.toBe(staleError);
     expect(providerSubmitted).toBe(false);
-    expect(useCanvasStore.getState().nodes).toEqual([source]);
+    expect(useCanvasStore.getState().nodes).toEqual([reference, source]);
   });
 
   it('does not downgrade an already submitted batch to stale', async () => {
     const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
       prompt: 'Authorized prompt',
-      model: 'ai-media/gpt-image-2',
+      model: STUDIO_MODEL_ID,
       requestAspectRatio: '1:1',
       outputCount: 1,
     });
     useCanvasStore.getState().setCanvasData([source], []);
-    useSettingsStore.setState({
-      openAiImageApi: {
-        apiKey: 'test-key',
-        baseUrl: 'https://example.test/v1',
-        modelCatalog: {
-          models: [{ id: 'ai-media/gpt-image-2' }],
-          refreshedAt: 1,
-        },
-        selectedModelIds: ['ai-media/gpt-image-2'],
-      },
-      lastImageModelSelection: {
-        providerId: 'ai-media',
-        modelId: 'ai-media/gpt-image-2',
-      },
-    });
     let providerSubmitted = false;
-    gateway.submitGenerateImageJobs.mockImplementation(async (
-      _payload: unknown,
-      _outputCount: number,
-      onSettled: (result: { status: 'fulfilled'; jobId: string }, index: number) => void,
-      beforeSubmit?: () => void
-    ) => {
-      beforeSubmit?.();
-      providerSubmitted = true;
-      const submission = { status: 'fulfilled' as const, jobId: 'job-submitted' };
-      onSettled(submission, 0);
-      return [submission];
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'submit_generate_image_job') {
+        providerSubmitted = true;
+        return 'job-submitted';
+      }
+      return null;
     });
 
     const result = await runImageGenerationNodes([source.id], {
@@ -357,62 +307,53 @@ describe('shared image generation execution', () => {
     ]);
   });
 
-  it('initializes each custom Gemini configuration independently in one batch', async () => {
-    const firstProviderId = 'custom-openai:gemini-first' as const;
-    const secondProviderId = 'custom-openai:gemini-second' as const;
-    const firstModelId = `${firstProviderId}/gemini-3-pro-image-preview`;
-    const secondModelId = `${secondProviderId}/gemini-3-pro-image-preview`;
-    const firstSource = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
-      prompt: 'First image',
-      model: firstModelId,
-      requestAspectRatio: '1:1',
+  it('writes only white-label model name and error code into generationRecord and errorReport even if catalog has extra sentinel properties', async () => {
+    const pollutedModel = {
+      ...createStudioModel(),
+      upstream_model_id: 'upstream-model-a',
+      base_url: 'https://upstream.invalid/v1',
+      api_key: 'test-key-SENTINEL-8k3p',
+    } as PublicModel;
+    useManagedCatalogStore.getState().setModels([pollutedModel]);
+
+    const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
+      prompt: 'Editorial portrait',
+      model: STUDIO_MODEL_ID,
+      requestAspectRatio: '4:5',
+      size: '2K',
       outputCount: 1,
     });
-    const secondSource = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 400, y: 0 }, {
-      prompt: 'Second image',
-      model: secondModelId,
-      requestAspectRatio: '1:1',
-      outputCount: 1,
-    });
-    useCanvasStore.getState().setCanvasData([firstSource, secondSource], []);
-    useSettingsStore.setState({
-      customImageApis: [
-        {
-          id: firstProviderId,
-          name: 'Gemini First',
-          protocol: 'gemini-native',
-          apiKey: 'first-key',
-          baseUrl: 'https://first.example/v1beta',
-          modelCatalog: {
-            models: [{ id: firstModelId }],
-            refreshedAt: 1,
-          },
-          selectedModelIds: [firstModelId],
-        },
-        {
-          id: secondProviderId,
-          name: 'Gemini Second',
-          protocol: 'gemini-native',
-          apiKey: 'second-key',
-          baseUrl: 'https://second.example/v1beta',
-          modelCatalog: {
-            models: [{ id: secondModelId }],
-            refreshedAt: 1,
-          },
-          selectedModelIds: [secondModelId],
-        },
-      ],
+    useCanvasStore.getState().setCanvasData([source], []);
+
+    tauri.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'submit_generate_image_job') {
+        throw { code: 'rate_limited', retryable: true };
+      }
+      return null;
     });
 
-    await runImageGenerationNodes([firstSource.id, secondSource.id]);
+    const run = await runImageGenerationNode(source.id);
+    expect(run.submissions[0].status).toBe('failed');
+    const report = run.submissions[0].errorReport ?? '';
+    expect(report).toContain(STUDIO_DISPLAY_NAME);
+    expect(report).toContain('rate_limited');
+    expect(report).not.toContain('upstream-model-a');
+    expect(report).not.toContain('upstream.invalid');
+    expect(report).not.toContain('test-key-SENTINEL-8k3p');
+    expect(report).not.toContain('Provider:');
 
-    expect(gateway.setApiKey).toHaveBeenCalledTimes(2);
-    expect(gateway.setApiKey).toHaveBeenCalledWith('gemini', 'first-key');
-    expect(gateway.setApiKey).toHaveBeenCalledWith('gemini', 'second-key');
+    const output = useCanvasStore.getState().nodes.find((node) => node.id === run.resultNodeIds[0])!;
+    const serializedRecord = JSON.stringify(output.data.generationRecord);
+    expect(serializedRecord).toContain(STUDIO_DISPLAY_NAME);
+    expect(serializedRecord).toContain(STUDIO_MODEL_ID);
+    expect(serializedRecord).not.toContain('upstream-model-a');
+    expect(serializedRecord).not.toContain('upstream.invalid');
+    expect(serializedRecord).not.toContain('test-key-SENTINEL-8k3p');
   });
+
   function setupRetryFixture(outputCount: 1 | 2 = 1) {
     const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
-      prompt: 'Current edited prompt', model: 'ai-media/gpt-image-2',
+      prompt: 'Current edited prompt', model: STUDIO_MODEL_ID,
       requestAspectRatio: '16:9', size: '2K', outputCount,
     });
     const failed = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.exportImage, { x: 400, y: 300 }, {
@@ -428,14 +369,6 @@ describe('shared image generation execution', () => {
       { id: 'failed-edge', source: source.id, target: failed.id },
       { id: 'success-edge', source: source.id, target: success.id },
     ]);
-    useSettingsStore.setState({
-      openAiImageApi: {
-        apiKey: 'test-key', baseUrl: 'https://example.test/v1',
-        modelCatalog: { models: [{ id: 'ai-media/gpt-image-2' }], refreshedAt: 1 },
-        selectedModelIds: ['ai-media/gpt-image-2'],
-      },
-      lastImageModelSelection: { providerId: 'ai-media', modelId: 'ai-media/gpt-image-2' },
-    });
     return { source, failed, success };
   }
 
@@ -449,23 +382,32 @@ describe('shared image generation execution', () => {
       { id: 'new-reference', source: reference.id, target: source.id, data: { valueType: 'image' } },
     ]);
     useCanvasStore.getState().updateNodeData(source.id, { prompt: 'New prompt before retry', extraParams: { seed: 42 } });
-    gateway.submitGenerateImageJobs.mockImplementationOnce(async (payload, count, onSettled, beforeSubmit) => {
-      beforeSubmit();
+    tauri.invoke.mockImplementationOnce(async (cmd: string, payload: { input: Record<string, unknown> }) => {
+      expect(cmd).toBe('submit_generate_image_job');
       const pending = useCanvasStore.getState().nodes.find((node) => node.id === failed.id)!;
-      expect(pending.data).toMatchObject({ isGenerating: true, generationError: null, generationJobId: null,
-        generationErrorDetails: null, generationRecoveryState: null, aspectRatio: '16:9' });
+      expect(pending.data).toMatchObject({
+        isGenerating: true, generationError: null, generationJobId: null,
+        generationErrorDetails: null, generationRecoveryState: null, aspectRatio: '16:9',
+      });
       expect(pending.position).toEqual(failed.position);
-      expect(count).toBe(1);
-      expect(payload).toMatchObject({ size: '2K', aspectRatio: '16:9',
-        referenceImages: ['file:///current-reference.jpg'], extraParams: { seed: 42 } });
-      expect(payload.prompt).toContain('New prompt before retry');
-      onSettled({ status: 'fulfilled', jobId: 'new-retry-job' }, 0);
-      return [];
+      expect(payload.input).toMatchObject({
+        public_model_id: STUDIO_MODEL_ID,
+        resolution: '2K',
+        aspect_ratio: '16:9',
+        reference_images: ['file:///current-reference.jpg'],
+        output_scope: { type: 'project', project_id: 'project-1' },
+        extra_params: { seed: 42 },
+      });
+      expect(String(payload.input.prompt)).toContain('New prompt before retry');
+      return 'new-retry-job';
     });
+
     const result = await retryImageGenerationResult(failed.id);
     expect(result.sourceNodeId).toBe(source.id);
     expect(result.resultNodeIds).toEqual([failed.id]);
-    expect(useCanvasStore.getState().nodes.find((node) => node.id === failed.id)?.data.generationRecord).toMatchObject({ prompt: 'New prompt before retry', extraParams: { seed: 42 } });
+    expect(useCanvasStore.getState().nodes.find((node) => node.id === failed.id)?.data.generationRecord).toMatchObject({
+      prompt: 'New prompt before retry', extraParams: { seed: 42 },
+    });
     expect(useCanvasStore.getState().nodes).toHaveLength(4);
     expect(useCanvasStore.getState().nodes.find((node) => node.id === failed.id)?.data).toMatchObject({
       isGenerating: true, generationJobId: 'new-retry-job', generationError: null,
@@ -520,8 +462,20 @@ describe('shared image generation execution', () => {
     if (run.status !== 'started') throw new Error('Submission did not start');
     const id = run.resultNodeIds[0];
     const before = useCanvasStore.getState().nodes.find((node) => node.id === id)!.data.generationRecord;
-    expect(before).toMatchObject({ prompt: 'Use {{image-ref:reference-edge}}', displayPrompt: 'Use 图片 1', modelId: 'ai-media/gpt-image-2',
-      size: '2K', requestAspectRatio: '16:9', resolvedAspectRatio: '16:9', outputCount: 1, extraParams: { seed: 42 }, referenceImageCount: 1, createdAt: expect.any(Number), modelName: expect.any(String), providerName: expect.any(String) });
+    expect(before).toMatchObject({
+      prompt: 'Use {{image-ref:reference-edge}}',
+      displayPrompt: 'Use 图片 1',
+      modelId: STUDIO_MODEL_ID,
+      modelName: STUDIO_DISPLAY_NAME,
+      providerName: '',
+      size: '2K',
+      requestAspectRatio: '16:9',
+      resolvedAspectRatio: '16:9',
+      outputCount: 1,
+      extraParams: { seed: 42 },
+      referenceImageCount: 1,
+      createdAt: expect.any(Number),
+    });
     completeImageGenerationResult(id, { imageUrl: '/result.png', previewImageUrl: '/preview.jpg', referenceImageUrl: '/reference.jpg' });
     const finished = useCanvasStore.getState().nodes.find((node) => node.id === id)!;
     expect(finished.data.isGenerating).toBe(false);
@@ -531,13 +485,13 @@ describe('shared image generation execution', () => {
 
   it('retains generation parameters when a submission fails', async () => {
     const { source } = setupRetryFixture();
-    gateway.submitGenerateImageJobs.mockImplementationOnce(async (_payload, _count, settled, beforeSubmit) => {
-      beforeSubmit(); settled({ status: 'rejected', error: new Error('Provider failure') }, 0); return [];
-    });
+    tauri.invoke.mockRejectedValueOnce({ code: 'upstream_error', retryable: true });
     const result = await runImageGenerationNode(source.id);
     expect(result.submissions[0].status).toBe('failed');
     const output = useCanvasStore.getState().nodes.find((node) => node.id === result.resultNodeIds[0])!;
-    expect(output.data.generationRecord).toMatchObject({ prompt: 'Current edited prompt', modelId: 'ai-media/gpt-image-2', size: '2K', outputCount: 1 });
+    expect(output.data.generationRecord).toMatchObject({
+      prompt: 'Current edited prompt', modelId: STUDIO_MODEL_ID, modelName: STUDIO_DISPLAY_NAME, size: '2K', outputCount: 1,
+    });
   });
 
   it('preserves the default Agent behavior of creating new results', async () => {
@@ -552,21 +506,21 @@ describe('shared image generation execution', () => {
     const { failed } = setupRetryFixture();
     useCanvasStore.getState().setCanvasData([failed], []);
     await expect(retryImageGenerationResult(failed.id)).rejects.toMatchObject({ code: 'SOURCE_NODE_NOT_FOUND' });
-    expect(gateway.setApiKey).not.toHaveBeenCalled();
-    expect(gateway.submitGenerateImageJobs).not.toHaveBeenCalled();
+    expect(tauri.invoke).not.toHaveBeenCalled();
   });
 
   it('shares the source submission lock between retry and normal generation', async () => {
     const { source, failed } = setupRetryFixture();
-    let finishSetup!: () => void;
-    gateway.setApiKey.mockImplementationOnce(() => new Promise<void>((resolve) => { finishSetup = resolve; }));
+    let finishSubmit!: (jobId: string) => void;
+    tauri.invoke.mockImplementationOnce(async () => await new Promise<string>((resolve) => {
+      finishSubmit = resolve;
+    }));
     const retry = retryImageGenerationResult(failed.id);
-    await vi.waitFor(() => expect(gateway.setApiKey).toHaveBeenCalled());
+    await vi.waitFor(() => expect(finishSubmit).toBeDefined());
     await expect(runImageGenerationNode(source.id, { reuseFailedResults: true })).rejects.toMatchObject({ code: 'ALREADY_RUNNING' });
     await expect(retryImageGenerationResult(failed.id)).rejects.toMatchObject({ code: 'ALREADY_RUNNING' });
-    finishSetup();
+    finishSubmit('job-locked');
     await retry;
-    expect(gateway.submitGenerateImageJobs).toHaveBeenCalledOnce();
+    expect(tauri.invoke).toHaveBeenCalledOnce();
   });
-
 });

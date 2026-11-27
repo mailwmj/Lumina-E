@@ -18,7 +18,6 @@ import { Loader2, Sparkles, Wand2 } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
 import {
-  AUTO_REQUEST_ASPECT_RATIO,
   DEFAULT_IMAGE_OUTPUT_COUNT,
   type ImageEditNodeData,
   type ImageSize,
@@ -50,11 +49,11 @@ import {
   resolveTextGenerationLayout,
 } from '@/features/canvas/application/textGenerationLayout';
 import {
-  IMAGE_GENERATION_ASPECT_RATIO_OPTIONS,
-  IMAGE_GENERATION_RESOLUTION_OPTIONS,
+  buildImageModelAspectRatioOptions,
   listConfiguredImageModels,
-  resolveImageGenerationResolution,
   resolveConfiguredImageModel,
+  resolveImageModelAspectRatio,
+  resolveImageModelResolution,
   UNCONFIGURED_IMAGE_MODEL,
 } from '@/features/canvas/models';
 import {
@@ -76,7 +75,6 @@ import { polishText } from '@/features/canvas/infrastructure/textPolishService';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
 import { createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
 import { locateReferencedNode } from '@/features/canvas/application/referencedNodeLocation';
-import { openSettingsDialog } from '@/features/settings/settingsEvents';
 import { TextGenerationUpstreamContext } from './TextGenerationUpstreamContext';
 import { usePreserveNodeCenterOnAutoResize } from '@/features/canvas/ui/usePreserveNodeCenterOnAutoResize';
 import { useRevealGeneratedResults } from '@/features/canvas/ui/useRevealGeneratedResults';
@@ -123,9 +121,6 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   );
   const deleteEdge = useCanvasStore((state) => state.deleteEdge);
   const reorderNodeInput = useCanvasStore((state) => state.reorderNodeInput);
-  const openAiImageApi = useSettingsStore((state) => state.openAiImageApi);
-  const chaomoImageApi = useSettingsStore((state) => state.chaomoImageApi);
-  const customImageApis = useSettingsStore((state) => state.customImageApis);
   const lastImageModelSelection = useSettingsStore((state) => state.lastImageModelSelection);
   const setLastImageModelSelection = useSettingsStore((state) => state.setLastImageModelSelection);
   const updateLastImageGenerationOptions = useSettingsStore(
@@ -148,47 +143,66 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   const imageModels = useMemo(
     () =>
       listConfiguredImageModels({
-        openAiImageApi,
-        chaomoImageApi,
-        customImageApis,
         lastImageModelSelection,
         managedModels,
       }),
-    [chaomoImageApi, customImageApis, lastImageModelSelection, managedModels, openAiImageApi]
+    [lastImageModelSelection, managedModels]
   );
 
   const configuredModel = useMemo(
     () =>
       resolveConfiguredImageModel(
-        { openAiImageApi, chaomoImageApi, customImageApis, lastImageModelSelection, managedModels },
+        { lastImageModelSelection, managedModels },
         data.model
       ),
-    [chaomoImageApi, customImageApis, data.model, lastImageModelSelection, managedModels, openAiImageApi]
+    [data.model, lastImageModelSelection, managedModels]
   );
   const hasConfiguredModel = configuredModel !== null;
   const selectedModel = configuredModel ?? UNCONFIGURED_IMAGE_MODEL;
-  const resolutionOptions = IMAGE_GENERATION_RESOLUTION_OPTIONS;
+  const resolutionOptions = selectedModel.resolutions;
 
   const selectedResolution = useMemo(
-    () => resolveImageGenerationResolution(data.size),
-    [data.size]
+    () => resolveImageModelResolution(selectedModel, data.size),
+    [data.size, selectedModel]
   );
   const outputCount = data.outputCount ?? DEFAULT_IMAGE_OUTPUT_COUNT;
+  const autoAspectRatioLabel = t('modelParams.autoAspectRatio');
 
   const aspectRatioOptions = useMemo<AspectRatioChoice[]>(
-    () => [{
-      value: AUTO_REQUEST_ASPECT_RATIO,
-      label: t('modelParams.autoAspectRatio'),
-    }, ...IMAGE_GENERATION_ASPECT_RATIO_OPTIONS],
-    [t]
+    () => buildImageModelAspectRatioOptions(selectedModel, autoAspectRatioLabel),
+    [autoAspectRatioLabel, selectedModel]
   );
 
   const selectedAspectRatio = useMemo(
-    () =>
-      aspectRatioOptions.find((item) => item.value === data.requestAspectRatio) ??
-      aspectRatioOptions[0],
-    [aspectRatioOptions, data.requestAspectRatio]
+    () => resolveImageModelAspectRatio(selectedModel, data.requestAspectRatio, autoAspectRatioLabel),
+    [autoAspectRatioLabel, data.requestAspectRatio, selectedModel]
   );
+
+  const referenceConstraintError = useMemo(() => {
+    if (!hasConfiguredModel) {
+      return null;
+    }
+    const referenceCount = workflowInputs.imageInputs.length;
+    if (referenceCount > 0 && selectedModel.supportsEdit === false) {
+      return t('node.imageEdit.editUnsupported');
+    }
+    if (
+      typeof selectedModel.maxReferenceImages === 'number'
+      && referenceCount > selectedModel.maxReferenceImages
+    ) {
+      return t('node.imageEdit.maxReferenceImagesExceeded', {
+        max: selectedModel.maxReferenceImages,
+        count: referenceCount,
+      });
+    }
+    return null;
+  }, [
+    hasConfiguredModel,
+    selectedModel.maxReferenceImages,
+    selectedModel.supportsEdit,
+    t,
+    workflowInputs.imageInputs.length,
+  ]);
 
   const layout = resolveTextGenerationLayout({
     width,
@@ -343,6 +357,10 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
       return;
     }
 
+    if (referenceConstraintError) {
+      return;
+    }
+
     if (generationSubmissionInFlightRef.current) {
       return;
     }
@@ -366,8 +384,13 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
           message = t('node.imageEdit.modelRequired');
         } else if (generationError.code === 'PROMPT_REQUIRED') {
           message = t('node.imageEdit.promptRequired');
-        } else if (generationError.code === 'API_KEY_REQUIRED') {
-          message = t('node.imageEdit.apiKeyRequired');
+        } else if (generationError.code === 'EDIT_UNSUPPORTED') {
+          message = t('node.imageEdit.editUnsupported');
+        } else if (generationError.code === 'TOO_MANY_REFERENCE_IMAGES') {
+          message = t('node.imageEdit.maxReferenceImagesExceeded', {
+            max: selectedModel.maxReferenceImages ?? 0,
+            count: workflowInputs.imageInputs.length,
+          });
         } else if (generationError.code === 'REFERENCE_IMAGES_UNAVAILABLE') {
           const unavailableNames = workflowInputs.imageInputs
             .flatMap((input, index) => !input.imageUrl
@@ -393,7 +416,9 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   }, [
     hasConfiguredModel,
     id,
+    referenceConstraintError,
     revealGeneratedResults,
+    selectedModel.maxReferenceImages,
     t,
     workflowInputs.imageInputs,
   ]);
@@ -471,7 +496,17 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
               if (!model) {
                 return;
               }
-              updateNodeData(id, { model: modelId });
+              const nextSize = resolveImageModelResolution(model, data.size).value as ImageSize;
+              const nextAspectRatio = resolveImageModelAspectRatio(
+                model,
+                data.requestAspectRatio,
+                autoAspectRatioLabel
+              ).value;
+              updateNodeData(id, {
+                model: modelId,
+                size: nextSize,
+                requestAspectRatio: nextAspectRatio,
+              });
               setLastImageModelSelection({ providerId: model.providerId, modelId });
             }}
             onResolutionChange={(resolution) => {
@@ -513,12 +548,9 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
             variant="muted"
             size="sm"
             className={`nodrag nowheel shrink-0 ${NODE_CONTROL_CHIP_CLASS}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              openSettingsDialog({ category: 'services', providerKind: 'image' });
-            }}
+            disabled
           >
-            {t('modelParams.configureImageModel')}
+            {t('modelParams.noImageModel')}
           </UiButton>
         )}
 
@@ -551,7 +583,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
           }}
           variant="primary"
           className={`nodrag nowheel min-w-[88px] shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
-          disabled={!hasConfiguredModel || isGenerationSubmitting}
+          disabled={!hasConfiguredModel || isGenerationSubmitting || Boolean(referenceConstraintError)}
           aria-busy={isGenerationSubmitting}
         >
           {isGenerationSubmitting ? (
@@ -563,7 +595,9 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
         </UiButton>
       </div>
 
-      {error && <NodeInlineError message={error} className="mt-1" />}
+      {(referenceConstraintError || error) && (
+        <NodeInlineError message={referenceConstraintError ?? error ?? ''} className="mt-1" />
+      )}
 
       <Handle
         type="target"
