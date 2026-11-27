@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod canvas_agent;
 pub mod commands;
+pub mod managed;
 pub mod session;
 pub mod storage;
 

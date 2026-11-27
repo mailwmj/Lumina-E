@@ -1,0 +1,497 @@
+use crate::managed::secret::Secret;
+use chrono::{DateTime, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+use url::Url;
+
+pub const SESSION_CHANGED_EVENT: &str = "managed://session-changed";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedErrorCode {
+    AuthExpired,
+    AccountDisabled,
+    PasswordChangeRequired,
+    ControlPlaneUnavailable,
+    ModelUnavailable,
+    RouteChanged,
+    RateLimited,
+    QuotaExceeded,
+    ContentFiltered,
+    InvalidInput,
+    UpstreamTimeout,
+    UpstreamError,
+    DownloadFailed,
+    Cancelled,
+    InvalidCredentials,
+    EnterpriseSuspended,
+    EnterpriseExpired,
+    WeakPassword,
+    WrongPassword,
+}
+
+impl ManagedErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AuthExpired => "auth_expired",
+            Self::AccountDisabled => "account_disabled",
+            Self::PasswordChangeRequired => "password_change_required",
+            Self::ControlPlaneUnavailable => "control_plane_unavailable",
+            Self::ModelUnavailable => "model_unavailable",
+            Self::RouteChanged => "route_changed",
+            Self::RateLimited => "rate_limited",
+            Self::QuotaExceeded => "quota_exceeded",
+            Self::ContentFiltered => "content_filtered",
+            Self::InvalidInput => "invalid_input",
+            Self::UpstreamTimeout => "upstream_timeout",
+            Self::UpstreamError => "upstream_error",
+            Self::DownloadFailed => "download_failed",
+            Self::Cancelled => "cancelled",
+            Self::InvalidCredentials => "invalid_credentials",
+            Self::EnterpriseSuspended => "enterprise_suspended",
+            Self::EnterpriseExpired => "enterprise_expired",
+            Self::WeakPassword => "weak_password",
+            Self::WrongPassword => "wrong_password",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedError {
+    pub code: ManagedErrorCode,
+    pub retryable: bool,
+}
+
+impl ManagedError {
+    pub const fn new(code: ManagedErrorCode, retryable: bool) -> Self {
+        Self { code, retryable }
+    }
+
+    pub const fn retryable(code: ManagedErrorCode) -> Self {
+        Self {
+            code,
+            retryable: true,
+        }
+    }
+
+    pub const fn non_retryable(code: ManagedErrorCode) -> Self {
+        Self {
+            code,
+            retryable: false,
+        }
+    }
+}
+
+impl fmt::Display for ManagedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code.as_str())
+    }
+}
+
+impl std::error::Error for ManagedError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Adapter {
+    OpenaiImage,
+    OpenaiImageAsync,
+    GeminiImage,
+    OpenaiChat,
+}
+
+impl Adapter {
+    pub const ALL: [Self; 4] = [
+        Self::OpenaiImage,
+        Self::OpenaiImageAsync,
+        Self::GeminiImage,
+        Self::OpenaiChat,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenaiImage => "openai_image",
+            Self::OpenaiImageAsync => "openai_image_async",
+            Self::GeminiImage => "gemini_image",
+            Self::OpenaiChat => "openai_chat",
+        }
+    }
+
+    pub const fn query_value() -> &'static str {
+        "openai_image,openai_image_async,gemini_image,openai_chat"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum AuthType {
+    #[serde(rename = "bearer")]
+    Bearer,
+    #[serde(rename = "x-api-key")]
+    XApiKey,
+    #[serde(rename = "x-goog-api-key")]
+    XGoogApiKey,
+}
+
+#[derive(Debug, Clone)]
+pub struct Route {
+    pub revision: String,
+    pub adapter: Adapter,
+    pub base_url: Url,
+    pub auth: AuthType,
+    pub api_key: Secret,
+    pub upstream_model_id: String,
+    pub extra_headers: Vec<(String, Secret)>,
+    pub request_profile: serde_json::Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct RouteSnapshot {
+    pub route: Route,
+    pub public_model_id: String,
+    pub epoch: u64,
+}
+
+fn deserialize_id_as_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct IdVisitor;
+    impl<'de> serde::de::Visitor<'de> for IdVisitor {
+        type Value = String;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a string or integer id")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(value.to_string())
+        }
+
+        fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+            Ok(value)
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+            Ok(value.to_string())
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+            Ok(value.to_string())
+        }
+    }
+    deserializer.deserialize_any(IdVisitor)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicAccount {
+    #[serde(deserialize_with = "deserialize_id_as_string")]
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub enterprise_name: String,
+    pub must_change_password: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicSession {
+    pub account: PublicAccount,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelCapability {
+    Image,
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PublicModelOptions {
+    #[serde(default)]
+    pub aspect_ratios: Vec<String>,
+    #[serde(default)]
+    pub resolutions: Vec<String>,
+    #[serde(default)]
+    pub default_aspect_ratio: Option<String>,
+    #[serde(default)]
+    pub default_resolution: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicModel {
+    pub public_model_id: String,
+    pub display_name: String,
+    pub capability: ModelCapability,
+    #[serde(default)]
+    pub sort_order: i32,
+    #[serde(default)]
+    pub supports_edit: Option<bool>,
+    #[serde(default)]
+    pub max_reference_images: Option<u32>,
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
+    #[serde(default)]
+    pub supports_tools: Option<bool>,
+    #[serde(default)]
+    pub reasoning_efforts: Option<Vec<String>>,
+    #[serde(default)]
+    pub options: Option<PublicModelOptions>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionChangedReason {
+    Logout,
+    Expired,
+    Disabled,
+    PasswordChanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionChangedEvent {
+    pub reason: SessionChangedReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentStreamEvent {
+    Head { status: u16, content_type: String },
+    Chunk { text: String },
+    End,
+    Failed { error: ManagedError },
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TokensResponse {
+    pub access_token: Secret,
+    #[serde(default)]
+    pub access_expires_at: Option<serde_json::Value>,
+    pub refresh_token: Secret,
+    #[serde(default)]
+    pub refresh_expires_at: Option<serde_json::Value>,
+    pub account: PublicAccount,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RuntimeConfigResponse {
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+    #[serde(default)]
+    pub models: Vec<RuntimeConfigModelWire>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RuntimeConfigModelWire {
+    pub public_model_id: String,
+    pub display_name: String,
+    pub capability: ModelCapability,
+    #[serde(default)]
+    pub sort_order: i32,
+    #[serde(default)]
+    pub supports_edit: Option<bool>,
+    #[serde(default)]
+    pub max_reference_images: Option<u32>,
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
+    #[serde(default)]
+    pub supports_tools: Option<bool>,
+    #[serde(default)]
+    pub reasoning_efforts: Option<Vec<String>>,
+    #[serde(default)]
+    pub options: Option<PublicModelOptions>,
+    pub route: RouteWire,
+}
+
+fn default_request_profile() -> serde_json::Value {
+    serde_json::Value::Object(Default::default())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RouteWire {
+    pub revision: String,
+    pub adapter_type: Adapter,
+    pub base_url: String,
+    pub auth_type: AuthType,
+    pub api_key: Secret,
+    pub upstream_model_id: String,
+    #[serde(default)]
+    pub extra_headers: BTreeMap<String, Secret>,
+    #[serde(default = "default_request_profile")]
+    pub request_profile: serde_json::Value,
+}
+
+impl RuntimeConfigModelWire {
+    pub(crate) fn into_public_and_route(self) -> Result<(PublicModel, Route), ManagedError> {
+        let base_url = Url::parse(&self.route.base_url)
+            .map_err(|_| ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable))?;
+        if base_url.scheme() != "http" && base_url.scheme() != "https" {
+            return Err(ManagedError::retryable(
+                ManagedErrorCode::ControlPlaneUnavailable,
+            ));
+        }
+
+        let public_model = PublicModel {
+            public_model_id: self.public_model_id,
+            display_name: self.display_name,
+            capability: self.capability,
+            sort_order: self.sort_order,
+            supports_edit: self.supports_edit,
+            max_reference_images: self.max_reference_images,
+            supports_vision: self.supports_vision,
+            supports_tools: self.supports_tools,
+            reasoning_efforts: self.reasoning_efforts,
+            options: self.options,
+        };
+
+        let route = Route {
+            revision: self.route.revision,
+            adapter: self.route.adapter_type,
+            base_url,
+            auth: self.route.auth_type,
+            api_key: self.route.api_key,
+            upstream_model_id: self.route.upstream_model_id,
+            extra_headers: self.route.extra_headers.into_iter().collect(),
+            request_profile: self.route.request_profile,
+        };
+
+        Ok((public_model, route))
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ControlPlaneErrorEnvelope {
+    pub error: ControlPlaneErrorDetail,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ControlPlaneErrorDetail {
+    pub code: String,
+}
+
+pub(crate) fn parse_expires_at(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
+    match value? {
+        serde_json::Value::String(raw) => DateTime::parse_from_rfc3339(raw)
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc)),
+        serde_json::Value::Number(num) => {
+            let raw = num.as_i64()?;
+            if raw >= 10_000_000_000 {
+                Utc.timestamp_millis_opt(raw).single()
+            } else {
+                Utc.timestamp_opt(raw, 0).single()
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_dtos_and_route_debug_never_expose_secrets_or_upstream_fields() {
+        let sentinel_key = "test-key-SENTINEL-8f3a9c21";
+        let sentinel_header = "test-hdr-SENTINEL-4b7d1e02";
+        let sentinel_upstream_model = "upstream-model-SENTINEL-9a2c";
+
+        let raw_runtime_model = serde_json::json!({
+            "public_model_id": "studio-image-pro",
+            "display_name": "Studio Image Pro",
+            "capability": "image",
+            "sort_order": 1,
+            "supports_edit": true,
+            "max_reference_images": 4,
+            "options": {
+                "aspect_ratios": ["1:1", "16:9"],
+                "resolutions": ["2K"],
+                "default_aspect_ratio": "1:1",
+                "default_resolution": "2K"
+            },
+            "route": {
+                "revision": "rev-1",
+                "adapter_type": "openai_image",
+                "base_url": "https://upstream.invalid/v1",
+                "auth_type": "bearer",
+                "api_key": sentinel_key,
+                "upstream_model_id": sentinel_upstream_model,
+                "extra_headers": { "x-custom-secret": sentinel_header },
+                "request_profile": { "quality": "high" }
+            }
+        });
+
+        let wire: RuntimeConfigModelWire =
+            serde_json::from_value(raw_runtime_model).expect("valid runtime model wire");
+        let (public_model, route) = wire
+            .into_public_and_route()
+            .expect("split into public model and route");
+
+        let public_session = PublicSession {
+            account: PublicAccount {
+                user_id: "42".to_string(),
+                username: "alice".to_string(),
+                display_name: "Alice".to_string(),
+                enterprise_name: "Acme".to_string(),
+                must_change_password: false,
+            },
+        };
+        let managed_error = ManagedError::non_retryable(ManagedErrorCode::UpstreamError);
+
+        for serialized in [
+            serde_json::to_string(&public_session).expect("serialize PublicSession"),
+            serde_json::to_string(&public_model).expect("serialize PublicModel"),
+            serde_json::to_string(&managed_error).expect("serialize ManagedError"),
+        ] {
+            for forbidden in [
+                "api_key",
+                "base_url",
+                "upstream_model_id",
+                "request_profile",
+                sentinel_key,
+                sentinel_header,
+                sentinel_upstream_model,
+                "upstream.invalid",
+            ] {
+                assert!(
+                    !serialized.contains(forbidden),
+                    "serialized DTO unexpectedly contained {forbidden}: {serialized}"
+                );
+            }
+        }
+
+        let route_debug = format!("{:?}", route);
+        assert!(!route_debug.contains(sentinel_key));
+        assert!(!route_debug.contains(sentinel_header));
+        assert!(route_debug.contains("***"));
+    }
+
+    #[test]
+    fn managed_error_code_and_agent_stream_event_serialize_as_snake_case() {
+        let err = ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable);
+        let err_json = serde_json::to_value(&err).unwrap();
+        assert_eq!(
+            err_json,
+            serde_json::json!({ "code": "control_plane_unavailable", "retryable": true })
+        );
+
+        let failed = AgentStreamEvent::Failed {
+            error: ManagedError::non_retryable(ManagedErrorCode::UpstreamError),
+        };
+        assert_eq!(
+            serde_json::to_value(&failed).unwrap(),
+            serde_json::json!({
+                "type": "failed",
+                "error": { "code": "upstream_error", "retryable": false }
+            })
+        );
+
+        let account_from_int_id: PublicAccount = serde_json::from_value(serde_json::json!({
+            "user_id": 1001,
+            "username": "bob",
+            "display_name": "Bob",
+            "enterprise_name": "Acme",
+            "must_change_password": true
+        }))
+        .expect("accept numeric user_id");
+        assert_eq!(account_from_int_id.user_id, "1001");
+    }
+}
