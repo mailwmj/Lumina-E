@@ -2,7 +2,10 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { UiSelect } from '@/components/ui';
-import { listConfiguredTextModels } from '@/features/canvas/application/textModelSelection';
+import {
+  listConfiguredTextModels,
+  resolveTextModelSelection,
+} from '@/features/canvas/application/textModelSelection';
 import { SettingsTextArea } from '@/features/settings/SettingsTextField';
 import {
   TEXT_REASONING_EFFORTS,
@@ -44,16 +47,24 @@ function PolishProfileSection({
   const { t } = useTranslation();
   const managedModels = useManagedCatalogStore((state) => state.models);
   const textModels = useMemo(() => listConfiguredTextModels(managedModels), [managedModels]);
-  const selectedId = config.publicModelId?.trim() ?? '';
-  const hasExplicitSelection = Boolean(selectedId);
-  const selectedModel = textModels.find((model) => model.publicModelId === selectedId) ?? null;
-  const hasUnavailableSelection = hasExplicitSelection && !selectedModel;
+  const resolved = useMemo(
+    () => resolveTextModelSelection(managedModels, config.publicModelId),
+    [managedModels, config.publicModelId]
+  );
+  const requestedModelId = config.publicModelId?.trim() ?? '';
+  const hasExplicitSelection = Boolean(requestedModelId);
+  const selectedValue = hasExplicitSelection ? requestedModelId : (resolved?.publicModelId ?? '');
+  const hasUnavailableSelection = hasExplicitSelection && !resolved;
   const unavailableLabel = t('node.textModel.unavailable', {
-    modelId: selectedId || '—',
+    modelId: requestedModelId || '—',
   });
-  const reasoningEfforts = selectedModel
-    ? selectedModel.reasoningEfforts
+  const reasoningEfforts = resolved
+    ? resolved.reasoningEfforts
     : [...TEXT_REASONING_EFFORTS];
+  const effectiveReasoningEffort = config.reasoningEffort
+    && reasoningEfforts.includes(config.reasoningEffort)
+    ? config.reasoningEffort
+    : '';
 
   return (
     <section className="border-b border-[var(--ui-border-soft)] py-4 last:border-b-0">
@@ -66,7 +77,7 @@ function PolishProfileSection({
             {t('settings.promptPolishModel')}
           </span>
           <UiSelect
-            value={selectedId}
+            value={selectedValue}
             onChange={(event) => {
               const selected = textModels.find((model) => model.publicModelId === event.target.value);
               if (!selected) return;
@@ -83,8 +94,8 @@ function PolishProfileSection({
             disabled={textModels.length === 0}
             className="h-9 w-full text-sm disabled:opacity-50"
           >
-            {(!hasExplicitSelection || hasUnavailableSelection) && (
-              <option value={selectedId} disabled>
+            {(hasUnavailableSelection || textModels.length === 0) && (
+              <option value={selectedValue} disabled>
                 {hasUnavailableSelection
                   ? unavailableLabel
                   : t('settings.promptPolishModelEmpty')}
@@ -103,7 +114,7 @@ function PolishProfileSection({
             {t('settings.textApiReasoningEffort')}
           </span>
           <UiSelect
-            value={config.reasoningEffort ?? ''}
+            value={effectiveReasoningEffort}
             onChange={(event) => onChange({
               ...config,
               reasoningEffort: event.target.value

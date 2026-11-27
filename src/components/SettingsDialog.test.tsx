@@ -78,4 +78,26 @@ describe('SettingsDialog', () => {
 
     expect(useSettingsStore.getState().storyboardGenKeepStyleConsistent).toBe(!before);
   });
+
+  it('echoes the effective default managed text model and filters reasoning efforts when polish publicModelId is null', async () => {
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-polish-default',
+      display_name: 'Studio Polish Default',
+      capability: 'text',
+      sort_order: 1,
+      supports_vision: true,
+      supports_tools: true,
+      reasoning_efforts: ['low', 'high'],
+    }]);
+
+    await act(async () => {
+      root.render(<SettingsDialog isOpen onClose={() => undefined} initialCategory="generation" />);
+    });
+
+    const selects = Array.from(container.querySelectorAll('select'));
+    // First two selects are Image Polish model & reasoning effort
+    expect(selects[0]?.value).toBe('studio-polish-default');
+    const effortValues = Array.from(selects[1]?.querySelectorAll('option') ?? []).map((o) => o.value);
+    expect(effortValues).toEqual(['', 'low', 'high']);
+  });
 });

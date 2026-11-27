@@ -18,6 +18,7 @@ import type { TextReasoningEffort } from '@/features/canvas/models/types';
 // Fixed provider name and placeholder baseURL: all actual routing happens in Rust.
 const PROVIDER_NAME = 'lumina';
 const MANAGED_PLACEHOLDER_BASE_URL = 'https://managed.lumina.invalid/v1';
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 export interface AgentLanguageModel {
   model: LanguageModel;
@@ -177,6 +178,22 @@ export function managedChatFetch(publicModelId: string): typeof fetch {
         signal?.removeEventListener('abort', handleAbort);
       };
 
+      const settleResolve = (response: Response) => {
+        if (responseSettled) {
+          return;
+        }
+        responseSettled = true;
+        resolve(response);
+      };
+
+      const settleReject = (error: unknown) => {
+        if (responseSettled) {
+          return;
+        }
+        responseSettled = true;
+        reject(error);
+      };
+
       const cancelOnce = () => {
         if (cancelCalled || closed) {
           return;
@@ -200,8 +217,7 @@ export function managedChatFetch(publicModelId: string): typeof fetch {
         cleanupAbortListener();
         const abortError = createAbortError();
         if (!responseSettled) {
-          responseSettled = true;
-          reject(abortError);
+          settleReject(abortError);
         } else if (streamController) {
           try {
             streamController.error(abortError);
@@ -223,21 +239,46 @@ export function managedChatFetch(publicModelId: string): typeof fetch {
           if (responseSettled) {
             return;
           }
+          if (NULL_BODY_STATUSES.has(event.status)) {
+            try {
+              const response = new Response(null, {
+                status: event.status,
+                headers: { 'content-type': event.content_type },
+              });
+              settleResolve(response);
+            } catch {
+              cancelOnce();
+              closed = true;
+              cleanupAbortListener();
+              settleReject(new ManagedStreamError({ code: 'upstream_error', retryable: false }));
+            }
+            return;
+          }
+
+          let localController: ReadableStreamDefaultController<Uint8Array> | null = null;
           const stream = new ReadableStream<Uint8Array>({
             start(controller) {
-              streamController = controller;
+              localController = controller;
             },
             cancel() {
               handleCancel();
             },
           });
-          responseSettled = true;
-          resolve(
-            new Response(stream, {
+          try {
+            const response = new Response(stream, {
               status: event.status,
               headers: { 'content-type': event.content_type },
-            })
-          );
+            });
+            streamController = localController;
+            settleResolve(response);
+          } catch {
+            cancelOnce();
+            closed = true;
+            cleanupAbortListener();
+            streamController = null;
+            void stream.cancel().catch(() => undefined);
+            settleReject(new ManagedStreamError({ code: 'upstream_error', retryable: false }));
+          }
           return;
         }
 
@@ -278,8 +319,7 @@ export function managedChatFetch(publicModelId: string): typeof fetch {
               // Already closed or cancelled.
             }
           } else if (!responseSettled) {
-            responseSettled = true;
-            resolve(new Response(null, { status: 204 }));
+            settleResolve(new Response(null, { status: 204 }));
           }
           return;
         }
@@ -288,8 +328,7 @@ export function managedChatFetch(publicModelId: string): typeof fetch {
           closed = true;
           cleanupAbortListener();
           if (!responseSettled) {
-            responseSettled = true;
-            resolve(createManagedErrorResponse(event.error));
+            settleResolve(createManagedErrorResponse(event.error));
           } else if (streamController) {
             try {
               streamController.error(new ManagedStreamError(event.error));
@@ -311,8 +350,7 @@ export function managedChatFetch(publicModelId: string): typeof fetch {
           retryable: false,
         };
         if (!responseSettled) {
-          responseSettled = true;
-          resolve(createManagedErrorResponse(managed));
+          settleResolve(createManagedErrorResponse(managed));
         } else if (streamController) {
           try {
             streamController.error(new ManagedStreamError(managed));
@@ -343,9 +381,16 @@ export function createAgentLanguageModel(
     supportsMultiPartToolContent: true,
   });
 
+  const effectiveReasoningEffort = reasoningEffort
+    && resolved.reasoningEfforts.includes(reasoningEffort)
+    ? reasoningEffort
+    : null;
+
   return {
     model: provider.chatModel(resolved.publicModelId),
-    // Send reasoning_effort only when configured; Rust request_profile maps provider specifics.
-    providerOptions: reasoningEffort ? { [PROVIDER_NAME]: { reasoningEffort } } : {},
+    // Send reasoning_effort only when supported by the selected model; Rust request_profile maps provider specifics.
+    providerOptions: effectiveReasoningEffort
+      ? { [PROVIDER_NAME]: { reasoningEffort: effectiveReasoningEffort } }
+      : {},
   };
 }

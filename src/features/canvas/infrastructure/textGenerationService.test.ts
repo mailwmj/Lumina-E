@@ -67,15 +67,19 @@ describe('text generation service', () => {
       '/tmp/ok.png',
       'asset://localhost/ok.png',
       'file:///tmp/ok.png',
+      'file://localhost/tmp/ok.png',
       'data:image/png;base64,AAAA',
     ])).resolves.toEqual([
       '/tmp/ok.png',
       'asset://localhost/ok.png',
       'file:///tmp/ok.png',
+      'file://localhost/tmp/ok.png',
       'data:image/png;base64,AAAA',
     ]);
 
     await expect(normalizeTextImagePaths(['https://upstream.invalid/remote.png']))
+      .rejects.toEqual({ code: 'invalid_input', retryable: false });
+    await expect(normalizeTextImagePaths(['file://upstream.invalid/share/remote.png']))
       .rejects.toEqual({ code: 'invalid_input', retryable: false });
   });
 });

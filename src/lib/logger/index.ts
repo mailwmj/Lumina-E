@@ -4,11 +4,14 @@ import type { Level, LogFields, Logger, LogConfig } from './types';
 import { loadConfig, saveConfig, resetConfig } from './config';
 import { isLevelEnabled, resolveLevel } from './levels';
 import { resolveNamespace } from './namespace';
-import { serializeFields } from './serialize';
+import { getRedactedAgentErrorCode, serializeFields } from './serialize';
 import { globalTransport } from './transport';
 
 function collectFields(args: unknown[]): LogFields {
   if (args.length === 0) return {};
+  if (args.length === 1 && args[0] instanceof Error) {
+    return { err: args[0] };
+  }
   if (args.length === 1 && args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) {
     return args[0] as LogFields;
   }
@@ -23,10 +26,13 @@ function emit(level: Level, target: string, msg: string, ...args: unknown[]): vo
 
   const fields = collectFields(args);
 
-  const message =
-    fields && fields.err instanceof Error
-      ? `${msg} | ${(fields.err as Error).stack ?? (fields.err as Error).message}`
-      : msg;
+  let message = msg;
+  if (fields && fields.err instanceof Error) {
+    const redactedCode = getRedactedAgentErrorCode(fields.err);
+    message = redactedCode
+      ? `${msg} | ${redactedCode}`
+      : `${msg} | ${fields.err.stack ?? fields.err.message}`;
+  }
 
   const entry = {
     id: uuidv4(),

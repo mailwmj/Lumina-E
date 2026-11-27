@@ -100,6 +100,19 @@ describe('createAgentLanguageModel', () => {
     expect(requests[0].body).not.toHaveProperty('reasoning_effort');
   });
 
+  it('omits reasoning_effort when global reasoningEffort is not in model reasoningEfforts', async () => {
+    const { requests, fetchImpl } = captureFetch();
+    const { model, providerOptions } = createAgentLanguageModel(
+      [textModel({ reasoning_efforts: ['low', 'medium'] })],
+      'studio-chat',
+      'max',
+      fetchImpl,
+    );
+    expect(providerOptions).toEqual({});
+    await generateText({ model, providerOptions, prompt: 'hi', maxRetries: 0 });
+    expect(requests[0].body).not.toHaveProperty('reasoning_effort');
+  });
+
   it('throws ManagedStreamError(model_unavailable) when the model is not in the catalog', () => {
     try {
       createAgentLanguageModel([textModel()], 'missing-model', null, vi.fn());

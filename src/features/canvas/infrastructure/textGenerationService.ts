@@ -31,7 +31,8 @@ function isAllowedDirectImagePath(source: string): boolean {
     || lower.startsWith('https://asset.localhost/')
     || lower.startsWith('asset://localhost/')
     || lower.startsWith('asset:///')
-    || lower.startsWith('file://')
+    || lower.startsWith('file:///')
+    || lower.startsWith('file://localhost/')
   ) {
     return true;
   }
@@ -42,6 +43,7 @@ function isAllowedDirectImagePath(source: string): boolean {
     || lower.startsWith('tauri://')
     || lower.startsWith('app://')
     || lower.startsWith('asset://')
+    || lower.startsWith('file://')
     || lower.startsWith('blob:')
   ) {
     return false;

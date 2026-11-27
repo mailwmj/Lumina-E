@@ -20,6 +20,7 @@ import { ModelPickers } from '@/features/agent/ui/ModelPickers';
 import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import i18n from '@/i18n';
+import { globalTransport } from '@/lib/logger/transport';
 import { useCanvasStore } from '@/stores/canvasStore';
 
 const mocks = vi.hoisted(() => {
@@ -593,6 +594,75 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     expect(container.textContent).toContain(i18n.t('managed.error.rate_limited'));
     expect(container.textContent).not.toContain('rate_limited');
     expect(container.textContent).not.toContain('Failed to process');
+  });
+
+  it('suppresses SDK console.error and logs only white-label code on malformed choices containing sentinels', async () => {
+    const sentinels = ['upstream-model-a', 'upstream.invalid', 'test-key-SENTINEL-b1'];
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const transportSend = vi.spyOn(globalTransport, 'send').mockImplementation(() => undefined);
+
+    try {
+      mocks.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+        if (cmd !== 'agent_chat_stream') return undefined;
+        const onEvent = args.onEvent as MockChannelInstance<AgentStreamEvent>;
+        queueMicrotask(() => {
+          onEvent.emit({ type: 'head', status: 200, content_type: 'text/event-stream; charset=utf-8' });
+          const malformed = {
+            id: 'chatcmpl-0123456789abcdef',
+            object: 'chat.completion.chunk',
+            created: 1700000000,
+            model: 'studio-chat-vision',
+            choices: [{
+              index: 0,
+              delta: { content: 7 },
+              finish_reason: null,
+              internal_model: sentinels[0],
+              request_url: `https://${sentinels[1]}`,
+              api_key: sentinels[2],
+            }],
+          };
+          onEvent.emit({ type: 'chunk', text: `data: ${JSON.stringify(malformed)}\n\ndata: [DONE]\n\n` });
+          onEvent.emit({ type: 'end' });
+        });
+        return undefined;
+      });
+
+      const thread = makeThread();
+      const chat = new Chat<CanvasAgentUIMessage>({
+        id: thread.id,
+        messages: [],
+        transport: new AgentChatTransport(() => ({
+          llmModelId: 'studio-chat-vision',
+          imageModelId: 'studio-image-1',
+          imageResolution: '2K',
+        })),
+      });
+
+      await act(async () => {
+        root.render(
+          <ReactFlowProvider>
+            <AgentConversation chat={chat} thread={thread} />
+          </ReactFlowProvider>
+        );
+      });
+      await act(async () => {
+        await chat.sendMessage({ text: '你好', metadata: { refs: [], requestedImageCount: null } });
+      });
+
+      expect(container.textContent).toContain(i18n.t('managed.error.upstream_error'));
+      const consoleDump = JSON.stringify(consoleError.mock.calls, (_k, v) =>
+        v instanceof Error ? { ...v, name: v.name, message: v.message, stack: v.stack } : v
+      );
+      const loggerDump = JSON.stringify(transportSend.mock.calls);
+      for (const sentinel of sentinels) {
+        expect(consoleDump).not.toContain(sentinel);
+        expect(loggerDump).not.toContain(sentinel);
+        expect(container.textContent).not.toContain(sentinel);
+      }
+    } finally {
+      consoleError.mockRestore();
+      transportSend.mockRestore();
+    }
   });
 
   it('reads image resolution options from the selected managed image model in ModelPickers', async () => {
