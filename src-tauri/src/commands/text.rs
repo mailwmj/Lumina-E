@@ -1312,6 +1312,61 @@ mod tests {
         .unwrap();
         assert_eq!(g, "result key=*** lower=*** host=*** host2=***");
         m_polish.assert_async().await;
+
+        // Round-3 Fix #3: loopback host (127.0.0.1) is NOT exempted from text-return redaction
+        let loopback_base = format!("{}/loop/v1", upstream.url());
+        let m_loop = upstream
+            .mock("POST", "/loop/v1/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "id": "tl",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": SENTINEL_UPSTREAM_MODEL,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": format!("addr=127.0.0.1 key={SENTINEL_KEY}")}}]
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let mut cp_loop = mockito::Server::new_async().await;
+        let state_loop = setup_managed_state(
+            &mut cp_loop,
+            json!([{
+                "public_model_id": "studio-loop-redact",
+                "display_name": "Studio Loop",
+                "capability": "text",
+                "sort_order": 1,
+                "route": {
+                    "revision": "rev-loop",
+                    "adapter_type": "openai_chat",
+                    "base_url": loopback_base,
+                    "auth_type": "bearer",
+                    "api_key": SENTINEL_KEY,
+                    "upstream_model_id": SENTINEL_UPSTREAM_MODEL,
+                    "extra_headers": {},
+                    "request_profile": {}
+                }
+            }]),
+        )
+        .await;
+        let g_loop = generate_text_with_state(
+            &state_loop,
+            GenerateTextRequest {
+                public_model_id: "studio-loop-redact".to_string(),
+                text: "cat".to_string(),
+                image_paths: None,
+                reasoning_effort: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(g_loop, "addr=*** key=***");
+        m_loop.assert_async().await;
     }
 
     // Fix #8 (Carbon): full Matcher::Json matrix for polish_text across 3 reasoning_param profiles x 0/1/2 reference images
