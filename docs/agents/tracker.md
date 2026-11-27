@@ -2,9 +2,11 @@
 
 ## 进行中（2026-11-27）
 
-- L1 修复轮、L2 图片路由、B1.2 依赖安全升级。
+- L1 第二轮验证、L2 图片路由；B3 部署等用户同意。
 
 ## 最近完成
+
+- B1.2 依赖安全升级 → tranapi `main` `16a6228`（Carbon APPROVE 3d765d2；npm audit 0）。
 
 - B2 管理后台 → tranapi `main` `5e28776`（Carbon APPROVE 3985f62；小修 699ab14 lead 核对；合并后 build/typecheck/29 测试全绿）。
 
@@ -20,6 +22,8 @@
 - `username` 先 `.max(64)` 再 `.trim().min(1)`（client.ts:24、adminSchemas.ts:77），避免空白包裹的短名进入 scrypt（B1.1 评审建议 2）。
 - 补测：`PATCH /providers/:id`、`PATCH /models/:id` 危险键 400；`change-password` 超长 `current_password` 400（B1.1 评审建议 3）。
 - revision 规范化对整数键的顺序与契约描述不一致（仅服务端内部、确定性不受影响）；如需严格一致，手写拼接或在契约注明（B1.1 评审建议 1）。
+
+- 413 响应加 `Connection: close`；补 `/admin/assets/..%2f..%2fsrc/app.ts` 用例；`.refine` 改 v4 `{error}` 写法；后台批量建号接近 64 KB 时给 `payload_too_large` 中文提示（B1.2 评审建议）。
 
 ### Lumina-E
 - 标题栏副标题 `AI Video Generation Workbench`（en.json:133 及 zh 对应键）与一期范围不符 → L3a 改。
