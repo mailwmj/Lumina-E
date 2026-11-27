@@ -19,9 +19,8 @@ use url::Url;
 use uuid::Uuid;
 use crate::ai::{build_route_headers, resolve_route_path};
 use crate::managed::{ManagedError, ManagedErrorCode, Route};
-use crate::storage::{source::resolve_media_source, tos};
 
-const STORYBOARD_METADATA_PNG_TEXT_KEY: &str = "StoryboardCopilotMetadata";
+const STORYBOARD_METADATA_PNG_TEXT_KEY: &str = "LuminaCanvasMetadata";
 const DEFAULT_NODE_PREVIEW_MAX_DIMENSION: u32 = 1_024;
 const PREVIEW_SOURCE_MAX_BYTES: usize = 4 * 1_024 * 1_024;
 const PREVIEW_SOURCE_MAX_LONG_EDGE: u32 = 2_048;
@@ -2440,7 +2439,7 @@ async fn resolve_source_bytes(source: &str) -> Result<(Vec<u8>, String), String>
     if source.starts_with("http://") || source.starts_with("https://") {
         let response = reqwest::get(source)
             .await
-            .map_err(|e| format!("Failed to download remote image: {}", e))?;
+            .map_err(|_| "Failed to download remote image".to_string())?;
 
         if !response.status().is_success() {
             return Err(format!(
@@ -2458,7 +2457,7 @@ async fn resolve_source_bytes(source: &str) -> Result<(Vec<u8>, String), String>
         let bytes = response
             .bytes()
             .await
-            .map_err(|e| format!("Failed to read remote image body: {}", e))?
+            .map_err(|_| "Failed to read remote image body".to_string())?
             .to_vec();
 
         let ext = mime_ext
@@ -2820,59 +2819,6 @@ pub async fn save_image_source_to_directory(
 }
 
 #[tauri::command]
-pub async fn save_image_source_to_app_debug_dir(
-    app: AppHandle,
-    source: String,
-    category: Option<String>,
-    suggested_file_name: Option<String>,
-) -> Result<String, String> {
-    let trimmed_source = source.trim();
-    if trimmed_source.is_empty() {
-        return Err("Image source is empty".to_string());
-    }
-
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data dir: {}", e))?;
-    let normalized_category = sanitize_file_stem(category.as_deref().unwrap_or("grid"));
-    let target_dir = app_data_dir.join("debug").join(normalized_category);
-    let target_dir = tauri::async_runtime::spawn_blocking(move || {
-        std::fs::create_dir_all(&target_dir)
-            .map_err(|e| format!("Failed to create app debug dir: {}", e))?;
-        Ok::<_, String>(target_dir)
-    })
-    .await
-    .map_err(|error| format!("Image debug directory task failed: {error}"))??;
-
-    let (bytes, extension) = resolve_source_bytes(trimmed_source).await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let now_millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| format!("Failed to resolve current time: {}", e))?
-            .as_millis();
-        let stem = sanitize_file_stem(suggested_file_name.as_deref().unwrap_or(""));
-        let default_stem = if stem == "storyboard-image" {
-            format!("debug-{}", now_millis)
-        } else {
-            stem
-        };
-        let output_path = ensure_unique_path(target_dir.join(format!(
-            "{}.{}",
-            default_stem,
-            normalize_extension(&extension)
-        )));
-
-        std::fs::write(&output_path, bytes)
-            .map_err(|e| format!("Failed to save image to app debug dir: {}", e))?;
-
-        Ok(output_path.to_string_lossy().to_string())
-    })
-    .await
-    .map_err(|error| format!("save_image_source_to_app_debug_dir task failed: {error}"))?
-}
-
-#[tauri::command]
 pub async fn copy_image_source_to_clipboard(source: String) -> Result<(), String> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
@@ -2937,10 +2883,7 @@ pub async fn save_video_source_to_path(
     video_url: String,
     target_path: String,
 ) -> Result<String, String> {
-    info!(
-        "Downloading video from {} to {}",
-        video_url, target_path
-    );
+    info!("Saving video source to: {}", target_path);
 
     let bytes = if video_url.starts_with("data:") {
         tauri::async_runtime::spawn_blocking(move || {
@@ -3015,14 +2958,14 @@ pub async fn save_video_source_to_path(
             // HTTP/HTTPS URL - fetch via network
             let response = reqwest::get(&video_url)
                 .await
-                .map_err(|e| format!("HTTP GET {}: {}", video_url, e))?;
+                .map_err(|_| "Failed to download video".to_string())?;
             if !response.status().is_success() {
-                return Err(format!("HTTP {}: {}", response.status(), video_url));
+                return Err(format!("Video download failed with HTTP {}", response.status()));
             }
             response
                 .bytes()
                 .await
-                .map_err(|e| format!("Read response body: {}", e))?
+                .map_err(|_| "Failed to read video response body".to_string())?
                 .to_vec()
         }
     };
@@ -3064,14 +3007,14 @@ pub async fn auto_save_video_to_project(
     } else {
         let response = reqwest::get(&video_url)
             .await
-            .map_err(|e| format!("HTTP GET {}: {}", video_url, e))?;
+            .map_err(|_| "Failed to download video".to_string())?;
         if !response.status().is_success() {
-            return Err(format!("HTTP {}: {}", response.status(), video_url));
+            return Err(format!("Video download failed with HTTP {}", response.status()));
         }
         response
             .bytes()
             .await
-            .map_err(|e| format!("Read response body: {}", e))?
+            .map_err(|_| "Failed to read video response body".to_string())?
             .to_vec()
     };
 
@@ -3197,92 +3140,6 @@ pub async fn convert_image_to_data_url(source: String) -> Result<String, String>
     })
     .await
     .map_err(|error| format!("convert_image_to_data_url task failed: {error}"))?
-}
-
-#[tauri::command]
-pub async fn upload_image_to_volc_vod(source: String) -> Result<String, String> {
-    let media = resolve_media_source(&source).await?;
-    Ok(tos::upload_media(media, None).await?.url)
-}
-
-#[tauri::command]
-pub async fn upload_media_to_public_url(source: String) -> Result<String, String> {
-    let media = resolve_media_source(&source).await?;
-    Ok(tos::upload_media(media, None).await?.url)
-}
-
-/// Open a URL in Microsoft Edge browser on Windows
-#[tauri::command]
-pub async fn open_in_edge(url: String) -> Result<(), String> {
-    info!("[open_in_edge] Opening URL: {}", url);
-
-    // Validate URL
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("Invalid URL: must start with http:// or https://".to_string());
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::process::Command;
-        // Try Edge installation paths
-        let edge_paths = [
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        ];
-
-        for edge_path in &edge_paths {
-            let result = Command::new(edge_path)
-                .arg(&url)
-                .spawn();
-
-            match result {
-                Ok(_) => {
-                    info!("[open_in_edge] Successfully opened URL in Edge: {}", edge_path);
-                    return Ok(());
-                }
-                Err(_) => continue,
-            }
-        }
-
-        // Fallback: try using cmd /c start with msedge protocol
-        let result = Command::new("cmd")
-            .args(["/c", "start", "msedge:", &url])
-            .output();
-
-        match result {
-            Ok(output) => {
-                if output.status.success() {
-                    info!("[open_in_edge] Successfully opened URL via msedge protocol");
-                    Ok(())
-                } else {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    Err(format!("Failed to open URL: {}", stderr))
-                }
-            }
-            Err(e) => Err(format!("Failed to execute command: {}", e)),
-        }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        // On non-Windows, use default browser via open command
-        use std::process::Command;
-        let result = Command::new("open")
-            .arg(&url)
-            .output();
-
-        match result {
-            Ok(output) => {
-                if output.status.success() {
-                    Ok(())
-                } else {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    Err(format!("Failed to open URL: {}", stderr))
-                }
-            }
-            Err(e) => Err(format!("Failed to execute command: {}", e)),
-        }
-    }
 }
 
 /// Delete an image file from the project's uploads directory.
@@ -4108,5 +3965,31 @@ mod tests {
             hop1_same.assert_async().await;
             hop2_same.assert_async().await;
         }
+    }
+
+    #[test]
+    fn storyboard_png_metadata_uses_neutral_lumina_canvas_key_for_read_and_write() {
+        let img = DynamicImage::new_rgba8(2, 2);
+        let metadata = super::StoryboardImageMetadata {
+            grid_rows: 2,
+            grid_cols: 3,
+            frame_notes: vec!["shot 1".to_string(), "shot 2".to_string()],
+        };
+        let encoded = super::encode_png_with_storyboard_metadata(&img, &metadata).unwrap();
+        let decoder = super::Decoder::new(Cursor::new(&encoded));
+        let reader = decoder.read_info().unwrap();
+        let keywords: Vec<&str> = reader
+            .info()
+            .utf8_text
+            .iter()
+            .map(|chunk| chunk.keyword.as_str())
+            .collect();
+        assert_eq!(keywords, vec!["LuminaCanvasMetadata"]);
+        let decoded = super::read_storyboard_metadata_from_png_bytes(&encoded)
+            .unwrap()
+            .expect("metadata should decode");
+        assert_eq!(decoded.grid_rows, 2);
+        assert_eq!(decoded.grid_cols, 3);
+        assert_eq!(decoded.frame_notes, vec!["shot 1", "shot 2"]);
     }
 }

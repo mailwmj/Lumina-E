@@ -3,7 +3,6 @@ pub mod canvas_agent;
 pub mod commands;
 pub mod managed;
 pub mod session;
-pub mod storage;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,45 +16,46 @@ use commands::image_metadata;
 use commands::logging;
 use commands::project_state;
 use commands::system;
-use commands::storage as storage_commands;
 use commands::text as text_commands;
-use commands::update;
 use tauri::{Emitter, Manager};
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const FRONTEND_READY_TIMEOUT_MS: u64 = 3_500;
+pub(crate) const LOG_FILE_NAME: &str = "lumina.log";
+pub(crate) const DEFAULT_LOG_FILTER: &str = "info";
 
-pub(crate) fn resolve_log_dir() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-
-    #[cfg(target_os = "macos")]
-    if let Ok(home) = std::env::var("HOME") {
-        candidates.push(PathBuf::from(home).join("Library/Logs/storyboard-copilot"));
-    }
-
-    candidates.push(std::env::temp_dir().join("storyboard-copilot/logs"));
-
-    if let Ok(current_dir) = std::env::current_dir() {
-        candidates.push(current_dir.join("logs"));
-    }
-
-    for directory in candidates {
-        if std::fs::create_dir_all(&directory).is_ok() {
-            return Some(directory);
-        }
-    }
-
-    None
+pub(crate) fn resolve_log_filter(rust_log_env: Option<&str>) -> String {
+    rust_log_env
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| DEFAULT_LOG_FILTER.to_string())
 }
 
-fn setup_logging() {
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "info,lumina_lib=debug".into());
+pub(crate) fn resolve_log_dir_from_app_log_dir(app_log_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let directory = app_log_dir?;
+    if std::fs::create_dir_all(&directory).is_ok() {
+        Some(directory)
+    } else {
+        None
+    }
+}
 
-    if let Some(log_dir) = resolve_log_dir() {
-        let file_appender = tracing_appender::rolling::daily(log_dir, "storyboard.log");
+pub(crate) fn resolve_log_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    resolve_log_dir_from_app_log_dir(app.path().app_log_dir().ok())
+}
+
+fn setup_logging(app: &tauri::AppHandle) {
+    let rust_log_env = std::env::var("RUST_LOG").ok();
+    let filter_spec = resolve_log_filter(rust_log_env.as_deref());
+    let env_filter = tracing_subscriber::EnvFilter::try_new(&filter_spec)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
+
+    let log_dir = resolve_log_dir(app);
+    if let Some(ref directory) = log_dir {
+        let file_appender = tracing_appender::rolling::daily(directory, LOG_FILE_NAME);
         let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
         std::mem::forget(_guard);
 
@@ -70,10 +70,10 @@ fn setup_logging() {
             .init();
     }
 
-    info!("Lumina (流光) starting...");
+    info!("Lumina starting...");
 
-    if let Some(log_dir) = resolve_log_dir() {
-        commands::cleanup::cleanup_old_logs(&log_dir);
+    if let Some(directory) = log_dir {
+        commands::cleanup::cleanup_old_logs(&directory);
     }
 }
 
@@ -98,8 +98,6 @@ fn frontend_ready(app: tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    setup_logging();
-
     tauri::Builder::default()
         .on_page_load(|window, _payload| {
             if window.label() != MAIN_WINDOW_LABEL {
@@ -110,6 +108,8 @@ pub fn run() {
             show_main_window(&window.app_handle());
         })
         .setup(|app| {
+            setup_logging(app.handle());
+
             let window_config = app
                 .config()
                 .app
@@ -194,7 +194,6 @@ pub fn run() {
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_http::init())
         .invoke_handler(tauri::generate_handler![
             frontend_ready,
             canvas_agent::get_canvas_agent_runtime,
@@ -215,11 +214,7 @@ pub fn run() {
             image::save_image_source_to_path,
             image::save_video_source_to_path,
             image::save_image_source_to_directory,
-            image::save_image_source_to_app_debug_dir,
             image::copy_image_source_to_clipboard,
-            image::upload_image_to_volc_vod,
-            image::upload_media_to_public_url,
-            storage_commands::upload_media_to_tos,
             commands::media::persist_media_bytes_to_project,
             commands::media::convert_video_to_mp4,
             commands::media::convert_audio_to_mp3,
@@ -233,16 +228,10 @@ pub fn run() {
             batch_image_crop::cleanup_batch_crop_cache,
             batch_image_composition::render_batch_fixed_canvas,
             batch_image_composition::export_batch_fixed_canvas,
-            ai_commands::set_api_key,
-            ai_commands::discover_image_models,
-            ai_commands::discover_text_models,
             ai_commands::submit_generate_image_job,
             ai_commands::get_generate_image_job,
             ai_commands::retry_generate_image_job,
             ai_commands::cancel_generate_image_job,
-            ai_commands::cancel_video_generation_task,
-            ai_commands::generate_image,
-            ai_commands::list_models,
             text_commands::polish_text,
             text_commands::generate_text,
             project_state::list_project_summaries,
@@ -260,7 +249,6 @@ pub fn run() {
             agent_threads::upsert_agent_node_origins,
             agent_threads::list_agent_node_origins,
             system::get_runtime_system_info,
-            update::check_latest_release_tag,
             logging::append_frontend_log,
             logging::open_log_dir,
             managed::commands::managed_login,
@@ -274,4 +262,40 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod logging_tests {
+    use super::*;
+    use tracing_subscriber::filter::LevelFilter;
+    use uuid::Uuid;
+
+    #[test]
+    fn resolves_log_dir_exclusively_from_app_log_dir() {
+        let base = std::env::temp_dir().join(format!("lumina-log-dir-test-{}", Uuid::new_v4()));
+        let expected = base.join("lol.wmj.luminae").join("logs");
+        assert!(!expected.exists());
+
+        let resolved = resolve_log_dir_from_app_log_dir(Some(expected.clone()))
+            .expect("should create and return app_log_dir");
+        assert_eq!(resolved, expected);
+        assert!(resolved.is_dir());
+
+        // When app_log_dir is unavailable, must not fall back to legacy hardcoded paths.
+        assert_eq!(resolve_log_dir_from_app_log_dir(None), None);
+        assert_eq!(LOG_FILE_NAME, "lumina.log");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn default_log_level_is_info_without_debug_override() {
+        assert_eq!(resolve_log_filter(None), "info");
+        assert_eq!(resolve_log_filter(Some("   ")), "info");
+        assert_eq!(resolve_log_filter(Some("warn,lumina_lib=info")), "warn,lumina_lib=info");
+
+        let filter = tracing_subscriber::EnvFilter::try_new(resolve_log_filter(None))
+            .expect("default filter should parse");
+        assert_eq!(filter.max_level_hint(), Some(LevelFilter::INFO));
+    }
 }

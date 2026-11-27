@@ -16,7 +16,8 @@
     "canvas-agent:sidecar:smoke": "node scripts/smoke-canvas-agent-sidecar.mjs",
     "canvas-agent:test": "npm test --prefix canvas-agent",
     "sync:version": "node scripts/sync-version.mjs",
-    "release": "node scripts/release.mjs"
+    "release": "node scripts/release.mjs",
+    "check:white-label": "node scripts/check-white-label.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.77",

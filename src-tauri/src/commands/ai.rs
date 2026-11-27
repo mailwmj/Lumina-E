@@ -23,7 +23,7 @@ use crate::ai::providers::openai::{
 };
 use crate::ai::{
     assert_origin_free_path, ManagedImageRequest, ManagedTaskHandle, ManagedTaskPollResult,
-    ManagedTaskSubmission, VideoContentInput,
+    ManagedTaskSubmission,
 };
 use crate::managed::{Adapter, ManagedError, ManagedErrorCode, ManagedState};
 
@@ -1531,99 +1531,6 @@ pub async fn cancel_generate_image_job(
 ) -> Result<(), ManagedError> {
     let env = JobRuntimeEnv::from_app(&app)?;
     cancel_generate_image_job_with_env(&env, job_id).await
-}
-
-// Legacy commands retained only so untouched `lib.rs` continues to compile until L6 deletes them.
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct GenerateRequestDto {
-    pub prompt: String,
-    pub model: String,
-    #[serde(default)]
-    pub provider_id: Option<String>,
-    pub size: String,
-    pub aspect_ratio: String,
-    pub reference_images: Option<Vec<String>>,
-    #[serde(default)]
-    pub video_content: Option<Vec<VideoContentInput>>,
-    pub extra_params: Option<HashMap<String, Value>>,
-    #[serde(default)]
-    pub provider_config: Option<HashMap<String, Value>>,
-    #[serde(rename = "draftTaskId", default)]
-    pub draft_task_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct DiscoverImageModelsRequest {
-    pub provider_id: String,
-    pub base_url: String,
-    pub api_key: String,
-    #[serde(default)]
-    pub protocol: CustomImageProtocol,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "kebab-case")]
-pub enum CustomImageProtocol {
-    #[default]
-    #[serde(rename = "openai-images")]
-    OpenAiImages,
-    #[serde(rename = "chaomo-images")]
-    ChaomoImages,
-    #[serde(rename = "fhl-images", alias = "fhl")]
-    FhlImages,
-    GeminiNative,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct DiscoverTextModelsRequest {
-    pub base_url: String,
-    pub api_key: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct DiscoveredImageModelDto {
-    pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-}
-
-#[tauri::command]
-pub async fn set_api_key(_provider: String, _api_key: String) -> Result<(), String> {
-    Err(ManagedErrorCode::ModelUnavailable.as_str().to_string())
-}
-
-#[tauri::command]
-pub async fn discover_image_models(
-    _request: DiscoverImageModelsRequest,
-) -> Result<Vec<DiscoveredImageModelDto>, String> {
-    Err(ManagedErrorCode::ModelUnavailable.as_str().to_string())
-}
-
-#[tauri::command]
-pub async fn discover_text_models(
-    _request: DiscoverTextModelsRequest,
-) -> Result<Vec<DiscoveredImageModelDto>, String> {
-    Err(ManagedErrorCode::ModelUnavailable.as_str().to_string())
-}
-
-#[tauri::command]
-pub async fn cancel_video_generation_task(
-    _api_key: String,
-    _base_url: String,
-    _task_id: String,
-) -> Result<(), String> {
-    Err(ManagedErrorCode::ModelUnavailable.as_str().to_string())
-}
-
-#[tauri::command]
-pub async fn generate_image(_request: GenerateRequestDto) -> Result<String, String> {
-    Err(ManagedErrorCode::ModelUnavailable.as_str().to_string())
-}
-
-#[tauri::command]
-pub async fn list_models() -> Result<Vec<String>, String> {
-    Ok(Vec::new())
 }
 
 #[cfg(test)]

@@ -8,11 +8,11 @@ use super::image_input::load_reference_image;
 use super::openai::ImageRequestProfile;
 use crate::ai::error::{
     has_gemini_content_block, map_reqwest_error, map_upstream_http_error,
-    map_upstream_task_failed, AIError,
+    map_upstream_task_failed,
 };
 use crate::ai::{
-    build_route_headers, resolve_route_path, strip_origin_if_same, AIProvider, GenerateRequest,
-    ManagedImageRequest, ManagedTaskHandle, ManagedTaskPollResult, ManagedTaskSubmission,
+    build_route_headers, resolve_route_path, strip_origin_if_same, ManagedImageRequest,
+    ManagedTaskHandle, ManagedTaskPollResult, ManagedTaskSubmission,
 };
 use crate::managed::{ManagedError, ManagedErrorCode, Route};
 
@@ -392,42 +392,6 @@ pub(crate) async fn poll_managed_gemini_image(
             Err(ManagedError::non_retryable(ManagedErrorCode::UpstreamError))
         }
         _ => Ok(ManagedTaskPollResult::Running),
-    }
-}
-
-/// Legacy provider stub retained solely so untouched `providers/mod.rs` compiles until L6.
-pub struct GeminiNativeImageProvider;
-
-impl GeminiNativeImageProvider {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for GeminiNativeImageProvider {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[async_trait::async_trait]
-impl AIProvider for GeminiNativeImageProvider {
-    fn name(&self) -> &str {
-        "gemini"
-    }
-
-    fn supports_model(&self, _model: &str) -> bool {
-        false
-    }
-
-    fn supports_task_resume(&self) -> bool {
-        true
-    }
-
-    async fn generate(&self, _request: GenerateRequest) -> Result<String, AIError> {
-        Err(AIError::Provider(
-            "Direct provider calls are disabled in managed mode".to_string(),
-        ))
     }
 }
 

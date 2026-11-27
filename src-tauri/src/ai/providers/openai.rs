@@ -12,11 +12,11 @@ use super::image_input::{
     load_reference_image, normalize_openai_reference_image_for_transport,
 };
 use crate::ai::error::{
-    map_reqwest_error, map_upstream_http_error, map_upstream_task_failed, AIError,
+    map_reqwest_error, map_upstream_http_error, map_upstream_task_failed,
 };
 use crate::ai::{
-    build_route_headers, resolve_route_path, strip_origin_if_same, AIProvider, GenerateRequest,
-    ManagedImageRequest, ManagedTaskHandle, ManagedTaskPollResult, ManagedTaskSubmission,
+    build_route_headers, resolve_route_path, strip_origin_if_same, ManagedImageRequest,
+    ManagedTaskHandle, ManagedTaskPollResult, ManagedTaskSubmission,
 };
 use crate::managed::{Adapter, ManagedError, ManagedErrorCode, Route};
 
@@ -1018,74 +1018,6 @@ pub(crate) async fn poll_managed_openai_image(
             Ok(ManagedTaskPollResult::Failed(mapped))
         }
         _ => Ok(ManagedTaskPollResult::Running),
-    }
-}
-
-/// Legacy provider stub retained solely so the untouched provider registry in `providers/mod.rs`
-/// continues to compile until L6 deletes legacy provider registration.
-pub struct OpenAiProvider {
-    provider_id: &'static str,
-    resumable: bool,
-}
-
-impl OpenAiProvider {
-    pub fn new() -> Self {
-        Self::ai_media()
-    }
-
-    pub fn ai_media() -> Self {
-        Self {
-            provider_id: "ai-media",
-            resumable: true,
-        }
-    }
-
-    pub fn chaomo() -> Self {
-        Self {
-            provider_id: "chaomo",
-            resumable: true,
-        }
-    }
-
-    pub fn legacy() -> Self {
-        Self {
-            provider_id: "openai",
-            resumable: false,
-        }
-    }
-
-    pub fn fhl() -> Self {
-        Self {
-            provider_id: "fhl",
-            resumable: false,
-        }
-    }
-}
-
-impl Default for OpenAiProvider {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[async_trait::async_trait]
-impl AIProvider for OpenAiProvider {
-    fn name(&self) -> &str {
-        self.provider_id
-    }
-
-    fn supports_model(&self, _model: &str) -> bool {
-        false
-    }
-
-    fn supports_task_resume(&self) -> bool {
-        self.resumable
-    }
-
-    async fn generate(&self, _request: GenerateRequest) -> Result<String, AIError> {
-        Err(AIError::Provider(
-            "Direct provider calls are disabled in managed mode".to_string(),
-        ))
     }
 }
 
