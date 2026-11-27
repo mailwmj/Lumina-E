@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { UiTooltip } from '@/components/ui';
@@ -7,12 +7,10 @@ import { UI_CONTENT_OVERLAY_INSET_CLASS, UI_DIALOG_TRANSITION_MS } from '@/compo
 import { useDialogTransition } from '@/components/ui/useDialogTransition';
 import { AdvancedSettings } from '@/features/settings/AdvancedSettings';
 import { AccountSettings } from '@/features/managed/AccountSettings';
-import type { SettingsProviderKind } from '@/features/settings/application/settingsHealth';
 import { CanvasAppearanceSettings } from '@/features/settings/CanvasAppearanceSettings';
 import { ExternalAgentSettings } from '@/features/settings/ExternalAgentSettings';
 import { FilesSettings } from '@/features/settings/FilesSettings';
 import { GenerationSettings } from '@/features/settings/GenerationSettings';
-import { ModelServicesSettings } from '@/features/settings/ModelServicesSettings';
 import type { SettingsCategory } from '@/features/settings/settingsEvents';
 import { SettingsOverview } from '@/features/settings/SettingsOverview';
 import { useSettingsStore } from '@/stores/settingsStore';
@@ -21,7 +19,6 @@ interface SettingsDialogProps {
   isOpen: boolean;
   onClose: () => void;
   initialCategory?: SettingsCategory;
-  initialProviderKind?: SettingsProviderKind;
 }
 
 // Grouped by task; `null` draws a divider.
@@ -29,7 +26,6 @@ const NAV_ITEMS: Array<SettingsCategory | null> = [
   'account',
   'overview',
   null,
-  'services',
   'generation',
   'canvasAppearance',
   'files',
@@ -43,14 +39,11 @@ export function SettingsDialog({
   isOpen,
   onClose,
   initialCategory = 'overview',
-  initialProviderKind = 'text',
 }: SettingsDialogProps) {
   const { t } = useTranslation();
   const externalAgentConnection = useSettingsStore((state) => state.externalAgentConnection);
   const setExternalAgentConnection = useSettingsStore((state) => state.setExternalAgentConnection);
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>(initialCategory);
-  const [providerKind, setProviderKind] = useState<SettingsProviderKind>(initialProviderKind);
-  const [isProviderDetailOpen, setProviderDetailOpen] = useState(false);
   const { shouldRender, isVisible } = useDialogTransition(isOpen, UI_DIALOG_TRANSITION_MS);
 
   useEffect(() => {
@@ -58,20 +51,9 @@ export function SettingsDialog({
       return;
     }
     setActiveCategory(initialCategory);
-    setProviderKind(initialProviderKind);
-  }, [initialCategory, initialProviderKind, isOpen]);
-
-  // The provider list does not report on unmount, so reset whenever its host changes.
-  useLayoutEffect(() => {
-    setProviderDetailOpen(false);
-  }, [activeCategory, providerKind, isOpen]);
+  }, [initialCategory, isOpen]);
 
   if (!shouldRender) return null;
-
-  const showServices = (kind: SettingsProviderKind) => {
-    setProviderKind(kind);
-    setActiveCategory('services');
-  };
 
   const categoryButtonClass = (category: SettingsCategory) =>
     `mx-2 flex w-[calc(100%-1rem)] items-center rounded-lg px-3 py-2 text-left text-sm transition-colors ${
@@ -79,8 +61,6 @@ export function SettingsDialog({
         ? 'bg-accent/14 font-medium text-accent'
         : 'text-text-muted hover:bg-[var(--ui-hover)] hover:text-text-dark'
     }`;
-
-  const showHeader = !(activeCategory === 'services' && isProviderDetailOpen);
 
   return (
     <div className={`fixed ${UI_CONTENT_OVERLAY_INSET_CLASS} z-50 flex items-center justify-center`}>
@@ -126,38 +106,23 @@ export function SettingsDialog({
           </div>
 
           <div className="flex min-w-0 flex-1 flex-col">
-            {showHeader && (
-              <div className="flex items-center justify-between gap-4 border-b border-[var(--ui-border-soft)] py-4 pl-6 pr-14">
-                <h2 className="min-w-0 text-base font-semibold text-text-dark">
-                  {t(`settings.category.${activeCategory}`)}
-                </h2>
-                <span className="shrink-0 text-xs text-text-muted">{t('settings.autosaveHint')}</span>
-              </div>
-            )}
+            <div className="flex items-center justify-between gap-4 border-b border-[var(--ui-border-soft)] py-4 pl-6 pr-14">
+              <h2 className="min-w-0 text-base font-semibold text-text-dark">
+                {t(`settings.category.${activeCategory}`)}
+              </h2>
+              <span className="shrink-0 text-xs text-text-muted">{t('settings.autosaveHint')}</span>
+            </div>
 
-            {/* Without the page header, keep the detail toolbar clear of the close button. */}
-            <div className={`ui-scrollbar flex-1 overflow-y-auto pl-6 ${showHeader ? 'pr-6' : 'pr-14'}`}>
+            <div className="ui-scrollbar flex-1 overflow-y-auto px-6">
               {activeCategory === 'account' && <AccountSettings onLoggedOut={onClose} />}
               {activeCategory === 'overview' && (
                 <div className="py-5">
                   <SettingsOverview
                     onNavigate={(target) => {
-                      if (target.kind === 'services') {
-                        showServices(target.providerKind);
-                      } else {
-                        setActiveCategory('generation');
-                      }
+                      setActiveCategory(target.kind);
                     }}
                   />
                 </div>
-              )}
-              {activeCategory === 'services' && (
-                <ModelServicesSettings
-                  providerKind={providerKind}
-                  onProviderKindChange={setProviderKind}
-                  isDetailOpen={isProviderDetailOpen}
-                  onDetailChange={setProviderDetailOpen}
-                />
               )}
               {activeCategory === 'generation' && <GenerationSettings />}
               {activeCategory === 'canvasAppearance' && <CanvasAppearanceSettings />}

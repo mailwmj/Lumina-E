@@ -615,8 +615,8 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   const showStoryboardGenAdvancedRatioControls = useSettingsStore(
     (state) => state.showStoryboardGenAdvancedRatioControls
   );
-  const textApis = useSettingsStore((state) => state.textApis);
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
+  const managedModels = useManagedCatalogStore((state) => state.models);
 
   const [error, setError] = useState<string | null>(null);
   const [polishError, setPolishError] = useState<string | null>(null);
@@ -641,12 +641,8 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   const [polishingFrameIndex, setPolishingFrameIndex] = useState<number | null>(null);
   const nodeData = data as StoryboardGenNodeData;
   const selectedPolishModel = useMemo(
-    () => resolveTextModelSelection(
-      textApis,
-      imagePolishConfig.textApiId ?? undefined,
-      imagePolishConfig.textModelId ?? undefined
-    ),
-    [imagePolishConfig.textApiId, imagePolishConfig.textModelId, textApis]
+    () => resolveTextModelSelection(managedModels, imagePolishConfig.publicModelId),
+    [imagePolishConfig.publicModelId, managedModels]
   );
   const [frameDescriptionDrafts, setFrameDescriptionDrafts] = useState<Record<string, string>>(() =>
     buildFrameDescriptionDrafts(nodeData.frames)
@@ -672,7 +668,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     [incomingImageItems]
   );
 
-  const managedModels = useManagedCatalogStore((state) => state.models);
   const imageModels = useMemo(
     () =>
       listConfiguredImageModels({
@@ -1135,7 +1130,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         customPrompt: imagePolishConfig.prompt,
         promptType: 'image',
         reasoningEffort: imagePolishConfig.reasoningEffort ?? undefined,
-      }, selectedPolishModel.apiConfig);
+      }, selectedPolishModel.publicModelId);
       const newFrames = nodeData.frames.map((f, i) =>
         i === frameIndex ? { ...f, description: result.polished } : f
       );
@@ -1145,7 +1140,10 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       }));
       updateNodeData(id, { frames: newFrames });
     } catch (err) {
-      const message = err instanceof Error ? err.message : t('node.imageEdit.polishFailed');
+      const managed = extractManagedError(err);
+      const message = managed
+        ? getManagedErrorMessage(t, managed)
+        : (err instanceof Error ? err.message : t('node.imageEdit.polishFailed'));
       void showErrorDialog(message, t('node.imageEdit.polishFailed'));
     } finally {
       setPolishingFrameIndex(null);

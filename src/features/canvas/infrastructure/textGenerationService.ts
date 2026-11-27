@@ -1,114 +1,100 @@
-import { invoke } from '@tauri-apps/api/core';
-
 import {
   generateText as invokeGenerateText,
   type GenerateTextRequest,
 } from '@/commands/ai';
-import type {
-  GenerateTextPayload,
-  TextProviderRuntimeConfig,
-} from '@/features/canvas/application/ports';
-
-type LocalImageConverter = (source: string) => Promise<string>;
+import type { ManagedError } from '@/commands/managed';
+import type { GenerateTextPayload } from '@/features/canvas/application/ports';
 
 async function blobToDataUrl(blobUrl: string): Promise<string> {
   const response = await fetch(blobUrl);
   if (!response.ok) {
-    throw new Error(`参考图片读取失败 (${response.status})`);
+    const error: ManagedError = { code: 'invalid_input', retryable: false };
+    throw error;
   }
   const blob = await response.blob();
   return await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onloadend = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(reader.error ?? new Error('参考图片读取失败'));
+    reader.onerror = () => reject({ code: 'invalid_input', retryable: false } satisfies ManagedError);
     reader.readAsDataURL(blob);
   });
 }
 
-async function defaultLocalImageConverter(source: string): Promise<string> {
-  return await invoke<string>('convert_image_to_data_url', { source });
+function isAllowedDirectImagePath(source: string): boolean {
+  if (source.startsWith('//') || source.startsWith('\\\\')) {
+    return false;
+  }
+  const lower = source.toLowerCase();
+  if (
+    lower.startsWith('data:image/')
+    || lower.startsWith('http://asset.localhost/')
+    || lower.startsWith('https://asset.localhost/')
+    || lower.startsWith('asset://localhost/')
+    || lower.startsWith('asset:///')
+    || lower.startsWith('file://')
+  ) {
+    return true;
+  }
+  if (
+    lower.startsWith('http://')
+    || lower.startsWith('https://')
+    || lower.startsWith('ftp://')
+    || lower.startsWith('tauri://')
+    || lower.startsWith('app://')
+    || lower.startsWith('asset://')
+    || lower.startsWith('blob:')
+  ) {
+    return false;
+  }
+  return source.startsWith('/') || source.startsWith('\\') || /^[a-z]:[\\/]/i.test(source);
 }
 
-function isRemoteOrInlineImage(source: string): boolean {
-  const normalized = source.toLowerCase();
-  return normalized.startsWith('http://')
-    || normalized.startsWith('https://')
-    || normalized.startsWith('data:image/');
-}
-
-function isLocalImage(source: string): boolean {
-  const normalized = source.toLowerCase();
-  return normalized.startsWith('asset://')
-    || normalized.startsWith('file://')
-    || normalized.startsWith('app://')
-    || normalized.startsWith('/')
-    || normalized.startsWith('\\')
-    || /^[a-z]:[\\/]/i.test(source);
-}
-
-export async function normalizeTextGenerationReferenceImages(
-  images: string[],
-  convertLocal: LocalImageConverter = defaultLocalImageConverter
-): Promise<string[]> {
+export async function normalizeTextImagePaths(images: string[]): Promise<string[]> {
   return await Promise.all(images.map(async (rawSource) => {
     const source = rawSource.trim();
     if (!source) {
-      throw new Error('参考图片为空，请重新连接图片');
-    }
-    if (isRemoteOrInlineImage(source)) {
-      return source;
+      const error: ManagedError = { code: 'invalid_input', retryable: false };
+      throw error;
     }
     if (source.toLowerCase().startsWith('blob:')) {
       const converted = await blobToDataUrl(source);
-      if (!converted.startsWith('data:image/')) {
-        throw new Error('参考图片转换失败');
+      if (!converted.toLowerCase().startsWith('data:image/')) {
+        const error: ManagedError = { code: 'invalid_input', retryable: false };
+        throw error;
       }
       return converted;
     }
-    if (isLocalImage(source)) {
-      const converted = await convertLocal(source);
-      if (!isRemoteOrInlineImage(converted)) {
-        throw new Error('参考图片转换失败');
-      }
-      return converted;
+    if (isAllowedDirectImagePath(source)) {
+      return source;
     }
-    throw new Error('参考图片格式无法读取，请重新连接或上传图片');
+    const error: ManagedError = { code: 'invalid_input', retryable: false };
+    throw error;
   }));
 }
 
-export function createGenerateTextRequest(
-  payload: GenerateTextPayload,
-  apiConfig: TextProviderRuntimeConfig
-): GenerateTextRequest {
+export function createGenerateTextRequest(payload: GenerateTextPayload): GenerateTextRequest {
+  const imagePaths = payload.imagePaths && payload.imagePaths.length > 0
+    ? [...payload.imagePaths]
+    : undefined;
   return {
+    public_model_id: payload.publicModelId.trim(),
     text: payload.text,
-    model: apiConfig.modelId,
-    api_key: apiConfig.apiKey,
-    base_url: apiConfig.baseUrl,
-    reference_images: payload.referenceImages,
-    reasoning_effort: payload.reasoningEffort,
+    ...(imagePaths ? { image_paths: imagePaths } : {}),
+    ...(payload.reasoningEffort ? { reasoning_effort: payload.reasoningEffort } : {}),
   };
 }
 
-export async function generateText(
-  payload: GenerateTextPayload,
-  apiConfig: TextProviderRuntimeConfig
-): Promise<string> {
-  if (!apiConfig.apiKey.trim()) {
-    throw new Error('请先配置 API 密钥');
-  }
-  if (!apiConfig.baseUrl.trim()) {
-    throw new Error('请先配置 API 地址');
-  }
-  if (!apiConfig.modelId.trim()) {
-    throw new Error('请选择文本模型');
+export async function generateText(payload: GenerateTextPayload): Promise<string> {
+  const publicModelId = payload.publicModelId.trim();
+  if (!publicModelId) {
+    const error: ManagedError = { code: 'model_unavailable', retryable: false };
+    throw error;
   }
 
-  const referenceImages = await normalizeTextGenerationReferenceImages(
-    payload.referenceImages ?? []
-  );
-  return await invokeGenerateText(createGenerateTextRequest(
-    { ...payload, referenceImages },
-    apiConfig
-  ));
+  const imagePaths = await normalizeTextImagePaths(payload.imagePaths ?? []);
+  return await invokeGenerateText(createGenerateTextRequest({
+    ...payload,
+    publicModelId,
+    imagePaths,
+  }));
 }

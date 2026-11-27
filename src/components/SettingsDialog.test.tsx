@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import i18n from '@/i18n';
 import { useSettingsStore } from '@/stores/settingsStore';
 
@@ -27,6 +28,14 @@ describe('SettingsDialog', () => {
     await i18n.changeLanguage('zh');
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     useSettingsStore.setState(initialSettings, true);
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-text-1',
+      display_name: 'Studio Text 1',
+      capability: 'text',
+      sort_order: 1,
+      supports_vision: true,
+      supports_tools: true,
+    }]);
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -35,39 +44,26 @@ describe('SettingsDialog', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    useManagedCatalogStore.getState().clear();
     vi.unstubAllGlobals();
   });
 
-  it('opens on the overview without image/video service cards and routes polish setup to text services', async () => {
+  it('opens on the overview without model services tab and routes polish cards to generation', async () => {
     await act(async () => {
       root.render(<SettingsDialog isOpen onClose={() => undefined} />);
     });
 
     expect(headings()).toContain('概览');
+    expect(buttonWithText('模型服务')).toBeUndefined();
     expect(container.textContent).not.toContain('图片生成');
     expect(container.textContent).not.toContain('视频生成');
     expect(container.textContent).toContain('文本节点润色');
+    expect(container.textContent).toContain('Studio Text 1');
 
     await click(buttonWithText('文本节点润色'));
 
-    expect(headings()).toContain('模型服务');
-    expect(container.querySelector('[role="radiogroup"]')).toBeNull();
-    expect(buttonWithText('火山引擎')).toBeDefined();
-  });
-
-  it('hides the page heading while editing a text provider and restores it after leaving the page', async () => {
-    await act(async () => {
-      root.render(
-        <SettingsDialog isOpen onClose={() => undefined} initialCategory="services" initialProviderKind="text" />
-      );
-    });
-
-    await click(buttonWithText('火山引擎'));
-    expect(headings()).not.toContain('模型服务');
-
-    await click(buttonWithText('生成偏好'));
-    await click(buttonWithText('模型服务'));
-    expect(headings()).toContain('模型服务');
+    expect(headings()).toContain('生成偏好');
+    expect(container.textContent).toContain('Studio Text 1');
   });
 
   it('applies a change immediately, with no save button to forget', async () => {

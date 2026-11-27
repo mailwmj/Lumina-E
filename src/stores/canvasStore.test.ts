@@ -474,22 +474,21 @@ describe('canvas store measurement history', () => {
 describe('new text generation node defaults', () => {
   afterEach(() => {
     useCanvasStore.getState().setCanvasData([], []);
+    useManagedCatalogStore.getState().clear();
     useSettingsStore.setState({ lastTextGenerationModelSelection: null });
   });
 
-  it('inherits the last text generation provider and model', () => {
+  it('inherits the last managed text generation model', () => {
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-text-a',
+      display_name: 'Studio Text A',
+      capability: 'text',
+      sort_order: 1,
+      supports_vision: true,
+      supports_tools: true,
+    }]);
     useSettingsStore.setState({
-      textApis: [{
-        id: 'provider-a',
-        name: 'Provider A',
-        apiKey: 'secret',
-        baseUrl: 'https://gateway.example/v1',
-        modelId: 'model-a',
-        modelCatalog: null,
-        selectedModelIds: ['model-a'],
-        enabled: false,
-      }],
-      lastTextGenerationModelSelection: { apiId: 'provider-a', modelId: 'model-a' },
+      lastTextGenerationModelSelection: 'studio-text-a',
     });
 
     const nodeId = useCanvasStore.getState().addNode(
@@ -498,25 +497,35 @@ describe('new text generation node defaults', () => {
     );
     const data = useCanvasStore.getState().nodes.find((node) => node.id === nodeId)?.data;
 
-    expect(data).toMatchObject({ textApiId: 'provider-a', textModelId: 'model-a' });
+    expect(data).toMatchObject({ textModelId: 'studio-text-a' });
+  });
+
+  it('falls back to the first catalog text model when no last selection exists', () => {
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-text-first',
+      display_name: 'Studio Text First',
+      capability: 'text',
+      sort_order: 1,
+    }]);
+
+    const nodeId = useCanvasStore.getState().addNode(
+      CANVAS_NODE_TYPES.textGeneration,
+      { x: 0, y: 0 }
+    );
+    const data = useCanvasStore.getState().nodes.find((node) => node.id === nodeId)?.data;
+
+    expect(data).toMatchObject({ textModelId: 'studio-text-first' });
   });
 
   it('preserves an unavailable last selection instead of silently falling back', () => {
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-text-available',
+      display_name: 'Studio Text Available',
+      capability: 'text',
+      sort_order: 1,
+    }]);
     useSettingsStore.setState({
-      textApis: [{
-        id: 'provider-a',
-        name: 'Provider A',
-        apiKey: 'secret',
-        baseUrl: 'https://gateway.example/v1',
-        modelId: 'available-model',
-        modelCatalog: null,
-        selectedModelIds: ['available-model'],
-        enabled: false,
-      }],
-      lastTextGenerationModelSelection: {
-        apiId: 'removed-provider',
-        modelId: 'removed-model',
-      },
+      lastTextGenerationModelSelection: 'removed-public-model',
     });
 
     const nodeId = useCanvasStore.getState().addNode(
@@ -526,8 +535,7 @@ describe('new text generation node defaults', () => {
     const data = useCanvasStore.getState().nodes.find((node) => node.id === nodeId)?.data;
 
     expect(data).toMatchObject({
-      textApiId: 'removed-provider',
-      textModelId: 'removed-model',
+      textModelId: 'removed-public-model',
     });
   });
 });

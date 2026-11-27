@@ -1,49 +1,81 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createGenerateTextRequest,
-  normalizeTextGenerationReferenceImages,
+  generateText,
+  normalizeTextImagePaths,
 } from './textGenerationService';
 
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn(),
+}));
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: tauri.invoke,
+  isTauri: () => true,
+}));
+
+beforeEach(() => {
+  tauri.invoke.mockReset();
+});
+
 describe('text generation service', () => {
-  it('builds a generic request without prompt-polish fields', () => {
-    const request = createGenerateTextRequest(
-      {
-        text: '原始用户文本',
-        referenceImages: ['data:image/png;base64,AAAA'],
-        reasoningEffort: 'high',
-      },
-      {
-        apiKey: 'secret',
-        baseUrl: 'https://gateway.example/v1',
-        modelId: 'model-a',
-      }
-    );
+  it('builds a white-label generate_text request without credentials or prompt-polish fields', () => {
+    const request = createGenerateTextRequest({
+      publicModelId: 'studio-text-v1',
+      text: '原始用户文本',
+      imagePaths: ['/projects/p1/uploads/ref.png', 'asset://localhost/ref2.png'],
+      reasoningEffort: 'high',
+    });
 
     expect(request).toEqual({
+      public_model_id: 'studio-text-v1',
       text: '原始用户文本',
-      model: 'model-a',
-      api_key: 'secret',
-      base_url: 'https://gateway.example/v1',
-      reference_images: ['data:image/png;base64,AAAA'],
+      image_paths: ['/projects/p1/uploads/ref.png', 'asset://localhost/ref2.png'],
       reasoning_effort: 'high',
     });
-    expect(request).not.toHaveProperty('custom_prompt');
-    expect(request).not.toHaveProperty('prompt_type');
+    for (const forbidden of ['api_key', 'base_url', 'model', 'reference_images', 'custom_prompt', 'prompt_type']) {
+      expect(request).not.toHaveProperty(forbidden);
+    }
   });
 
-  it('converts every local image and fails the whole snapshot if one is unreadable', async () => {
-    const convertLocal = vi.fn(async (source: string) => {
-      if (source.includes('missing')) {
-        throw new Error('unreadable');
-      }
-      return 'data:image/png;base64,LOCAL';
+  it('passes local paths directly to generate_text without converting them to data URLs', async () => {
+    tauri.invoke.mockResolvedValueOnce('生成结果');
+
+    const output = await generateText({
+      publicModelId: 'studio-text-v1',
+      text: '总结这两张图',
+      imagePaths: ['/projects/p1/uploads/a.png', 'file:///projects/p1/uploads/b.png'],
+      reasoningEffort: 'low',
     });
 
-    await expect(normalizeTextGenerationReferenceImages(
-      ['/tmp/ok.png', '/tmp/missing.png'],
-      convertLocal
-    )).rejects.toThrow('unreadable');
-    expect(convertLocal).toHaveBeenCalledTimes(2);
+    expect(output).toBe('生成结果');
+    expect(tauri.invoke).toHaveBeenCalledTimes(1);
+    expect(tauri.invoke).toHaveBeenCalledWith('generate_text', {
+      request: {
+        public_model_id: 'studio-text-v1',
+        text: '总结这两张图',
+        image_paths: ['/projects/p1/uploads/a.png', 'file:///projects/p1/uploads/b.png'],
+        reasoning_effort: 'low',
+      },
+    });
+    expect(tauri.invoke.mock.calls.some(([cmd]) => cmd === 'convert_image_to_data_url')).toBe(false);
+  });
+
+  it('accepts local paths, asset/file URLs, and data URLs while rejecting remote URLs', async () => {
+    await expect(normalizeTextImagePaths([
+      '/tmp/ok.png',
+      'asset://localhost/ok.png',
+      'file:///tmp/ok.png',
+      'data:image/png;base64,AAAA',
+    ])).resolves.toEqual([
+      '/tmp/ok.png',
+      'asset://localhost/ok.png',
+      'file:///tmp/ok.png',
+      'data:image/png;base64,AAAA',
+    ]);
+
+    await expect(normalizeTextImagePaths(['https://upstream.invalid/remote.png']))
+      .rejects.toEqual({ code: 'invalid_input', retryable: false });
   });
 });

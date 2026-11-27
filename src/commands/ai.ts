@@ -33,22 +33,10 @@ export interface PublicJob {
   recovery: PublicJobRecovery | null;
 }
 
-export interface DiscoveredImageModel {
-  id: string;
-  label?: string;
-}
-
-export interface DiscoverTextModelsRequest {
-  base_url: string;
-  api_key: string;
-}
-
 export interface GenerateTextRequest {
+  public_model_id: string;
   text: string;
-  model: string;
-  api_key: string;
-  base_url: string;
-  reference_images?: string[];
+  image_paths?: string[];
   reasoning_effort?: string;
 }
 
@@ -66,13 +54,15 @@ function buildSanitizedImageJobInput(input: ImageJobInput): ImageJobInput {
   };
 }
 
-export async function discoverTextModels(
-  request: DiscoverTextModelsRequest
-): Promise<DiscoveredImageModel[]> {
-  if (!isTauri()) {
-    throw new Error('当前不是 Tauri 容器环境，请使用 `npm run tauri dev` 启动');
-  }
-  return await invoke<DiscoveredImageModel[]>('discover_text_models', { request });
+function buildSanitizedGenerateTextRequest(request: GenerateTextRequest): GenerateTextRequest {
+  return {
+    public_model_id: request.public_model_id,
+    text: request.text,
+    ...(request.image_paths && request.image_paths.length > 0
+      ? { image_paths: [...request.image_paths] }
+      : {}),
+    ...(request.reasoning_effort ? { reasoning_effort: request.reasoning_effort } : {}),
+  };
 }
 
 export function normalizeGeneratedTextResponse(result: unknown): string {
@@ -86,7 +76,8 @@ export async function generateText(request: GenerateTextRequest): Promise<string
   if (!isTauri()) {
     throw new Error('当前不是 Tauri 容器环境，请使用 `npm run tauri dev` 启动');
   }
-  const result = await invoke<string>('generate_text', { request });
+  const sanitized = buildSanitizedGenerateTextRequest(request);
+  const result = await invoke<string>('generate_text', { request: sanitized });
   return normalizeGeneratedTextResponse(result);
 }
 

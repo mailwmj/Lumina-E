@@ -68,9 +68,11 @@ import {
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
 import { ModelParamsControls } from '@/features/canvas/ui/ModelParamsControls';
 import { UiButton, UiTooltip } from '@/components/ui';
+import { extractManagedError } from '@/commands/managed';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { polishText } from '@/features/canvas/infrastructure/textPolishService';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
 import { createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
@@ -126,20 +128,15 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   const updateLastImageGenerationOptions = useSettingsStore(
     (state) => state.updateLastImageGenerationOptions
   );
-  const textApis = useSettingsStore((state) => state.textApis);
+  const managedModels = useManagedCatalogStore((state) => state.models);
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
   const selectedPolishModel = useMemo(
-    () => resolveTextModelSelection(
-      textApis,
-      imagePolishConfig.textApiId ?? undefined,
-      imagePolishConfig.textModelId ?? undefined
-    ),
-    [imagePolishConfig.textApiId, imagePolishConfig.textModelId, textApis]
+    () => resolveTextModelSelection(managedModels, imagePolishConfig.publicModelId),
+    [imagePolishConfig.publicModelId, managedModels]
   );
 
   const workflowInputs = resolveInputs(workflowNodes, edges);
 
-  const managedModels = useManagedCatalogStore((state) => state.models);
   const imageModels = useMemo(
     () =>
       listConfiguredImageModels({
@@ -334,7 +331,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
         customPrompt: imagePolishConfig.prompt,
         promptType: 'image',
         reasoningEffort: imagePolishConfig.reasoningEffort ?? undefined,
-      }, selectedPolishModel.apiConfig);
+      }, selectedPolishModel.publicModelId);
       if (promptCompositionStateRef.current.isComposing) {
         return;
       }
@@ -343,7 +340,10 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
       setPromptDraft(nextState.draft);
       updateNodeData(id, { prompt: result.polished });
     } catch (err) {
-      const message = err instanceof Error ? err.message : t('node.imageEdit.polishFailed');
+      const managed = extractManagedError(err);
+      const message = managed
+        ? getManagedErrorMessage(t, managed)
+        : (err instanceof Error ? err.message : t('node.imageEdit.polishFailed'));
       void showErrorDialog(message, t('node.imageEdit.polishFailed'));
     } finally {
       setIsPolishing(false);

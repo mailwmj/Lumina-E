@@ -1,9 +1,6 @@
-import type { SettingsProviderKind } from '@/features/settings/application/settingsHealth';
-
 export type SettingsCategory =
   | 'account'
   | 'overview'
-  | 'services'
   | 'generation'
   | 'canvasAppearance'
   | 'files'
@@ -12,8 +9,6 @@ export type SettingsCategory =
 
 export interface OpenSettingsEventDetail {
   category?: SettingsCategory;
-  /** With `category: 'services'`, which provider tab to show. */
-  providerKind?: SettingsProviderKind;
 }
 
 const OPEN_SETTINGS_EVENT = 'storyboard:open-settings-dialog';

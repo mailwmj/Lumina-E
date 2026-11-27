@@ -1,18 +1,27 @@
 import { DirectChatTransport, type ChatTransport, type LanguageModel, type UIMessageChunk } from 'ai';
 
-import { createAgentLanguageModel, type AgentModelSelection } from '@/features/agent/infrastructure/agentModelFactory';
-import { agentModelCapabilityKey, useAgentSettingsStore } from '@/features/agent/stores/agentSettingsStore';
+import {
+  createAgentLanguageModel,
+  extractAgentManagedError,
+  ManagedStreamError,
+} from '@/features/agent/infrastructure/agentModelFactory';
+import { useAgentSettingsStore } from '@/features/agent/stores/agentSettingsStore';
 import { ASK_USER_UNANSWERED, isAskUserAnswers } from '@/features/agent/domain/agentTools';
-import { useCanvasStore } from '@/stores/canvasStore';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
+import {
+  listConfiguredImageModels,
+  resolveImageModelResolution,
+} from '@/features/canvas/models/availableModels';
 import { resolveImageGenerationResolution } from '@/features/canvas/models/imageGenerationOptions';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { useCanvasStore } from '@/stores/canvasStore';
 import { createCanvasAgent, type CanvasAgentUIMessage } from './canvasAgent';
 import { collectAgentNodeIds, withReferenceContext } from './referenceContext';
 import { resolveTurnBudget, resolveTurnImageCount } from './turnBudget';
 
 /** The thread's own model choice, read at send time so switching pickers applies to the next send. */
 export interface AgentThreadModels {
-  llm: AgentModelSelection | null;
+  llmModelId: string | null;
   imageModelId: string | null;
   imageResolution: string | null;
 }
@@ -67,7 +76,7 @@ export function shouldResumeAfterToolOutput({ messages }: { messages: CanvasAgen
 }
 
 export interface AgentChatTransportDeps {
-  resolveModel?: (selection: AgentModelSelection) => { model: LanguageModel; providerOptions: Record<string, Record<string, string>> };
+  resolveModel?: (publicModelId: string) => { model: LanguageModel; providerOptions: Record<string, Record<string, string>> };
 }
 
 /**
@@ -81,34 +90,45 @@ export class AgentChatTransport implements ChatTransport<CanvasAgentUIMessage> {
   ) {}
 
   async sendMessages(options: SendOptions): Promise<ReadableStream<UIMessageChunk>> {
-    const { llm, imageModelId, imageResolution } = this.getThreadModels();
-    if (!llm) {
-      throw new Error('No text model is selected for this conversation.');
+    const { llmModelId, imageModelId, imageResolution } = this.getThreadModels();
+    if (!llmModelId) {
+      throw new ManagedStreamError({ code: 'model_unavailable', retryable: false });
     }
     const agentSettings = useAgentSettingsStore.getState();
-    const { model, providerOptions } = this.deps.resolveModel?.(llm) ?? createAgentLanguageModel(
-      useSettingsStore.getState().textApis,
-      llm,
+    const managedModels = useManagedCatalogStore.getState().models;
+    const selectedTextModel = resolveTextModelSelection(managedModels, llmModelId);
+    const { model, providerOptions } = this.deps.resolveModel?.(llmModelId) ?? createAgentLanguageModel(
+      managedModels,
+      llmModelId,
       agentSettings.reasoningEffort,
     );
+    const imageModels = listConfiguredImageModels({ managedModels });
+    const selectedImageModel = imageModelId
+      ? imageModels.find((candidate) => candidate.id === imageModelId)
+      : undefined;
+    const resolvedResolution = selectedImageModel
+      ? resolveImageModelResolution(selectedImageModel, imageResolution).value
+      : resolveImageGenerationResolution(imageResolution ?? undefined).value;
     const requestedImageCount = resolveTurnImageCount(options.messages);
 
     const agent = createCanvasAgent({
       model,
       providerOptions,
       imageModelId,
-      imageResolution: resolveImageGenerationResolution(imageResolution ?? undefined).value,
+      imageResolution: resolvedResolution,
       budget: resolveTurnBudget(options.messages, agentSettings.maxImagesPerTurn),
       requestedImageCount,
       threadNodeIds: collectAgentNodeIds(options.messages),
-      // Unprobed models are assumed capable; the probe runs when a model is first picked.
-      vision: agentSettings.modelCapabilities[agentModelCapabilityKey(llm)]?.vision ?? true,
+      vision: selectedTextModel?.supportsVision ?? true,
     });
 
     return new DirectChatTransport({
       agent,
-      // The SDK masks errors for server use; in this local app the user needs the real cause.
-      onError: (error) => (error instanceof Error ? error.message : String(error)),
+      // Always map errors to white-label ManagedError payloads; never surface raw upstream text.
+      onError: (error) => {
+        const managed = extractAgentManagedError(error);
+        return JSON.stringify(managed ?? { code: 'upstream_error', retryable: false });
+      },
     }).sendMessages({
       ...options,
       messages: withReferenceContext(withoutIncompleteToolCalls(options.messages), useCanvasStore.getState().nodes),

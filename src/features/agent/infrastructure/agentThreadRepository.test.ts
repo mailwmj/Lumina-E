@@ -43,4 +43,17 @@ describe('serializeAgentMessage', () => {
     expect(record).toMatchObject({ id: 'u-1', threadId: 't1', seq: 4, role: 'user', createdAt: 99 });
     expect(deserializeAgentMessage(record)).toEqual(message);
   });
+
+  it('stores only white-label public_model_id and no upstream model name in metadata', () => {
+    const message = {
+      id: 'a-2',
+      role: 'assistant',
+      metadata: { model: 'studio-chat' },
+      parts: [{ type: 'text', text: '已完成' }],
+    } as unknown as UIMessage;
+    const record = serializeAgentMessage(message, 't1', 5, 100);
+    expect(record.metadataJson).toBe('{"model":"studio-chat"}');
+    expect(record.metadataJson).not.toContain('upstream-model-a');
+    expect(record.metadataJson).not.toContain('upstream.invalid');
+  });
 });

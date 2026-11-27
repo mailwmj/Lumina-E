@@ -80,7 +80,7 @@ async function runTurn(transport: AgentChatTransport, messages: CanvasAgentUIMes
 
 function transportFor(model: MockLanguageModelV4) {
   return new AgentChatTransport(
-    () => ({ llm: { apiId: 'api', modelId: 'm' }, imageModelId: 'image-model', imageResolution: '4K' }),
+    () => ({ llmModelId: 'studio-chat', imageModelId: 'image-model', imageResolution: '4K' }),
     { resolveModel: () => ({ model, providerOptions: {} }) },
   );
 }
@@ -139,7 +139,7 @@ describe('AgentChatTransport', () => {
     ]);
     let imageResolution: string | null = null;
     const transport = new AgentChatTransport(
-      () => ({ llm: { apiId: 'api', modelId: 'm' }, imageModelId: 'image-model', imageResolution }),
+      () => ({ llmModelId: 'studio-chat', imageModelId: 'image-model', imageResolution }),
       { resolveModel: () => ({ model, providerOptions: {} }) },
     );
     await runTurn(transport, [userMessage('cat')]);
@@ -225,15 +225,22 @@ describe('AgentChatTransport', () => {
 });
 
 describe('error reporting', () => {
-  it('surfaces the provider error text instead of a generic message', async () => {
-    const model = new MockLanguageModelV4({ doStream: async () => { throw new Error('401 invalid api key'); } });
+  it('maps stream errors to ManagedError JSON without leaking raw upstream text', async () => {
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        throw new Error('401 upstream.invalid raw secret error');
+      },
+    });
     const stream = await transportFor(model).sendMessages({
       chatId: 'thread-1', messageId: undefined, trigger: 'submit-message', abortSignal: undefined, messages: [userMessage('hi')],
     });
     const chunks: Array<{ type: string; errorText?: string }> = [];
     const reader = stream.getReader();
     for (let next = await reader.read(); !next.done; next = await reader.read()) chunks.push(next.value as never);
-    expect(chunks.find((chunk) => chunk.type === 'error')?.errorText).toContain('401 invalid api key');
+    const errorText = chunks.find((chunk) => chunk.type === 'error')?.errorText ?? '';
+    expect(JSON.parse(errorText)).toEqual({ code: 'upstream_error', retryable: false });
+    expect(errorText).not.toContain('upstream.invalid');
+    expect(errorText).not.toContain('raw secret');
   });
 });
 

@@ -8,28 +8,33 @@ import { useAgentSettingsStore, type AgentModelChoice } from '@/features/agent/s
 import { useAgentUiStore } from '@/features/agent/stores/agentUiStore';
 import { importCanvasAgentImages } from '@/features/canvas-agent/application/importCanvasAgentImages';
 import { listConfiguredTextModels } from '@/features/canvas/application/textModelSelection';
-import { listConfiguredImageModels } from '@/features/canvas/models/availableModels';
+import {
+  listConfiguredImageModels,
+  resolveImageModelResolution,
+} from '@/features/canvas/models/availableModels';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { useProjectStore } from '@/stores/projectStore';
-import { useSettingsStore } from '@/stores/settingsStore';
 import { collectNodeOrigins, deriveThreadTitle, persistAgentMessages } from './agentThreadService';
 import { parseRequestedImageCount } from './turnBudget';
 
 /** Last used models if still configured, otherwise the first configured ones. */
 export function resolveDefaultModelChoice(): AgentModelChoice {
-  const settings = useSettingsStore.getState();
-  const textModels = listConfiguredTextModels(settings.textApis);
-  const imageModels = listConfiguredImageModels({
-    managedModels: useManagedCatalogStore.getState().models,
-  });
+  const managedModels = useManagedCatalogStore.getState().models;
+  const textModels = listConfiguredTextModels(managedModels);
+  const selectableTextModels = textModels.filter((model) => model.supportsTools);
+  const imageModels = listConfiguredImageModels({ managedModels });
   const last = useAgentSettingsStore.getState().lastModelChoice;
-  const llm = textModels.find((model) => model.apiId === last.llm?.apiId && model.modelId === last.llm?.modelId)
-    ?? textModels[0];
-  const image = imageModels.find((model) => model.id === last.imageModelId) ?? imageModels[0];
+  const llm = selectableTextModels.find((model) => model.publicModelId === last.llmModelId)
+    ?? selectableTextModels[0]
+    ?? null;
+  const image = imageModels.find((model) => model.id === last.imageModelId) ?? imageModels[0] ?? null;
+  const imageResolution = image
+    ? resolveImageModelResolution(image, last.imageResolution).value
+    : last.imageResolution;
   return {
-    llm: llm ? { apiId: llm.apiId, modelId: llm.modelId } : null,
+    llmModelId: llm?.publicModelId ?? null,
     imageModelId: image?.id ?? null,
-    imageResolution: last.imageResolution,
+    imageResolution,
   };
 }
 
@@ -43,8 +48,8 @@ export function createAgentThread(projectId: string): AgentThreadRecord {
     title: '',
     createdAt: now,
     updatedAt: now,
-    llmApiId: choice.llm?.apiId ?? null,
-    llmModelId: choice.llm?.modelId ?? null,
+    llmApiId: null,
+    llmModelId: choice.llmModelId,
     imageModelId: choice.imageModelId,
     imageResolution: choice.imageResolution,
   };
@@ -95,8 +100,8 @@ export async function updateAgentThreadModels(threadId: string, choice: AgentMod
   useAgentSettingsStore.getState().setLastModelChoice(choice);
   await saveThread({
     ...thread,
-    llmApiId: choice.llm?.apiId ?? null,
-    llmModelId: choice.llm?.modelId ?? null,
+    llmApiId: null,
+    llmModelId: choice.llmModelId,
     imageModelId: choice.imageModelId,
     imageResolution: choice.imageResolution,
   });

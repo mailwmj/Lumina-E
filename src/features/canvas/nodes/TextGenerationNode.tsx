@@ -18,6 +18,7 @@ import {
 } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
 
+import { extractManagedError } from '@/commands/managed';
 import { UiButton, UiModal, UiTooltip } from '@/components/ui';
 import { AlertTriangle, Loader2, Sparkles, Square, Wand2, X } from '@/components/ui/icons';
 import {
@@ -25,7 +26,6 @@ import {
 } from '@/features/canvas/application/textGenerationInputs';
 import { materializeImageReferencePrompt } from '@/features/canvas/application/imageReferencePrompt';
 import { textGenerationGateway } from '@/features/canvas/application/canvasServices';
-import type { TextProviderRuntimeConfig } from '@/features/canvas/application/ports';
 import {
   TextGenerationRunController,
   canStartTextGeneration,
@@ -58,6 +58,8 @@ import {
 } from '@/features/canvas/ui/nodeControlStyles';
 import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
 import { TextModelSelector } from '@/features/canvas/ui/TextModelSelector';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { TextGenerationUpstreamContext } from './TextGenerationUpstreamContext';
@@ -74,10 +76,10 @@ type TextGenerationNodeProps = NodeProps & {
 };
 
 interface RunSnapshot {
+  publicModelId: string;
   prompt: string;
   referenceImages: string[];
   reasoningEffort: TextGenerationNodeData['textReasoningEffort'];
-  apiConfig: TextProviderRuntimeConfig;
 }
 
 interface NodeError {
@@ -85,7 +87,15 @@ interface NodeError {
   details?: string;
 }
 
-function normalizeError(error: unknown, fallback: string): NodeError {
+function normalizeError(
+  error: unknown,
+  fallback: string,
+  formatManagedError: (managed: ReturnType<typeof extractManagedError>) => string
+): NodeError {
+  const managed = extractManagedError(error);
+  if (managed) {
+    return { message: formatManagedError(managed), details: managed.code };
+  }
   if (error instanceof Error) {
     const details = typeof (error as Error & { details?: unknown }).details === 'string'
       ? (error as Error & { details?: string }).details
@@ -93,14 +103,9 @@ function normalizeError(error: unknown, fallback: string): NodeError {
     return { message: error.message || fallback, details };
   }
   if (typeof error === 'string') {
-    return { message: error || fallback, details: error || undefined };
+    return { message: error || fallback };
   }
-  try {
-    const details = JSON.stringify(error, null, 2);
-    return { message: fallback, details };
-  } catch {
-    return { message: fallback };
-  }
+  return { message: fallback };
 }
 
 export const TextGenerationNode = memo(({
@@ -121,7 +126,7 @@ export const TextGenerationNode = memo(({
   const reorderNodeInput = useCanvasStore((state) => state.reorderNodeInput);
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const updateNodeDataCoalesced = useCanvasStore((state) => state.updateNodeDataCoalesced);
-  const textApis = useSettingsStore((state) => state.textApis);
+  const managedModels = useManagedCatalogStore((state) => state.models);
   const textPolishConfig = useSettingsStore((state) => state.textPolishConfig);
   const setLastTextGenerationModelSelection = useSettingsStore(
     (state) => state.setLastTextGenerationModelSelection
@@ -144,16 +149,12 @@ export const TextGenerationNode = memo(({
     : null;
   const inputs = resolveInputs(workflowNodes, edges);
   const selectedModel = useMemo(
-    () => resolveTextModelSelection(textApis, data.textApiId, data.textModelId),
-    [data.textApiId, data.textModelId, textApis]
+    () => resolveTextModelSelection(managedModels, data.textModelId),
+    [data.textModelId, managedModels]
   );
   const selectedPolishModel = useMemo(
-    () => resolveTextModelSelection(
-      textApis,
-      textPolishConfig.textApiId ?? undefined,
-      textPolishConfig.textModelId ?? undefined
-    ),
-    [textApis, textPolishConfig.textApiId, textPolishConfig.textModelId]
+    () => resolveTextModelSelection(managedModels, textPolishConfig.publicModelId),
+    [managedModels, textPolishConfig.publicModelId]
   );
   const hasTextContext = inputs.textInputs.length > 0;
   const hasImageContext = inputs.imageInputs.length > 0;
@@ -328,7 +329,7 @@ export const TextGenerationNode = memo(({
         customPrompt: textPolishConfig.prompt,
         promptType: 'text',
         reasoningEffort: textPolishConfig.reasoningEffort ?? undefined,
-      }, selectedPolishModel.apiConfig);
+      }, selectedPolishModel.publicModelId);
       if (inputCompositionStateRef.current.isComposing) {
         return;
       }
@@ -337,7 +338,10 @@ export const TextGenerationNode = memo(({
       setInputDraft(nextState.draft);
       updateNodeData(id, { inputText: result.polished });
     } catch (error) {
-      const message = error instanceof Error ? error.message : t('common.error');
+      const managed = extractManagedError(error);
+      const message = managed
+        ? getManagedErrorMessage(t, managed)
+        : (error instanceof Error ? error.message : t('common.error'));
       void showErrorDialog(message, t('node.textGeneration.polishPrompt'));
     } finally {
       setIsPolishing(false);
@@ -373,19 +377,20 @@ export const TextGenerationNode = memo(({
     }
 
     const snapshot: RunSnapshot = {
+      publicModelId: selectedModel.publicModelId,
       prompt: inputs.effectivePrompt,
       referenceImages: [...inputs.referenceImages],
       reasoningEffort: data.textReasoningEffort,
-      apiConfig: { ...selectedModel.apiConfig, modelId: selectedModel.modelId },
     };
     setNodeError(null);
     setIsRunning(true);
     const outcome = await controllerRef.current.run(snapshot, async (captured) =>
       await textGenerationGateway.generate({
+        publicModelId: captured.publicModelId,
         text: captured.prompt,
-        referenceImages: captured.referenceImages,
+        imagePaths: captured.referenceImages,
         reasoningEffort: captured.reasoningEffort,
-      }, captured.apiConfig)
+      })
     );
 
     setIsRunning(controllerRef.current.isRunning());
@@ -395,7 +400,11 @@ export const TextGenerationNode = memo(({
     } else if (outcome.status === 'empty') {
       setNodeError({ message: t('node.textGeneration.emptyResponse') });
     } else if (outcome.status === 'failed') {
-      setNodeError(normalizeError(outcome.error, t('node.textGeneration.generationFailed')));
+      setNodeError(normalizeError(
+        outcome.error,
+        t('node.textGeneration.generationFailed'),
+        (managed) => getManagedErrorMessage(t, managed)
+      ));
     }
   }, [
     data.textReasoningEffort,
@@ -512,13 +521,11 @@ export const TextGenerationNode = memo(({
 
       <footer className={`${NODE_CONTROL_FOOTER_CLASS} justify-between gap-2`}>
         <TextModelSelector
-          textApis={textApis}
-          textApiId={data.textApiId}
           textModelId={data.textModelId}
           reasoningEffort={data.textReasoningEffort}
-          onChange={({ textApiId, textModelId }) => {
-            updateNodeData(id, { textApiId, textModelId });
-            setLastTextGenerationModelSelection({ apiId: textApiId, modelId: textModelId });
+          onChange={(publicModelId) => {
+            updateNodeData(id, { textApiId: undefined, textModelId: publicModelId });
+            setLastTextGenerationModelSelection(publicModelId);
           }}
           onReasoningEffortChange={(textReasoningEffort) =>
             updateNodeData(id, { textReasoningEffort })

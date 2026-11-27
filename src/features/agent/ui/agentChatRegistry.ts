@@ -19,7 +19,7 @@ const detachers = new Map<string, () => void>();
 function threadModels(threadId: string) {
   const thread = useAgentUiStore.getState().threads.find((item) => item.id === threadId);
   return {
-    llm: thread?.llmApiId && thread.llmModelId ? { apiId: thread.llmApiId, modelId: thread.llmModelId } : null,
+    llmModelId: thread?.llmApiId ? null : (thread?.llmModelId ?? null),
     imageModelId: thread?.imageModelId ?? null,
     imageResolution: thread?.imageResolution ?? null,
   };

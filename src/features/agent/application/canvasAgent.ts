@@ -19,7 +19,7 @@ export interface CanvasAgentConfig {
   requestedImageCount: number | null;
   /** Nodes earlier generate_image calls of this conversation created. */
   threadNodeIds: readonly string[];
-  /** False for models whose capability probe rejected images. */
+  /** Derived from the managed text model catalog's supports_vision flag. */
   vision: boolean;
 }
 
@@ -51,6 +51,7 @@ export function createCanvasAgent(config: CanvasAgentConfig) {
     tools: createAgentTools(config),
     // Keeps one tool set (and one message type) while hiding view_images from text-only models.
     activeTools,
+    maxRetries: 0,
     stopWhen: isStepCount(MAX_STEPS_PER_RUN),
     providerOptions: config.providerOptions,
     prepareStep: ({ messages }) => ({ messages: pruneHistoryImages(messages) }),

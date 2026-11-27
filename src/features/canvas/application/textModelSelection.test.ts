@@ -1,93 +1,85 @@
 import { describe, expect, it } from 'vitest';
 
-import { normalizeTextApiConfigs, type TextApiConfig } from '@/stores/settingsStore';
+import type { PublicModel } from '@/commands/managed';
 import {
   listConfiguredTextModels,
-  resolveEnabledTextModelSelection,
   resolveTextModelSelection,
 } from './textModelSelection';
 
-function textApi(overrides: Partial<TextApiConfig> = {}): TextApiConfig {
+function textModel(overrides: Partial<PublicModel> = {}): PublicModel {
   return {
-    id: 'gateway-a',
-    name: 'Gateway A',
-    apiKey: 'test-key',
-    baseUrl: 'https://gateway.example/v1',
-    modelId: 'model-a',
-    modelCatalog: null,
-    selectedModelIds: ['model-a', 'model-b'],
-    enabled: false,
+    public_model_id: 'studio-text-a',
+    display_name: 'Studio Text A',
+    capability: 'text',
+    sort_order: 1,
+    supports_vision: true,
+    supports_tools: true,
+    reasoning_efforts: ['low', 'high'],
+    ...overrides,
+  };
+}
+
+function imageModel(overrides: Partial<PublicModel> = {}): PublicModel {
+  return {
+    public_model_id: 'studio-image-a',
+    display_name: 'Studio Image A',
+    capability: 'image',
+    sort_order: 1,
+    supports_edit: true,
     ...overrides,
   };
 }
 
 describe('text model selection', () => {
-  it('migrates a legacy single-model API into the node model catalog', () => {
-    expect(normalizeTextApiConfigs([{
-      id: 'legacy',
-      name: 'Legacy API',
-      apiKey: 'key',
-      baseUrl: 'https://legacy.example/v1',
-      modelId: 'legacy-model',
-      enabled: true,
-    }])).toEqual([{
-      id: 'legacy',
-      name: 'Legacy API',
-      apiKey: 'key',
-      baseUrl: 'https://legacy.example/v1',
-      modelId: 'legacy-model',
-      modelCatalog: null,
-      selectedModelIds: ['legacy-model'],
-      enabled: true,
-    }]);
-  });
-
-  it('lists every selected model for every API', () => {
+  it('lists only managed text models and deduplicates by public_model_id', () => {
     expect(listConfiguredTextModels([
-      textApi(),
-      textApi({ id: 'gateway-b', name: 'Gateway B', selectedModelIds: ['model-c'] }),
-    ])).toEqual([
-      { apiId: 'gateway-a', apiName: 'Gateway A', modelId: 'model-a' },
-      { apiId: 'gateway-a', apiName: 'Gateway A', modelId: 'model-b' },
-      { apiId: 'gateway-b', apiName: 'Gateway B', modelId: 'model-c' },
-    ]);
-  });
-
-  it('uses an explicit node model even when its API is not globally enabled', () => {
-    const resolved = resolveTextModelSelection([textApi()], 'gateway-a', 'model-b');
-    expect(resolved?.modelId).toBe('model-b');
-    expect(resolved?.apiConfig.modelId).toBe('model-b');
-  });
-
-  it('uses the enabled API default for a legacy node without a selection', () => {
-    const resolved = resolveTextModelSelection([
-      textApi(),
-      textApi({
-        id: 'gateway-b',
-        name: 'Gateway B',
-        modelId: 'model-c',
-        selectedModelIds: ['model-c', 'model-d'],
-        enabled: true,
+      imageModel(),
+      textModel(),
+      textModel({ public_model_id: 'studio-text-a', display_name: 'Duplicate' }),
+      textModel({
+        public_model_id: 'studio-text-b',
+        display_name: 'Studio Text B',
+        supports_vision: false,
+        supports_tools: false,
+        reasoning_efforts: ['medium', 'invalid-level'],
       }),
+    ])).toEqual([
+      {
+        publicModelId: 'studio-text-a',
+        displayName: 'Studio Text A',
+        supportsVision: true,
+        supportsTools: true,
+        reasoningEfforts: ['low', 'high'],
+      },
+      {
+        publicModelId: 'studio-text-b',
+        displayName: 'Studio Text B',
+        supportsVision: false,
+        supportsTools: false,
+        reasoningEfforts: ['medium'],
+      },
     ]);
-    expect(resolved?.apiId).toBe('gateway-b');
-    expect(resolved?.modelId).toBe('model-c');
   });
 
-  it('requires an explicitly enabled API for media prompt polishing', () => {
-    expect(resolveEnabledTextModelSelection([textApi()])).toBeNull();
-    const resolved = resolveEnabledTextModelSelection([textApi({ enabled: true })]);
-    expect(resolved?.modelId).toBe('model-a');
+  it('resolves an explicit public_model_id from the catalog', () => {
+    const resolved = resolveTextModelSelection(
+      [textModel(), textModel({ public_model_id: 'studio-text-b', display_name: 'Studio Text B' })],
+      'studio-text-b'
+    );
+    expect(resolved?.publicModelId).toBe('studio-text-b');
+    expect(resolved?.displayName).toBe('Studio Text B');
   });
 
-  it('does not silently replace an explicit model that is no longer configured', () => {
-    expect(resolveTextModelSelection([textApi()], 'gateway-a', 'removed-model')).toBeNull();
-  });
-
-  it('supports legacy configs that only have modelId at runtime', () => {
-    const legacy = textApi({ selectedModelIds: [] });
-    expect(listConfiguredTextModels([legacy])).toEqual([
-      { apiId: 'gateway-a', apiName: 'Gateway A', modelId: 'model-a' },
+  it('falls back to the first catalog text model when no explicit selection is provided', () => {
+    const resolved = resolveTextModelSelection([
+      imageModel(),
+      textModel({ public_model_id: 'studio-text-first', display_name: 'First Text' }),
+      textModel({ public_model_id: 'studio-text-second', display_name: 'Second Text' }),
     ]);
+    expect(resolved?.publicModelId).toBe('studio-text-first');
+  });
+
+  it('does not silently replace an explicit model that was removed from the catalog', () => {
+    expect(resolveTextModelSelection([textModel()], 'removed-public-model')).toBeNull();
   });
 });

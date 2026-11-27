@@ -20,70 +20,73 @@ describe('prompt polishing settings', () => {
 
   it('creates an independent empty selection for a new profile', () => {
     expect(createPromptPolishConfig('template')).toEqual({
-      textApiId: null,
-      textModelId: null,
+      publicModelId: null,
       reasoningEffort: null,
       prompt: 'template',
     });
   });
 
-  it('keeps an explicit API and model reference without relying on API enabled state', () => {
+  it('keeps an explicit publicModelId reference without credentials', () => {
     expect(normalizePromptPolishConfig({
-      textApiId: 'provider-b',
-      textModelId: 'model-b',
+      publicModelId: 'studio-polish-v1',
       reasoningEffort: 'high',
       prompt: 'Keep the meaning.',
     }, DEFAULT_TEXT_POLISH_PROMPT)).toEqual({
-      textApiId: 'provider-b',
-      textModelId: 'model-b',
+      publicModelId: 'studio-polish-v1',
       reasoningEffort: 'high',
       prompt: 'Keep the meaning.',
     });
   });
 
-  it('uses safe defaults for malformed persisted values', () => {
+  it('uses safe defaults for malformed or legacy BYOK persisted values', () => {
     expect(normalizePromptPolishConfig({
-      textApiId: '  ',
-      textModelId: 42,
+      textApiId: 'legacy-provider',
+      textModelId: 'upstream-model-a',
+      publicModelId: '  ',
       reasoningEffort: 'unsupported',
     }, 'fallback template')).toEqual({
-      textApiId: null,
-      textModelId: null,
+      publicModelId: null,
       reasoningEffort: null,
       prompt: 'fallback template',
     });
   });
 
-  it('migrates the legacy shared selection into image and text profiles', () => {
+  it('drops legacy textApis, activeTextApiId, and BYOK text selections while preserving templates during migration', () => {
+    const sentinelKey = 'test-key-SENTINEL-text-migrate';
     const migrated = migrateSettingsState({
       textApis: [{
         id: 'legacy-provider',
         name: 'Legacy Provider',
-        apiKey: 'key',
-        baseUrl: 'https://legacy.example/v1',
-        modelId: 'legacy-model',
-        selectedModelIds: ['legacy-model'],
+        apiKey: sentinelKey,
+        baseUrl: 'https://upstream.invalid/v1',
+        modelId: 'upstream-model-a',
+        selectedModelIds: ['upstream-model-a'],
         enabled: true,
       }],
+      activeTextApiId: 'legacy-provider',
       textPolishReasoningEffort: 'high',
       imagePolishPrompt: 'legacy image template',
-    }, 24) as {
-      imagePolishConfig: unknown;
-      textPolishConfig: unknown;
-    };
+      lastTextGenerationModelSelection: { apiId: 'legacy-provider', modelId: 'upstream-model-a' },
+    }, 33) as Record<string, unknown>;
 
+    expect(migrated).not.toHaveProperty('textApis');
+    expect(migrated).not.toHaveProperty('activeTextApiId');
     expect(migrated.imagePolishConfig).toEqual({
-      textApiId: 'legacy-provider',
-      textModelId: 'legacy-model',
+      publicModelId: null,
       reasoningEffort: 'high',
       prompt: 'legacy image template',
     });
     expect(migrated.textPolishConfig).toMatchObject({
-      textApiId: 'legacy-provider',
-      textModelId: 'legacy-model',
+      publicModelId: null,
       reasoningEffort: 'high',
       prompt: DEFAULT_TEXT_POLISH_PROMPT,
     });
+    expect(migrated.lastTextGenerationModelSelection).toBeNull();
+
+    const serialized = JSON.stringify(migrated);
+    expect(serialized).not.toContain(sentinelKey);
+    expect(serialized).not.toContain('upstream.invalid');
+    expect(serialized).not.toContain('upstream-model-a');
   });
 
   it('drops legacy image API configs, keys, and legacy image selections during migration', () => {
@@ -125,26 +128,30 @@ describe('prompt polishing settings', () => {
     expect(serialized).not.toContain('upstream.invalid');
   });
 
-  it('retains managed lastImageModelSelection across setter and migration', () => {
+  it('retains managed lastImageModelSelection and lastTextGenerationModelSelection across setter and migration', () => {
     useSettingsStore.getState().setLastImageModelSelection({
       providerId: 'managed',
       modelId: 'studio-image-v1',
     });
+    useSettingsStore.getState().setLastTextGenerationModelSelection('studio-text-v1');
     expect(useSettingsStore.getState().lastImageModelSelection).toEqual({
       providerId: 'managed',
       modelId: 'studio-image-v1',
     });
+    expect(useSettingsStore.getState().lastTextGenerationModelSelection).toBe('studio-text-v1');
 
     const migrated = migrateSettingsState({
       lastImageModelSelection: { providerId: 'managed', modelId: 'studio-image-v1' },
-    }, 33) as { lastImageModelSelection: unknown };
+      lastTextGenerationModelSelection: 'studio-text-v1',
+    }, 34) as { lastImageModelSelection: unknown; lastTextGenerationModelSelection: unknown };
     expect(migrated.lastImageModelSelection).toEqual({
       providerId: 'managed',
       modelId: 'studio-image-v1',
     });
+    expect(migrated.lastTextGenerationModelSelection).toBe('studio-text-v1');
   });
 
-  it('writes settings-storage JSON with apiKey/baseUrl only under textApis (L5) and hidden videoApis', async () => {
+  it('migrates old settings-storage with textApis[].apiKey and writes apiKey/baseUrl only under videoApis', async () => {
     function collectCredentialPaths(value: unknown, prefix = ''): string[] {
       if (!value || typeof value !== 'object') return [];
       if (Array.isArray(value)) {
@@ -158,8 +165,19 @@ describe('prompt polishing settings', () => {
     }
 
     window.localStorage.setItem('settings-storage', JSON.stringify({
-      version: 32,
+      version: 33,
       state: {
+        textApis: [{
+          id: 'legacy-text',
+          name: 'Legacy Text',
+          apiKey: 'test-key-SENTINEL-text-storage',
+          baseUrl: 'https://upstream.invalid/v1',
+          modelId: 'upstream-model-a',
+          modelCatalog: null,
+          selectedModelIds: ['upstream-model-a'],
+          enabled: true,
+        }],
+        activeTextApiId: 'legacy-text',
         openAiImageApi: {
           apiKey: 'test-key-SENTINEL-storage',
           baseUrl: 'https://upstream.invalid/v1',
@@ -185,21 +203,21 @@ describe('prompt polishing settings', () => {
 
     const rawStored = window.localStorage.getItem('settings-storage');
     expect(rawStored).toBeTruthy();
+    expect(rawStored).not.toContain('test-key-SENTINEL-text-storage');
     expect(rawStored).not.toContain('test-key-SENTINEL-storage');
     expect(rawStored).not.toContain('test-key-SENTINEL-custom');
     expect(rawStored).not.toContain('upstream.invalid');
+    expect(rawStored).not.toContain('upstream-model-a');
 
     const stored = JSON.parse(rawStored!) as { version: number; state: Record<string, unknown> };
-    expect(stored.version).toBe(33);
+    expect(stored.version).toBe(34);
+    expect(stored.state).not.toHaveProperty('textApis');
+    expect(stored.state).not.toHaveProperty('activeTextApiId');
     expect(stored.state).not.toHaveProperty('openAiImageApi');
     expect(stored.state).not.toHaveProperty('customImageApis');
 
     const paths = collectCredentialPaths(stored.state);
     expect(paths).toEqual([
-      'textApis[0].apiKey',
-      'textApis[0].baseUrl',
-      'textApis[1].apiKey',
-      'textApis[1].baseUrl',
       'videoApis[0].apiKey',
       'videoApis[0].baseUrl',
       'videoApis[1].apiKey',

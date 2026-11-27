@@ -3,20 +3,13 @@ import { persist } from 'zustand/middleware';
 
 import { TEXT_REASONING_EFFORTS, type TextReasoningEffort } from '@/features/canvas/models/types';
 import { resolveImageGenerationResolution } from '@/features/canvas/models/imageGenerationOptions';
-import type { AgentModelSelection } from '@/features/agent/infrastructure/agentModelFactory';
 
 export const AGENT_MAX_IMAGES_LIMIT = 8;
 export const DEFAULT_AGENT_MAX_IMAGES_PER_TURN = 4;
 export const DEFAULT_AGENT_REASONING_EFFORT: TextReasoningEffort = 'max';
 
-export interface AgentModelCapabilities {
-  tools: boolean;
-  vision: boolean;
-  probedAt: number;
-}
-
 export interface AgentModelChoice {
-  llm: AgentModelSelection | null;
+  llmModelId: string | null;
   imageModelId: string | null;
   imageResolution: string;
 }
@@ -26,16 +19,9 @@ interface AgentSettingsState {
   reasoningEffort: TextReasoningEffort | null;
   /** Seeds the model pickers of a new thread; each thread then keeps its own choice. */
   lastModelChoice: AgentModelChoice;
-  /** Keyed by `agentModelCapabilityKey`. */
-  modelCapabilities: Record<string, AgentModelCapabilities>;
   setMaxImagesPerTurn: (value: number) => void;
   setReasoningEffort: (value: TextReasoningEffort | null) => void;
   setLastModelChoice: (choice: AgentModelChoice) => void;
-  setModelCapabilities: (selection: AgentModelSelection, capabilities: AgentModelCapabilities) => void;
-}
-
-export function agentModelCapabilityKey(selection: AgentModelSelection): string {
-  return `${selection.apiId}/${selection.modelId}`;
 }
 
 export function normalizeMaxImagesPerTurn(value: unknown): number {
@@ -55,19 +41,21 @@ function normalizeReasoningEffort(value: unknown): TextReasoningEffort | null {
     : DEFAULT_AGENT_REASONING_EFFORT;
 }
 
-function normalizeSelection(value: unknown): AgentModelSelection | null {
-  const record = value as Partial<AgentModelSelection> | null | undefined;
-  return typeof record?.apiId === 'string' && typeof record.modelId === 'string' && record.apiId && record.modelId
-    ? { apiId: record.apiId, modelId: record.modelId }
-    : null;
-}
-
 function normalizeModelChoice(value: unknown): AgentModelChoice {
   const record = value as Partial<AgentModelChoice> | null | undefined;
+  const llmModelId = typeof record?.llmModelId === 'string' && record.llmModelId.trim()
+    ? record.llmModelId.trim()
+    : null;
+  const imageModelId = typeof record?.imageModelId === 'string' && record.imageModelId.trim()
+    ? record.imageModelId.trim()
+    : null;
+  const imageResolution = typeof record?.imageResolution === 'string' && record.imageResolution.trim()
+    ? record.imageResolution.trim()
+    : resolveImageGenerationResolution(undefined).value;
   return {
-    llm: normalizeSelection(record?.llm),
-    imageModelId: typeof record?.imageModelId === 'string' && record.imageModelId ? record.imageModelId : null,
-    imageResolution: resolveImageGenerationResolution(record?.imageResolution).value,
+    llmModelId,
+    imageModelId,
+    imageResolution,
   };
 }
 
@@ -76,18 +64,28 @@ export const useAgentSettingsStore = create<AgentSettingsState>()(
     (set) => ({
       maxImagesPerTurn: DEFAULT_AGENT_MAX_IMAGES_PER_TURN,
       reasoningEffort: DEFAULT_AGENT_REASONING_EFFORT,
-      lastModelChoice: { llm: null, imageModelId: null, imageResolution: resolveImageGenerationResolution(undefined).value },
-      modelCapabilities: {},
+      lastModelChoice: {
+        llmModelId: null,
+        imageModelId: null,
+        imageResolution: resolveImageGenerationResolution(undefined).value,
+      },
       setMaxImagesPerTurn: (value) => set({ maxImagesPerTurn: normalizeMaxImagesPerTurn(value) }),
       setReasoningEffort: (value) => set({ reasoningEffort: normalizeReasoningEffort(value) }),
       setLastModelChoice: (choice) => set({ lastModelChoice: normalizeModelChoice(choice) }),
-      setModelCapabilities: (selection, capabilities) => set((state) => ({
-        modelCapabilities: { ...state.modelCapabilities, [agentModelCapabilityKey(selection)]: capabilities },
-      })),
     }),
     {
       name: 'agent-settings-storage',
-      version: 1,
+      version: 2,
+      migrate: (persisted) => {
+        const record = (persisted ?? {}) as Partial<AgentSettingsState>;
+        return {
+          maxImagesPerTurn: normalizeMaxImagesPerTurn(record.maxImagesPerTurn),
+          reasoningEffort: 'reasoningEffort' in record
+            ? normalizeReasoningEffort(record.reasoningEffort)
+            : DEFAULT_AGENT_REASONING_EFFORT,
+          lastModelChoice: normalizeModelChoice(record.lastModelChoice),
+        };
+      },
       merge: (persisted, current) => {
         const record = (persisted ?? {}) as Partial<AgentSettingsState>;
         return {
@@ -97,9 +95,6 @@ export const useAgentSettingsStore = create<AgentSettingsState>()(
             ? normalizeReasoningEffort(record.reasoningEffort)
             : current.reasoningEffort,
           lastModelChoice: normalizeModelChoice(record.lastModelChoice),
-          modelCapabilities: record.modelCapabilities && typeof record.modelCapabilities === 'object'
-            ? record.modelCapabilities
-            : {},
         };
       },
     }

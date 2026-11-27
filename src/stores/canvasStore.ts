@@ -45,6 +45,7 @@ import {
 } from '@/features/canvas/application/canvasConnection';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
 import { resolveConfiguredImageModel } from '@/features/canvas/models';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import {
   resolveMinEdgeFittedSize,
@@ -95,8 +96,8 @@ function applyNodeModelDefaults(
   data: Partial<CanvasNodeData>
 ): Partial<CanvasNodeData> {
   if (type === CANVAS_NODE_TYPES.textGeneration) {
-    const selectionData = data as { textApiId?: unknown; textModelId?: unknown };
-    if (typeof selectionData.textApiId === 'string' || typeof selectionData.textModelId === 'string') {
+    const selectionData = data as { textModelId?: unknown };
+    if (typeof selectionData.textModelId === 'string') {
       return data;
     }
     const settings = useSettingsStore.getState();
@@ -104,13 +105,12 @@ function applyNodeModelDefaults(
     if (lastSelection) {
       return {
         ...data,
-        textApiId: lastSelection.apiId,
-        textModelId: lastSelection.modelId,
+        textModelId: lastSelection,
       };
     }
-    const resolved = resolveTextModelSelection(settings.textApis);
+    const resolved = resolveTextModelSelection(useManagedCatalogStore.getState().models);
     return resolved
-      ? { ...data, textApiId: resolved.apiId, textModelId: resolved.modelId }
+      ? { ...data, textModelId: resolved.publicModelId }
       : data;
   }
 

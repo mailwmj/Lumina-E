@@ -54,7 +54,10 @@ import {
   NODE_CONTROL_PRIMARY_BUTTON_CLASS,
 } from '@/features/canvas/ui/nodeControlStyles';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
+import { extractManagedError } from '@/commands/managed';
 import { UiButton, UiSelect, UiTooltip } from '@/components/ui';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { logger } from '@/lib/logger';
@@ -119,15 +122,11 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const addNodeBatch = useCanvasStore((state) => state.addNodeBatch);
   const addEdge = useCanvasStore((state) => state.addEdge);
   const videoApis = useSettingsStore((state) => state.videoApis);
-  const textApis = useSettingsStore((state) => state.textApis);
+  const managedModels = useManagedCatalogStore((state) => state.models);
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
   const selectedPolishModel = useMemo(
-    () => resolveTextModelSelection(
-      textApis,
-      imagePolishConfig.textApiId ?? undefined,
-      imagePolishConfig.textModelId ?? undefined
-    ),
-    [imagePolishConfig.textApiId, imagePolishConfig.textModelId, textApis]
+    () => resolveTextModelSelection(managedModels, imagePolishConfig.publicModelId),
+    [imagePolishConfig.publicModelId, managedModels]
   );
   const nodeType = workflowNodes.find((node) => node.id === id)?.type;
   const isLegacyVideoFrame = nodeType === CANVAS_NODE_TYPES.videoFrame;
@@ -390,23 +389,14 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
         customPrompt: effectivePolishPrompt,
         promptType: 'video',
         reasoningEffort: imagePolishConfig.reasoningEffort ?? undefined,
-      }, selectedPolishModel.apiConfig);
+      }, selectedPolishModel.publicModelId);
       setPromptDraft(result.polished);
       updateNodeData(id, { prompt: result.polished });
     } catch (err) {
-      let message = t('node.videoGen.polishFailed');
-      if (err instanceof Error) {
-        message = err.message;
-      } else if (typeof err === 'string') {
-        message = err;
-      } else if (err && typeof err === 'object') {
-        const errObj = err as Record<string, unknown>;
-        if (errObj.message) {
-          message = String(errObj.message);
-        } else {
-          message = JSON.stringify(err);
-        }
-      }
+      const managed = extractManagedError(err);
+      const message = managed
+        ? getManagedErrorMessage(t, managed)
+        : (err instanceof Error ? err.message : t('node.videoGen.polishFailed'));
       void showErrorDialog(message, t('node.videoGen.polishFailed'));
     } finally {
       setIsPolishing(false);
