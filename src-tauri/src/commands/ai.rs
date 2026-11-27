@@ -12,7 +12,7 @@ use tokio::task::AbortHandle;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::ai::error::{default_retryable_for_code, managed_error_from_stored_code};
+use crate::ai::error::managed_error_from_stored_code;
 use crate::ai::generation_recovery::{
     clear_poll_recovery, schedule_transient_poll_retry, PollRecovery,
 };
@@ -272,6 +272,8 @@ fn open_db_at(db_path: &Path) -> Result<Connection, ManagedError> {
         .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
     conn.pragma_update(None, "temp_store", "MEMORY")
         .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
+    conn.pragma_update(None, "secure_delete", "ON")
+        .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
     conn.busy_timeout(Duration::from_millis(3000))
         .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
 
@@ -362,6 +364,8 @@ fn update_generation_job_terminal(
         params![status, local_path, error_code, now_ms(), job_id],
     )
     .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
+    // Best-effort WAL truncate so cleared in-flight task ids do not linger in -wal frames.
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     Ok(())
 }
 
@@ -546,63 +550,15 @@ async fn persist_completed_image_source(
         _ => env.resolve_output_dir(output_scope)?,
     };
 
-    // Segment 1 minimal persistence hook; Segment 2 replaces this with
-    // `commands::image::download_and_persist_generated_image` (custom redirect policy,
-    // magic-byte validation, PNG/JPEG/WebP metadata stripping, atomic write).
-    let bytes = if let Some((_, payload)) = image_source.split_once(',') {
-        use base64::{engine::general_purpose::STANDARD, Engine};
-        STANDARD
-            .decode(payload.trim())
-            .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
-    } else if image_source.starts_with("http://") || image_source.starts_with("https://") || image_source.starts_with('/') {
-        let client = build_upstream_client(env.async_timeout)?;
-        let url = if image_source.starts_with('/') {
-            crate::ai::resolve_route_path(&route.base_url, image_source)?
-        } else {
-            url::Url::parse(image_source)
-                .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
-        };
-        let mut req = client.get(url.clone());
-        if url.origin() == route.base_url.origin() {
-            let headers = crate::ai::build_route_headers(route)?;
-            req = req.headers(headers);
-        }
-        let resp = req.send().await.map_err(|_| {
-            warn!(
-                job_id = job_id,
-                stage = "download",
-                code = ManagedErrorCode::DownloadFailed.as_str(),
-                "image result download failed"
-            );
-            ManagedError::retryable(ManagedErrorCode::DownloadFailed)
-        })?;
-        if !resp.status().is_success() {
-            warn!(
-                job_id = job_id,
-                stage = "download",
-                http_status = resp.status().as_u16(),
-                code = ManagedErrorCode::DownloadFailed.as_str(),
-                "image result download non-2xx"
-            );
-            return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
-        }
-        resp.bytes()
-            .await
-            .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
-            .to_vec()
-    } else {
-        return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
-    };
-
-    let rand_id = Uuid::new_v4().simple().to_string();
-    let safe_model: String = public_model_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
-        .collect();
-    let file_path = output_dir.join(format!("luminae_{}_{}.png", safe_model, &rand_id[..8]));
-    std::fs::write(&file_path, bytes)
-        .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
-    Ok(file_path.to_string_lossy().to_string())
+    crate::commands::image::download_and_persist_generated_image(
+        route,
+        image_source,
+        output_dir,
+        public_model_id,
+        job_id,
+        env.async_timeout,
+    )
+    .await
 }
 
 pub(crate) async fn submit_generate_image_job_with_env(
@@ -669,72 +625,75 @@ pub(crate) async fn submit_generate_image_job_with_env(
             let spawned_public_model_id = snapshot.public_model_id.clone();
             let spawned_scope = input.output_scope.clone();
             let spawned_app = app.clone();
+            let dispatch = tracing::dispatcher::get_default(|d| d.clone());
 
-            let handle = tokio::spawn(async move {
-                let outcome = async {
-                    let client = build_upstream_client(spawned_env.sync_timeout)?;
-                    match submit_managed_openai_image(&client, &route, &req).await? {
-                        ManagedTaskSubmission::Succeeded(image_source) => {
-                            persist_completed_image_source(
-                                &spawned_env,
-                                spawned_app.as_ref(),
-                                &route,
-                                spawned_public_model_id.as_str(),
-                                &spawned_scope,
-                                image_source.as_str(),
-                                spawned_job_id.as_str(),
-                            )
-                            .await
-                        }
-                        ManagedTaskSubmission::Queued(_) => Err(ManagedError::retryable(
-                            ManagedErrorCode::UpstreamError,
-                        )),
-                    }
-                }
-                .await;
-
-                let cancelled = get_generation_job(&spawned_env.db_path, spawned_job_id.as_str())
-                    .ok()
-                    .flatten()
-                    .is_some_and(|rec| rec.status == "cancelled");
-
-                match outcome {
-                    Ok(local_path) => {
-                        if cancelled {
-                            let _ = std::fs::remove_file(&local_path);
-                        } else {
-                            let _ = update_generation_job_terminal(
-                                &spawned_env.db_path,
-                                spawned_job_id.as_str(),
-                                "succeeded",
-                                Some(local_path.as_str()),
-                                None,
-                            );
+            let mut active_guard = active_sync_jobs().write().await;
+            let handle = tokio::spawn(tracing::instrument::WithSubscriber::with_subscriber(
+                async move {
+                    let outcome = async {
+                        let client = build_upstream_client(spawned_env.sync_timeout)?;
+                        match submit_managed_openai_image(&client, &route, &req).await? {
+                            ManagedTaskSubmission::Succeeded(image_source) => {
+                                persist_completed_image_source(
+                                    &spawned_env,
+                                    spawned_app.as_ref(),
+                                    &route,
+                                    spawned_public_model_id.as_str(),
+                                    &spawned_scope,
+                                    image_source.as_str(),
+                                    spawned_job_id.as_str(),
+                                )
+                                .await
+                            }
+                            ManagedTaskSubmission::Queued(_) => Err(ManagedError::retryable(
+                                ManagedErrorCode::UpstreamError,
+                            )),
                         }
                     }
-                    Err(err) => {
-                        if !cancelled {
-                            let _ = update_generation_job_terminal(
-                                &spawned_env.db_path,
-                                spawned_job_id.as_str(),
-                                "failed",
-                                None,
-                                Some(err.code.as_str()),
-                            );
+                    .await;
+
+                    let cancelled = get_generation_job(&spawned_env.db_path, spawned_job_id.as_str())
+                        .ok()
+                        .flatten()
+                        .is_some_and(|rec| rec.status == "cancelled");
+
+                    match outcome {
+                        Ok(local_path) => {
+                            if cancelled {
+                                let _ = std::fs::remove_file(&local_path);
+                            } else {
+                                let _ = update_generation_job_terminal(
+                                    &spawned_env.db_path,
+                                    spawned_job_id.as_str(),
+                                    "succeeded",
+                                    Some(local_path.as_str()),
+                                    None,
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            if !cancelled {
+                                let _ = update_generation_job_terminal(
+                                    &spawned_env.db_path,
+                                    spawned_job_id.as_str(),
+                                    "failed",
+                                    None,
+                                    Some(err.code.as_str()),
+                                );
+                            }
                         }
                     }
-                }
 
-                active_sync_jobs()
-                    .write()
-                    .await
-                    .remove(spawned_job_id.as_str());
-            });
+                    active_sync_jobs()
+                        .write()
+                        .await
+                        .remove(spawned_job_id.as_str());
+                },
+                dispatch,
+            ));
 
-            active_sync_jobs()
-                .write()
-                .await
-                .insert(job_id.clone(), handle.abort_handle());
+            active_guard.insert(job_id.clone(), handle.abort_handle());
+            drop(active_guard);
 
             Ok(job_id)
         }
@@ -1297,6 +1256,7 @@ pub async fn list_models() -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::error::default_retryable_for_code;
     use crate::managed::Adapter;
     use serde_json::json;
 
@@ -1599,6 +1559,986 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stored.status, "running");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[derive(Clone, Default)]
+    struct LogCaptureWriter {
+        buf: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    impl std::io::Write for LogCaptureWriter {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.buf.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCaptureWriter {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn test_png_with_metadata(sentinel: &str) -> (Vec<u8>, image::RgbaImage) {
+        let pixels = image::RgbaImage::from_fn(4, 4, |x, y| {
+            image::Rgba([(x * 50) as u8, (y * 60) as u8, 200, 255])
+        });
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(pixels.clone())
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        let clean = buf.into_inner();
+        let iend_pos = clean.len() - 12;
+
+        let make_chunk = |ctype: &[u8; 4], data: &[u8]| -> Vec<u8> {
+            let mut crc: u32 = 0xFFFF_FFFF;
+            for &b in ctype.iter().chain(data.iter()) {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if (crc & 1) != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            crc ^= 0xFFFF_FFFF;
+            let mut c = Vec::with_capacity(12 + data.len());
+            c.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            c.extend_from_slice(ctype);
+            c.extend_from_slice(data);
+            c.extend_from_slice(&crc.to_be_bytes());
+            c
+        };
+
+        let mut dirty = Vec::new();
+        dirty.extend_from_slice(&clean[..iend_pos]);
+        let text_data = format!("Software\0{sentinel}");
+        dirty.extend_from_slice(&make_chunk(b"tEXt", text_data.as_bytes()));
+        let itxt_data = format!("Description\0\0\0\0\0{sentinel}");
+        dirty.extend_from_slice(&make_chunk(b"iTXt", itxt_data.as_bytes()));
+        let exif_data = format!("Exif\0\0{sentinel}");
+        dirty.extend_from_slice(&make_chunk(b"eXIf", exif_data.as_bytes()));
+        dirty.extend_from_slice(&clean[iend_pos..]);
+        (dirty, pixels)
+    }
+
+    fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+        !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    async fn setup_managed_state_with_models(
+        cp_server: &mut mockito::ServerGuard,
+        models: Value,
+    ) -> ManagedState {
+        let _login = cp_server
+            .mock("POST", "/api/v1/client/auth/login")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(tokens_json())
+            .create_async()
+            .await;
+
+        let config_path = format!(
+            "/api/v1/client/runtime-config?adapters={}",
+            Adapter::query_value()
+        );
+        let _cfg = cp_server
+            .mock("GET", config_path.as_str())
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "config_version": 1,
+                    "ttl_seconds": 900,
+                    "models": models
+                })
+                .to_string(),
+            )
+            .create_async()
+            .await;
+
+        let state = ManagedState::with_base_url(cp_server.url());
+        state.login("alice", "pass").await.unwrap();
+        state
+    }
+
+    #[tokio::test]
+    async fn sync_and_async_jobs_persist_clean_files_and_never_leak_sentinels_to_public_job_sqlite_or_logs()
+    {
+        use tracing::instrument::WithSubscriber;
+
+        let capture = LogCaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .finish();
+
+        let sentinel_key = "test-key-SENTINEL-e2e-77a1";
+        let sentinel_upstream_model = "upstream-model-SENTINEL-e2e";
+        let sentinel_task_prefix = "task-SENTINEL-99a8";
+        let sentinel_task_id = format!("{sentinel_task_prefix}-beef");
+
+        let (root, env) = temp_runtime_env();
+
+        async {
+            let mut cp_server = mockito::Server::new_async().await;
+            let mut upstream = mockito::Server::new_async().await;
+            let (dirty_png, expected_pixels) =
+                test_png_with_metadata("upstream.invalid-SENTINEL-meta");
+
+            let _sync_gen = upstream
+                .mock("POST", "/v1/images/generations")
+                .match_body(mockito::Matcher::PartialJson(json!({
+                    "model": sentinel_upstream_model,
+                    "prompt": "sync apple"
+                })))
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body(
+                    json!({
+                        "data": [{ "url": format!("{}/assets/sync.png", upstream.url()) }]
+                    })
+                    .to_string(),
+                )
+                .expect(1)
+                .create_async()
+                .await;
+
+            let _sync_asset = upstream
+                .mock("GET", "/assets/sync.png")
+                .with_status(200)
+                .with_header("content-type", "image/png")
+                .with_body(dirty_png.clone())
+                .expect(1)
+                .create_async()
+                .await;
+
+            let _async_gen = upstream
+                .mock("POST", "/v1/images/generations")
+                .match_body(mockito::Matcher::PartialJson(json!({
+                    "model": sentinel_upstream_model,
+                    "prompt": "async apple",
+                    "async": true
+                })))
+                .with_status(202)
+                .with_header("content-type", "application/json")
+                .with_body(
+                    json!({
+                        "id": sentinel_task_id,
+                        "task_id": sentinel_task_id,
+                        "status": "running"
+                    })
+                    .to_string(),
+                )
+                .expect(1)
+                .create_async()
+                .await;
+
+            let _async_poll_done = upstream
+                .mock("GET", format!("/v1/images/{sentinel_task_id}").as_str())
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body(
+                    json!({
+                        "id": sentinel_task_id,
+                        "status": "completed",
+                        "data": [{ "url": format!("{}/assets/async.png", upstream.url()) }]
+                    })
+                    .to_string(),
+                )
+                .expect(1)
+                .create_async()
+                .await;
+
+            let _async_asset = upstream
+                .mock("GET", "/assets/async.png")
+                .with_status(200)
+                .with_header("content-type", "image/png")
+                .with_body(dirty_png.clone())
+                .expect(1)
+                .create_async()
+                .await;
+
+            let state = setup_managed_state_with_models(
+                &mut cp_server,
+                json!([
+                    {
+                        "public_model_id": "studio-sync",
+                        "display_name": "Studio Sync",
+                        "capability": "image",
+                        "sort_order": 1,
+                        "route": {
+                            "revision": "rev-s1",
+                            "adapter_type": "openai_image",
+                            "base_url": format!("{}/v1", upstream.url()),
+                            "auth_type": "bearer",
+                            "api_key": sentinel_key,
+                            "upstream_model_id": sentinel_upstream_model,
+                            "extra_headers": {},
+                            "request_profile": {}
+                        }
+                    },
+                    {
+                        "public_model_id": "studio-async",
+                        "display_name": "Studio Async",
+                        "capability": "image",
+                        "sort_order": 2,
+                        "route": {
+                            "revision": "rev-a1",
+                            "adapter_type": "openai_image_async",
+                            "base_url": format!("{}/v1", upstream.url()),
+                            "auth_type": "bearer",
+                            "api_key": sentinel_key,
+                            "upstream_model_id": sentinel_upstream_model,
+                            "extra_headers": {},
+                            "request_profile": {}
+                        }
+                    }
+                ]),
+            )
+            .await;
+
+            // Sync path
+            let sync_job_id = submit_generate_image_job_with_env(
+                env.clone(),
+                None,
+                &state,
+                ImageJobInput {
+                    public_model_id: "studio-sync".to_string(),
+                    prompt: "sync apple".to_string(),
+                    aspect_ratio: "1:1".to_string(),
+                    resolution: "1K".to_string(),
+                    reference_images: vec![],
+                    output_scope: OutputScope::Project {
+                        project_id: "proj-e2e".to_string(),
+                    },
+                    extra_params: None,
+                },
+            )
+            .await
+            .unwrap();
+
+            let sync_job = loop {
+                let job = get_generate_image_job_with_env(
+                    env.clone(),
+                    None,
+                    &state,
+                    sync_job_id.clone(),
+                    false,
+                )
+                .await
+                .unwrap();
+                if job.status != "running" {
+                    break job;
+                }
+                tokio::task::yield_now().await;
+            };
+            assert_eq!(sync_job.status, "succeeded");
+            let sync_path = PathBuf::from(sync_job.local_path.as_ref().unwrap());
+            assert!(sync_path.is_file());
+            let sync_name = sync_path.file_name().unwrap().to_str().unwrap();
+            assert!(sync_name.starts_with("luminae_studio-sync_"));
+            assert!(!sync_name.contains(sentinel_upstream_model));
+
+            // Async path
+            let async_job_id = submit_generate_image_job_with_env(
+                env.clone(),
+                None,
+                &state,
+                ImageJobInput {
+                    public_model_id: "studio-async".to_string(),
+                    prompt: "async apple".to_string(),
+                    aspect_ratio: "1:1".to_string(),
+                    resolution: "1K".to_string(),
+                    reference_images: vec![],
+                    output_scope: OutputScope::Project {
+                        project_id: "proj-e2e".to_string(),
+                    },
+                    extra_params: None,
+                },
+            )
+            .await
+            .unwrap();
+
+            let async_job = get_generate_image_job_with_env(
+                env.clone(),
+                None,
+                &state,
+                async_job_id,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(async_job.status, "succeeded");
+            let async_path = PathBuf::from(async_job.local_path.as_ref().unwrap());
+            assert!(async_path.is_file());
+            let async_bytes = std::fs::read(&async_path).unwrap();
+            assert!(!async_bytes.windows(4).any(|w| w == b"tEXt" || w == b"iTXt" || w == b"eXIf"));
+            assert_eq!(
+                image::load_from_memory(&async_bytes).unwrap().to_rgba8(),
+                expected_pixels
+            );
+
+            // Check PublicJob JSON has zero leaks
+            for job in [&sync_job, &async_job] {
+                let job_json = serde_json::to_string(job).unwrap();
+                for forbidden in [
+                    sentinel_key,
+                    "upstream.invalid",
+                    sentinel_task_prefix,
+                    sentinel_upstream_model,
+                ] {
+                    assert!(
+                        !job_json.contains(forbidden),
+                        "PublicJob leaked {forbidden}: {job_json}"
+                    );
+                }
+            }
+        }
+        .with_subscriber(subscriber)
+        .await;
+
+        // Byte-scan SQLite DB + WAL + captured tracing logs
+        let db_bytes = std::fs::read(&env.db_path).unwrap_or_default();
+        let wal_path = PathBuf::from(format!("{}-wal", env.db_path.display()));
+        let wal_bytes = std::fs::read(&wal_path).unwrap_or_default();
+        let log_bytes = capture.buf.lock().unwrap().clone();
+
+        for (label, haystack) in [
+            ("sqlite db", db_bytes.as_slice()),
+            ("sqlite wal", wal_bytes.as_slice()),
+            ("tracing logs", log_bytes.as_slice()),
+        ] {
+            for forbidden in [
+                sentinel_key,
+                "upstream.invalid",
+                sentinel_task_prefix,
+                sentinel_upstream_model,
+            ] {
+                assert!(
+                    !contains_bytes(haystack, forbidden.as_bytes()),
+                    "{label} unexpectedly contained forbidden marker {forbidden}"
+                );
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn download_500_fails_job_with_download_failed_and_db_not_succeeded() {
+        let (root, env) = temp_runtime_env();
+        let mut cp_server = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+
+        let _submit = upstream
+            .mock("POST", "/v1/images/generations")
+            .with_status(202)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"task_id":"task-dl500","status":"running"}"#)
+            .create_async()
+            .await;
+
+        let _poll = upstream
+            .mock("GET", "/v1/images/task-dl500")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "task_id": "task-dl500",
+                    "status": "completed",
+                    "data": [{ "url": format!("{}/assets/broken.png", upstream.url()) }]
+                })
+                .to_string(),
+            )
+            .create_async()
+            .await;
+
+        let _download_500 = upstream
+            .mock("GET", "/assets/broken.png")
+            .with_status(500)
+            .with_body("internal error on upstream.invalid")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let state = setup_managed_state_with_models(
+            &mut cp_server,
+            json!([{
+                "public_model_id": "studio-async",
+                "display_name": "Studio Async",
+                "capability": "image",
+                "sort_order": 1,
+                "route": {
+                    "revision": "rev-1",
+                    "adapter_type": "openai_image_async",
+                    "base_url": format!("{}/v1", upstream.url()),
+                    "auth_type": "bearer",
+                    "api_key": "test-key-SENTINEL-dl500",
+                    "upstream_model_id": "upstream-model-a",
+                    "extra_headers": {},
+                    "request_profile": {}
+                }
+            }]),
+        )
+        .await;
+
+        let job_id = submit_generate_image_job_with_env(
+            env.clone(),
+            None,
+            &state,
+            ImageJobInput {
+                public_model_id: "studio-async".to_string(),
+                prompt: "apple".to_string(),
+                aspect_ratio: "1:1".to_string(),
+                resolution: "1K".to_string(),
+                reference_images: vec![],
+                output_scope: OutputScope::Project {
+                    project_id: "proj-dl".to_string(),
+                },
+                extra_params: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let job = get_generate_image_job_with_env(env.clone(), None, &state, job_id.clone(), false)
+            .await
+            .unwrap();
+        assert_eq!(job.status, "failed");
+        assert_eq!(job.local_path, None);
+        assert_eq!(
+            job.error,
+            Some(ManagedError::retryable(ManagedErrorCode::DownloadFailed))
+        );
+
+        let record = get_generation_job(&env.db_path, &job_id).unwrap().unwrap();
+        assert_ne!(record.status, "succeeded");
+        assert_eq!(record.status, "failed");
+        assert_eq!(record.error.as_deref(), Some("download_failed"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn batch_crop_output_lands_in_batch_cache_dir_and_survives_project_images_prune() {
+        let (root, env) = temp_runtime_env();
+        let mut cp_server = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let (png_bytes, _) = test_png_with_metadata("clean");
+
+        let _submit = upstream
+            .mock("POST", "/v1/images/generations")
+            .with_status(202)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"task_id":"task-bc1","status":"running"}"#)
+            .create_async()
+            .await;
+        let _poll = upstream
+            .mock("GET", "/v1/images/task-bc1")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "task_id": "task-bc1",
+                    "status": "completed",
+                    "data": [{ "url": format!("{}/assets/bc.png", upstream.url()) }]
+                })
+                .to_string(),
+            )
+            .create_async()
+            .await;
+        let _asset = upstream
+            .mock("GET", "/assets/bc.png")
+            .with_status(200)
+            .with_body(png_bytes)
+            .create_async()
+            .await;
+
+        let state = setup_managed_state_with_models(
+            &mut cp_server,
+            json!([{
+                "public_model_id": "studio-batch",
+                "display_name": "Studio Batch",
+                "capability": "image",
+                "sort_order": 1,
+                "route": {
+                    "revision": "rev-b1",
+                    "adapter_type": "openai_image_async",
+                    "base_url": format!("{}/v1", upstream.url()),
+                    "auth_type": "bearer",
+                    "api_key": "test-key-SENTINEL-bc",
+                    "upstream_model_id": "upstream-model-a",
+                    "extra_headers": {},
+                    "request_profile": {}
+                }
+            }]),
+        )
+        .await;
+
+        let job_id = submit_generate_image_job_with_env(
+            env.clone(),
+            None,
+            &state,
+            ImageJobInput {
+                public_model_id: "studio-batch".to_string(),
+                prompt: "fill background".to_string(),
+                aspect_ratio: "1:1".to_string(),
+                resolution: "1K".to_string(),
+                reference_images: vec![],
+                output_scope: OutputScope::BatchCrop {
+                    batch_id: "batch-session-42".to_string(),
+                },
+                extra_params: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let job = get_generate_image_job_with_env(env.clone(), None, &state, job_id, false)
+            .await
+            .unwrap();
+        assert_eq!(job.status, "succeeded");
+        let output_path = PathBuf::from(job.local_path.unwrap());
+        let expected_batch_dir = env
+            .temp_dir
+            .join("lumina-batch-image-crop")
+            .join("batch-session-42");
+        assert!(output_path.starts_with(&expected_batch_dir));
+        assert!(output_path.is_file());
+
+        // Simulate project save + prune_unreferenced_images sweep on app_data_dir/images
+        let images_dir = env.app_data_dir.join("images");
+        std::fs::create_dir_all(&images_dir).unwrap();
+        let unreferenced_decoy = images_dir.join("orphan.png");
+        std::fs::write(&unreferenced_decoy, b"orphan").unwrap();
+
+        let conn = open_db_at(&env.db_path).unwrap();
+        crate::commands::project_state::ensure_projects_table(&conn).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT path FROM project_image_refs")
+            .unwrap();
+        let referenced: HashSet<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for entry in std::fs::read_dir(&images_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() && !referenced.contains(&path.to_string_lossy().to_string()) {
+                std::fs::remove_file(&path).unwrap();
+            }
+        }
+
+        assert!(!unreferenced_decoy.exists());
+        assert!(output_path.is_file());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn crash_recovery_with_fresh_managed_state_writes_result_to_persisted_output_scope() {
+        let (root, env) = temp_runtime_env();
+        let mut cp_server = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let (png_bytes, _) = test_png_with_metadata("crash-resume");
+
+        let _poll_proj = upstream
+            .mock("GET", "/v1/images/task-resume-proj")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "task_id": "task-resume-proj",
+                    "status": "completed",
+                    "data": [{ "url": format!("{}/assets/resumed-proj.png", upstream.url()) }]
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let _poll_batch = upstream
+            .mock("GET", "/v1/images/task-resume-batch")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "task_id": "task-resume-batch",
+                    "status": "completed",
+                    "data": [{ "url": format!("{}/assets/resumed-batch.png", upstream.url()) }]
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let _a1 = upstream
+            .mock("GET", "/assets/resumed-proj.png")
+            .with_status(200)
+            .with_body(png_bytes.clone())
+            .create_async()
+            .await;
+        let _a2 = upstream
+            .mock("GET", "/assets/resumed-batch.png")
+            .with_status(200)
+            .with_body(png_bytes)
+            .create_async()
+            .await;
+
+        // Pre-seed in-progress DB rows as if app was killed mid-generation
+        insert_generation_job(
+            &env.db_path,
+            "job-killed-proj",
+            "studio-async",
+            "rev-k1",
+            r#"{"type":"project","project_id":"proj-killed-9"}"#,
+            "running",
+            true,
+            Some("task-resume-proj"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        insert_generation_job(
+            &env.db_path,
+            "job-killed-batch",
+            "studio-async",
+            "rev-k1",
+            r#"{"type":"batch_crop","batch_id":"batch-killed-7"}"#,
+            "running",
+            true,
+            Some("task-resume-batch"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        // Brand-new ManagedState simulates cold restart
+        let fresh_state = setup_managed_state_with_models(
+            &mut cp_server,
+            json!([{
+                "public_model_id": "studio-async",
+                "display_name": "Studio Async",
+                "capability": "image",
+                "sort_order": 1,
+                "route": {
+                    "revision": "rev-k1",
+                    "adapter_type": "openai_image_async",
+                    "base_url": format!("{}/v1", upstream.url()),
+                    "auth_type": "bearer",
+                    "api_key": "test-key-SENTINEL-resume",
+                    "upstream_model_id": "upstream-model-a",
+                    "extra_headers": {},
+                    "request_profile": {}
+                }
+            }]),
+        )
+        .await;
+
+        let proj_job = get_generate_image_job_with_env(
+            env.clone(),
+            None,
+            &fresh_state,
+            "job-killed-proj".to_string(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(proj_job.status, "succeeded");
+        let proj_path = PathBuf::from(proj_job.local_path.unwrap());
+        assert!(proj_path.starts_with(
+            env.app_data_dir
+                .join("projects")
+                .join("proj-killed-9")
+                .join("outputs/images")
+        ));
+        assert!(proj_path.is_file());
+
+        let batch_job = get_generate_image_job_with_env(
+            env.clone(),
+            None,
+            &fresh_state,
+            "job-killed-batch".to_string(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(batch_job.status, "succeeded");
+        let batch_path = PathBuf::from(batch_job.local_path.unwrap());
+        assert!(batch_path.starts_with(
+            env.temp_dir
+                .join("lumina-batch-image-crop")
+                .join("batch-killed-7")
+        ));
+        assert!(batch_path.is_file());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn error_mapping_matrix_and_log_db_return_redaction() {
+        use tokio::net::TcpListener;
+        use tracing::instrument::WithSubscriber;
+
+        let capture = LogCaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .finish();
+
+        let (root, mut env) = temp_runtime_env();
+        let sentinel_key = "test-key-SENTINEL-err-55";
+
+        async {
+            for (http_status, body, expected) in [
+                (
+                    401,
+                    r#"{"error":{"code":"invalid_api_key","message":"auth failed at https://upstream.invalid/v1"}}"#,
+                    ManagedError::non_retryable(ManagedErrorCode::ModelUnavailable),
+                ),
+                (
+                    402,
+                    r#"{"error":{"code":"insufficient_quota","message":"quota on upstream.invalid"}}"#,
+                    ManagedError::non_retryable(ManagedErrorCode::QuotaExceeded),
+                ),
+                (
+                    429,
+                    r#"{"error":{"code":"rate_limit_exceeded","message":"slow down upstream.invalid"}}"#,
+                    ManagedError::retryable(ManagedErrorCode::RateLimited),
+                ),
+                (
+                    400,
+                    r#"{"error":{"type":"invalid_request_error","message":"bad param at upstream.invalid"}}"#,
+                    ManagedError::non_retryable(ManagedErrorCode::InvalidInput),
+                ),
+                (
+                    400,
+                    r#"{"error":{"code":"content_policy_violation","message":"blocked at upstream.invalid"}}"#,
+                    ManagedError::non_retryable(ManagedErrorCode::ContentFiltered),
+                ),
+                (
+                    502,
+                    r#"{"error":{"type":"image_service_error","message":"gateway upstream.invalid down"}}"#,
+                    ManagedError::retryable(ManagedErrorCode::UpstreamError),
+                ),
+            ] {
+                let mut cp_server = mockito::Server::new_async().await;
+                let mut upstream = mockito::Server::new_async().await;
+                let _mock = upstream
+                    .mock("POST", "/v1/images/generations")
+                    .with_status(http_status)
+                    .with_header("content-type", "application/json")
+                    .with_body(body)
+                    .create_async()
+                    .await;
+
+                let state = setup_managed_state_with_models(
+                    &mut cp_server,
+                    json!([{
+                        "public_model_id": "studio-err",
+                        "display_name": "Studio Err",
+                        "capability": "image",
+                        "sort_order": 1,
+                        "route": {
+                            "revision": "rev-e1",
+                            "adapter_type": "openai_image_async",
+                            "base_url": format!("{}/v1", upstream.url()),
+                            "auth_type": "bearer",
+                            "api_key": sentinel_key,
+                            "upstream_model_id": "upstream-model-err",
+                            "extra_headers": {},
+                            "request_profile": {}
+                        }
+                    }]),
+                )
+                .await;
+
+                let err = submit_generate_image_job_with_env(
+                    env.clone(),
+                    None,
+                    &state,
+                    ImageJobInput {
+                        public_model_id: "studio-err".to_string(),
+                        prompt: "test".to_string(),
+                        aspect_ratio: "1:1".to_string(),
+                        resolution: "1K".to_string(),
+                        reference_images: vec![],
+                        output_scope: OutputScope::Project {
+                            project_id: "proj-err".to_string(),
+                        },
+                        extra_params: None,
+                    },
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(err, expected, "mismatch for status {http_status}");
+                let serialized_err = serde_json::to_string(&err).unwrap();
+                assert!(!serialized_err.contains("upstream.invalid"));
+                assert!(!serialized_err.contains(sentinel_key));
+            }
+
+            // Timeout case (TCP accept without response)
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stalled_addr = listener.local_addr().unwrap();
+            let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+            let _stalled = tokio::spawn(async move {
+                let (_sock, _) = listener.accept().await.unwrap();
+                let _ = stop_rx.await;
+            });
+
+            let mut cp_timeout = mockito::Server::new_async().await;
+            let state_timeout = setup_managed_state_with_models(
+                &mut cp_timeout,
+                json!([{
+                    "public_model_id": "studio-timeout",
+                    "display_name": "Studio Timeout",
+                    "capability": "image",
+                    "sort_order": 1,
+                    "route": {
+                        "revision": "rev-t1",
+                        "adapter_type": "openai_image_async",
+                        "base_url": format!("http://{stalled_addr}/v1"),
+                        "auth_type": "bearer",
+                        "api_key": sentinel_key,
+                        "upstream_model_id": "upstream-model-timeout",
+                        "extra_headers": {},
+                        "request_profile": {}
+                    }
+                }]),
+            )
+            .await;
+
+            env.async_timeout = Duration::from_millis(80);
+            let timeout_err = submit_generate_image_job_with_env(
+                env.clone(),
+                None,
+                &state_timeout,
+                ImageJobInput {
+                    public_model_id: "studio-timeout".to_string(),
+                    prompt: "test".to_string(),
+                    aspect_ratio: "1:1".to_string(),
+                    resolution: "1K".to_string(),
+                    reference_images: vec![],
+                    output_scope: OutputScope::Project {
+                        project_id: "proj-err".to_string(),
+                    },
+                    extra_params: None,
+                },
+            )
+            .await
+            .unwrap_err();
+            let _ = stop_tx.send(());
+            assert_eq!(
+                timeout_err,
+                ManagedError::retryable(ManagedErrorCode::UpstreamTimeout)
+            );
+
+            // Async task terminal failed case
+            env.async_timeout = Duration::from_secs(10);
+            let mut cp_fail = mockito::Server::new_async().await;
+            let mut upstream_fail = mockito::Server::new_async().await;
+            let _sub_fail = upstream_fail
+                .mock("POST", "/v1/images/generations")
+                .with_status(202)
+                .with_body(r#"{"task_id":"task-SENTINEL-fail-1","status":"running"}"#)
+                .create_async()
+                .await;
+            let _poll_fail = upstream_fail
+                .mock("GET", "/v1/images/task-SENTINEL-fail-1")
+                .with_status(200)
+                .with_body(
+                    r#"{"task_id":"task-SENTINEL-fail-1","status":"failed","http_status":502,"error":{"type":"image_task_error","message":"failed at upstream.invalid"}}"#,
+                )
+                .create_async()
+                .await;
+
+            let state_fail = setup_managed_state_with_models(
+                &mut cp_fail,
+                json!([{
+                    "public_model_id": "studio-fail",
+                    "display_name": "Studio Fail",
+                    "capability": "image",
+                    "sort_order": 1,
+                    "route": {
+                        "revision": "rev-f1",
+                        "adapter_type": "openai_image_async",
+                        "base_url": format!("{}/v1", upstream_fail.url()),
+                        "auth_type": "bearer",
+                        "api_key": sentinel_key,
+                        "upstream_model_id": "upstream-model-fail",
+                        "extra_headers": {},
+                        "request_profile": {}
+                    }
+                }]),
+            )
+            .await;
+
+            let failed_job_id = submit_generate_image_job_with_env(
+                env.clone(),
+                None,
+                &state_fail,
+                ImageJobInput {
+                    public_model_id: "studio-fail".to_string(),
+                    prompt: "test".to_string(),
+                    aspect_ratio: "1:1".to_string(),
+                    resolution: "1K".to_string(),
+                    reference_images: vec![],
+                    output_scope: OutputScope::Project {
+                        project_id: "proj-err".to_string(),
+                    },
+                    extra_params: None,
+                },
+            )
+            .await
+            .unwrap();
+            let failed_job =
+                get_generate_image_job_with_env(env.clone(), None, &state_fail, failed_job_id, false)
+                    .await
+                    .unwrap();
+            assert_eq!(failed_job.status, "failed");
+            assert_eq!(
+                failed_job.error,
+                Some(ManagedError::non_retryable(ManagedErrorCode::UpstreamError))
+            );
+            let failed_json = serde_json::to_string(&failed_job).unwrap();
+            assert!(!failed_json.contains("upstream.invalid"));
+            assert!(!failed_json.contains("task-SENTINEL-fail-1"));
+        }
+        .with_subscriber(subscriber)
+        .await;
+
+        let log_bytes = capture.buf.lock().unwrap().clone();
+        let db_bytes = std::fs::read(&env.db_path).unwrap_or_default();
+        let wal_bytes =
+            std::fs::read(format!("{}-wal", env.db_path.display())).unwrap_or_default();
+        for (label, haystack) in [
+            ("logs", log_bytes.as_slice()),
+            ("sqlite db", db_bytes.as_slice()),
+            ("sqlite wal", wal_bytes.as_slice()),
+        ] {
+            for forbidden in [sentinel_key, "upstream.invalid", "task-SENTINEL-fail"] {
+                assert!(
+                    !contains_bytes(haystack, forbidden.as_bytes()),
+                    "{label} leaked {forbidden}"
+                );
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }
