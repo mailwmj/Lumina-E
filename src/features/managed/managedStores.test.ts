@@ -185,4 +185,54 @@ describe('managedSessionStore and managedCatalogStore', () => {
 
     unsubscribe();
   });
+
+  it('preserves successful login and catalog when a concurrent duplicate login rejects', async () => {
+    let releaseCatalog!: (models: PublicModel[]) => void;
+    const pendingCatalog = new Promise<PublicModel[]>((resolve) => {
+      releaseCatalog = resolve;
+    });
+    const failure = { code: 'control_plane_unavailable', retryable: true };
+    const sessionA: PublicSession = {
+      account: { ...sampleSession.account, user_id: 'A', username: 'A', display_name: 'A' },
+    };
+    const threeModels: PublicModel[] = [
+      ...sampleModels,
+      {
+        public_model_id: 'text-a',
+        display_name: 'Text A',
+        capability: 'text',
+        sort_order: 3,
+      },
+    ];
+
+    mocks.managedRestore.mockResolvedValueOnce(null);
+    let loginCall = 0;
+    mocks.managedLogin.mockImplementation(() =>
+      loginCall++ === 0 ? Promise.resolve(sessionA) : Promise.reject(failure)
+    );
+    mocks.managedCatalog.mockReturnValueOnce(pendingCatalog);
+
+    await useManagedSessionStore.getState().restore();
+    const firstLogin = useManagedSessionStore.getState().login('A', 'pass');
+    await vi.waitFor(() => expect(mocks.managedCatalog).toHaveBeenCalledOnce());
+
+    await expect(useManagedSessionStore.getState().login('A', 'pass')).rejects.toEqual(failure);
+
+    releaseCatalog(threeModels);
+    await expect(firstLogin).resolves.toEqual(sessionA);
+
+    const { session, status } = useManagedSessionStore.getState();
+    const { models, loading } = useManagedCatalogStore.getState();
+    expect({
+      user: session?.account.user_id,
+      status,
+      modelCount: models.length,
+      loading,
+    }).toEqual({
+      user: 'A',
+      status: 'authenticated',
+      modelCount: 3,
+      loading: false,
+    });
+  });
 });

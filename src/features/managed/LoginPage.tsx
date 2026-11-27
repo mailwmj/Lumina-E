@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { UiButton, UiInput, UiPanel } from '@/components/ui/primitives';
 import { getManagedErrorMessage } from './managedErrorMessage';
@@ -11,6 +11,7 @@ export function LoginPage() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const sessionNotice =
@@ -20,7 +21,8 @@ export function LoginPage() {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!username.trim() || !password || submitting) return;
+    if (!username.trim() || !password || submitting || submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setErrorMessage(null);
     try {
@@ -28,6 +30,7 @@ export function LoginPage() {
     } catch (error) {
       setErrorMessage(getManagedErrorMessage(t, error));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

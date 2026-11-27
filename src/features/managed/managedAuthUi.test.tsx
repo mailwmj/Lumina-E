@@ -284,4 +284,50 @@ describe('managed auth UI', () => {
     expect(useManagedSessionStore.getState().session?.account.must_change_password).toBe(true);
     expect(container.querySelector('h1')?.textContent).toBe('修改密码');
   });
+
+  it('LoginPage disables submit button while login is pending and prevents duplicate submits', async () => {
+    let releaseLogin!: (session: PublicSession) => void;
+    const pendingLogin = new Promise<PublicSession>((resolve) => {
+      releaseLogin = resolve;
+    });
+    mocks.managedLogin.mockReturnValue(pendingLogin);
+    mocks.managedCatalog.mockResolvedValue([]);
+
+    await act(async () => {
+      root.render(<LoginPage />);
+    });
+
+    const inputs = Array.from(container.querySelectorAll('input'));
+    await act(async () => {
+      setInputValue(inputs[0], 'alice');
+      setInputValue(inputs[1], 'pass123');
+    });
+
+    const submit = container.querySelector('button[type="submit"]') as HTMLButtonElement;
+    const form = container.querySelector('form')!;
+    expect(submit.disabled).toBe(false);
+
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(submit.disabled).toBe(true);
+
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(mocks.managedLogin).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      releaseLogin({
+        account: {
+          user_id: 'u-1',
+          username: 'alice',
+          display_name: 'Alice',
+          enterprise_name: 'Acme',
+          must_change_password: false,
+        },
+      });
+      await pendingLogin;
+    });
+  });
 });

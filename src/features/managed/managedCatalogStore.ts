@@ -41,13 +41,21 @@ export const useManagedCatalogStore = create<ManagedCatalogState>((set, get) => 
     set({ loading: true, error: null });
     try {
       const models = sortModels(await managedCatalog());
-      if (requestVersion !== catalogVersion || (isCurrent && !isCurrent())) {
+      if (requestVersion !== catalogVersion) {
+        return get().models;
+      }
+      if (isCurrent && !isCurrent()) {
+        set({ loading: false });
         return get().models;
       }
       set({ models, loading: false, error: null });
       return models;
     } catch (rawError) {
-      if (requestVersion !== catalogVersion || (isCurrent && !isCurrent())) {
+      if (requestVersion !== catalogVersion) {
+        return get().models;
+      }
+      if (isCurrent && !isCurrent()) {
+        set({ loading: false });
         return get().models;
       }
       const managedError = extractManagedError(rawError);

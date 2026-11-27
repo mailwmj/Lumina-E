@@ -106,11 +106,11 @@ export const useManagedSessionStore = create<ManagedSessionState>((set, get) => 
     lastSessionReason: null,
 
     restore: async () => {
-      const callGen = ++sessionGeneration;
+      const startGen = sessionGeneration;
       set({ status: 'restoring' });
       try {
         const session = await managedRestore();
-        if (sessionGeneration !== callGen) {
+        if (sessionGeneration !== startGen) {
           return get().session;
         }
         if (!session) {
@@ -118,10 +118,11 @@ export const useManagedSessionStore = create<ManagedSessionState>((set, get) => 
           set({ session: null, status: 'unauthenticated' });
           return null;
         }
+        const callGen = ++sessionGeneration;
         await finalizeAuthSession(callGen, session);
         return get().session;
       } catch {
-        if (sessionGeneration !== callGen) {
+        if (sessionGeneration !== startGen) {
           return get().session;
         }
         useManagedCatalogStore.getState().clear();
@@ -131,14 +132,22 @@ export const useManagedSessionStore = create<ManagedSessionState>((set, get) => 
     },
 
     login: async (username, password) => {
-      const callGen = ++sessionGeneration;
+      const startGen = sessionGeneration;
       const session = await managedLogin(username, password);
+      if (sessionGeneration !== startGen) {
+        return session;
+      }
+      const callGen = ++sessionGeneration;
       return await finalizeAuthSession(callGen, session);
     },
 
     changePassword: async (currentPassword, newPassword) => {
-      const callGen = ++sessionGeneration;
+      const startGen = sessionGeneration;
       const session = await managedChangePassword(currentPassword, newPassword);
+      if (sessionGeneration !== startGen) {
+        return session;
+      }
+      const callGen = ++sessionGeneration;
       return await finalizeAuthSession(callGen, session);
     },
 
