@@ -6,7 +6,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::RwLock;
 use tokio::task::AbortHandle;
@@ -55,52 +54,6 @@ fn job_poll_lock(job_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     let lock = Arc::new(tokio::sync::Mutex::new(()));
     guard.insert(job_id.to_string(), Arc::downgrade(&lock));
     lock
-}
-
-fn derive_task_keystream_block(
-    job_id: &str,
-    purpose: &str,
-    nonce: &[u8; 16],
-    counter: u32,
-) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(b"luminae-job-meta-v1:");
-    hasher.update(job_id.as_bytes());
-    hasher.update(b":");
-    hasher.update(purpose.as_bytes());
-    hasher.update(b":");
-    hasher.update(nonce);
-    hasher.update(counter.to_be_bytes());
-    hasher.finalize().into()
-}
-
-fn apply_task_keystream(job_id: &str, purpose: &str, nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
-    for (block_index, chunk) in data.chunks(32).enumerate() {
-        let block = derive_task_keystream_block(job_id, purpose, nonce, block_index as u32);
-        for (byte, key_byte) in chunk.iter().zip(block.iter()) {
-            out.push(byte ^ key_byte);
-        }
-    }
-    out
-}
-
-fn seal_task_field(job_id: &str, purpose: &str, plaintext: &str) -> String {
-    let nonce = *Uuid::new_v4().as_bytes();
-    let cipher = apply_task_keystream(job_id, purpose, &nonce, plaintext.as_bytes());
-    format!("v1:{}:{}", hex::encode(nonce), hex::encode(cipher))
-}
-
-fn unseal_task_field(job_id: &str, purpose: &str, stored: &str) -> Option<String> {
-    let Some(rest) = stored.strip_prefix("v1:") else {
-        return Some(stored.to_string());
-    };
-    let (nonce_hex, cipher_hex) = rest.split_once(':')?;
-    let nonce_vec = hex::decode(nonce_hex).ok()?;
-    let nonce: [u8; 16] = nonce_vec.try_into().ok()?;
-    let cipher = hex::decode(cipher_hex).ok()?;
-    let plain = apply_task_keystream(job_id, purpose, &nonce, &cipher);
-    String::from_utf8(plain).ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,10 +334,6 @@ fn insert_generation_job(
         validate_persisted_task_meta_json(meta_json)?;
     }
 
-    let sealed_task_id = external_task_id.map(|id| seal_task_field(job_id, "task_id", id));
-    let sealed_task_meta =
-        external_task_meta_json.map(|meta| seal_task_field(job_id, "task_meta", meta));
-
     let conn = open_db_at(db_path)?;
     let now = now_ms();
     conn.execute(
@@ -415,8 +364,8 @@ fn insert_generation_job(
             output_scope_json,
             status,
             if resumable { 1_i64 } else { 0_i64 },
-            sealed_task_id.as_deref(),
-            sealed_task_meta.as_deref(),
+            external_task_id,
+            external_task_meta_json,
             result,
             error.map(|e| e.code.as_str()),
             error.map(|e| if e.retryable { 1_i64 } else { 0_i64 }),
@@ -464,8 +413,16 @@ fn update_generation_job_terminal_if_running(
             ],
         )
         .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
-    // Non-blocking passive checkpoint so WAL frames are reclaimed without stalling live readers.
-    let _ = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+    // Non-blocking passive checkpoint; only truncate when no live readers are blocking WAL.
+    if let Ok((busy, log, checkpointed)) = conn.query_row(
+        "PRAGMA wal_checkpoint(PASSIVE)",
+        [],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+    ) {
+        if busy == 0 && log > 0 && checkpointed == log {
+            let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
+    }
     Ok(rows_affected > 0)
 }
 
@@ -550,23 +507,16 @@ fn get_generation_job(
         .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
 
     let result = stmt.query_row(params![job_id], |row| {
-        let row_job_id: String = row.get(0)?;
-        let raw_task_id: Option<String> = row.get(6)?;
-        let raw_task_meta: Option<String> = row.get(7)?;
         let error_retryable_raw: Option<i64> = row.get(10)?;
         Ok(GenerationJobRecord {
-            external_task_id: raw_task_id
-                .as_deref()
-                .and_then(|s| unseal_task_field(&row_job_id, "task_id", s)),
-            external_task_meta_json: raw_task_meta
-                .as_deref()
-                .and_then(|s| unseal_task_field(&row_job_id, "task_meta", s)),
-            job_id: row_job_id,
+            job_id: row.get(0)?,
             public_model_id: row.get(1)?,
             route_revision: row.get(2)?,
             output_scope: row.get(3)?,
             status: row.get(4)?,
             resumable: row.get::<_, i64>(5)? != 0,
+            external_task_id: row.get(6)?,
+            external_task_meta_json: row.get(7)?,
             result: row.get(8)?,
             error: row.get(9)?,
             error_retryable: error_retryable_raw.map(|v| v != 0),
@@ -600,11 +550,39 @@ fn current_job_or_fallback(db_path: &Path, job_id: &str, fallback: PublicJob) ->
         .unwrap_or(fallback)
 }
 
+fn defer_job_after_epoch_change(
+    db_path: &Path,
+    record: &mut GenerationJobRecord,
+) -> Result<PublicJob, ManagedError> {
+    let err = ManagedError::retryable(ManagedErrorCode::AuthExpired);
+    let recovery = PollRecovery {
+        retry_count: record.poll_retry_count.saturating_add(1),
+        next_poll_at: None,
+        requires_manual_requery: false,
+        last_error: Some(err.code.as_str().to_string()),
+    };
+    let updated = update_generation_job_poll_recovery(db_path, record.job_id.as_str(), &recovery)?;
+    if !updated {
+        return Ok(current_job_or_fallback(
+            db_path,
+            record.job_id.as_str(),
+            public_job_from_record(record),
+        ));
+    }
+    record.poll_retry_count = recovery.retry_count;
+    record.next_poll_at = None;
+    record.recovery_requires_manual_requery = false;
+    record.recovery_error = recovery.last_error;
+    let mut public = public_job_from_record(record);
+    public.error = Some(err);
+    Ok(public)
+}
+
 fn finish_job_auth_expired_if_running(
     db_path: &Path,
     job_id: &str,
 ) -> Result<PublicJob, ManagedError> {
-    let err = ManagedError::non_retryable(ManagedErrorCode::AuthExpired);
+    let err = ManagedError::retryable(ManagedErrorCode::AuthExpired);
     let updated =
         update_generation_job_terminal_if_running(db_path, job_id, "failed", None, Some(&err))?;
     let fallback = PublicJob {
@@ -1245,7 +1223,7 @@ pub(crate) async fn get_generate_image_job_with_env(
     match poll_outcome {
         Ok(ManagedTaskPollResult::Running) => {
             if state.epoch() != expected_epoch {
-                return finish_job_auth_expired_if_running(&env.db_path, record.job_id.as_str());
+                return defer_job_after_epoch_change(&env.db_path, &mut record);
             }
             let updated = clear_generation_job_poll_recovery(&env.db_path, record.job_id.as_str())?;
             if !updated {
@@ -1264,7 +1242,7 @@ pub(crate) async fn get_generate_image_job_with_env(
         Ok(ManagedTaskPollResult::Succeeded(image_source)) => {
             // Pre-download check: verify session epoch and job still running before downloading or writing.
             if state.epoch() != expected_epoch {
-                return finish_job_auth_expired_if_running(&env.db_path, record.job_id.as_str());
+                return defer_job_after_epoch_change(&env.db_path, &mut record);
             }
             if !is_job_still_running(&env.db_path, record.job_id.as_str())? {
                 return Ok(current_job_or_fallback(
@@ -1285,10 +1263,7 @@ pub(crate) async fn get_generate_image_job_with_env(
                 Ok(prepared) => prepared,
                 Err(err) => {
                     if state.epoch() != expected_epoch {
-                        return finish_job_auth_expired_if_running(
-                            &env.db_path,
-                            record.job_id.as_str(),
-                        );
+                        return defer_job_after_epoch_change(&env.db_path, &mut record);
                     }
                     let updated = update_generation_job_terminal_if_running(
                         &env.db_path,
@@ -1314,7 +1289,7 @@ pub(crate) async fn get_generate_image_job_with_env(
 
             // Pre-write check: verify session epoch and job still running right before touching disk.
             if state.epoch() != expected_epoch {
-                return finish_job_auth_expired_if_running(&env.db_path, record.job_id.as_str());
+                return defer_job_after_epoch_change(&env.db_path, &mut record);
             }
             if !is_job_still_running(&env.db_path, record.job_id.as_str())? {
                 return Ok(current_job_or_fallback(
@@ -1360,10 +1335,7 @@ pub(crate) async fn get_generate_image_job_with_env(
                 Ok(local_path) => {
                     if state.epoch() != expected_epoch {
                         let _ = std::fs::remove_file(&local_path);
-                        return finish_job_auth_expired_if_running(
-                            &env.db_path,
-                            record.job_id.as_str(),
-                        );
+                        return defer_job_after_epoch_change(&env.db_path, &mut record);
                     }
                     let updated = update_generation_job_terminal_if_running(
                         &env.db_path,
@@ -3085,15 +3057,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v2_live_sqlite_reader_wal_contains_zero_domain_or_task_id_bytes() {
+    async fn v2_live_sqlite_reader_wal_and_old_snapshot_contain_zero_upstream_domain_and_clear_on_terminal()
+    {
         let (root, env) = temp_runtime_env();
         let mut cp_server = mockito::Server::new_async().await;
         let mut upstream = mockito::Server::new_async().await;
         let (png_bytes, _) = test_png_with_metadata("wal-clean");
 
         let sentinel_key = "test-key-SENTINEL-wal-1";
-        let sentinel_task = "task-SENTINEL-wal-999";
-        let status_url = format!("{}/v1/check?provider=upstream.invalid", upstream.url());
+        let sentinel_task = "task-wal-999";
+        let upstream_host = upstream.host_with_port().to_string();
+        let status_url = format!("HTTP://{upstream_host}/v1/check?view=summary");
 
         let _sub = upstream
             .mock("POST", "/v1/images/generations")
@@ -3112,7 +3086,7 @@ mod tests {
             .await;
 
         let _poll = upstream
-            .mock("GET", "/v1/check?provider=upstream.invalid")
+            .mock("GET", "/v1/check?view=summary")
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(
@@ -3155,7 +3129,7 @@ mod tests {
         )
         .await;
 
-        // Open a live read transaction that pins WAL frames
+        // Open a live read transaction pinning old WAL frames
         let reader = open_db_at(&env.db_path).unwrap();
         reader.execute_batch("BEGIN").unwrap();
         let count: i64 = reader
@@ -3182,32 +3156,72 @@ mod tests {
         .await
         .unwrap();
 
+        // Pin a second snapshot reader that sees the queued row while the job completes
+        let queued_snapshot = open_db_at(&env.db_path).unwrap();
+        queued_snapshot.execute_batch("BEGIN").unwrap();
+        let (snap_task_id, snap_meta): (Option<String>, Option<String>) = queued_snapshot
+            .query_row(
+                "SELECT external_task_id, external_task_meta_json FROM ai_generation_jobs WHERE job_id = ?1",
+                [&job_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        // Stored as plain text (not custom-encoded), origin stripped, no scheme/host
+        assert_eq!(snap_task_id.as_deref(), Some(sentinel_task));
+        assert_eq!(
+            snap_meta.as_deref(),
+            Some(r#"{"status_path":"/v1/check?view=summary"}"#)
+        );
+
+        let job = get_generate_image_job_with_env(env.clone(), None, &state, job_id.clone(), false)
+            .await
+            .unwrap();
+        assert_eq!(job.status, "succeeded");
+
+        // Current row has both task columns cleared to NULL
+        let current = get_generation_job(&env.db_path, &job_id).unwrap().unwrap();
+        assert_eq!(current.external_task_id, None);
+        assert_eq!(current.external_task_meta_json, None);
+
+        // Old snapshot columns + raw DB + raw -wal contain ZERO upstream host/scheme/domain/key/model
+        let (old_task_id, old_meta): (Option<String>, Option<String>) = queued_snapshot
+            .query_row(
+                "SELECT external_task_id, external_task_meta_json FROM ai_generation_jobs WHERE job_id = ?1",
+                [&job_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let snapshot_joined = format!(
+            "{} {}",
+            old_task_id.unwrap_or_default(),
+            old_meta.unwrap_or_default()
+        );
+        let db_bytes = std::fs::read(&env.db_path).unwrap_or_default();
         let wal_path = PathBuf::from(format!("{}-wal", env.db_path.display()));
-        for stage in ["queued", "terminal"] {
-            if stage == "terminal" {
-                let job = get_generate_image_job_with_env(
-                    env.clone(),
-                    None,
-                    &state,
-                    job_id.clone(),
-                    false,
-                )
-                .await
-                .unwrap();
-                assert_eq!(job.status, "succeeded");
-            }
-            let db_bytes = std::fs::read(&env.db_path).unwrap_or_default();
-            let wal_bytes = std::fs::read(&wal_path).unwrap_or_default();
-            for (label, bytes) in [("db", db_bytes.as_slice()), ("wal", wal_bytes.as_slice())] {
-                for forbidden in [sentinel_key, "upstream.invalid", sentinel_task] {
-                    assert!(
-                        !contains_bytes(bytes, forbidden.as_bytes()),
-                        "live reader {stage} {label} leaked {forbidden}"
-                    );
-                }
+        let wal_bytes = std::fs::read(&wal_path).unwrap_or_default();
+
+        for (label, bytes) in [
+            ("old snapshot cols", snapshot_joined.as_bytes()),
+            ("sqlite db", db_bytes.as_slice()),
+            ("sqlite wal", wal_bytes.as_slice()),
+        ] {
+            for forbidden in [
+                sentinel_key,
+                upstream_host.as_str(),
+                "upstream.invalid",
+                "http://",
+                "HTTP://",
+                "https://",
+                "upstream-model-wal",
+            ] {
+                assert!(
+                    !contains_bytes(bytes, forbidden.as_bytes()),
+                    "live reader {label} leaked {forbidden}"
+                );
             }
         }
 
+        queued_snapshot.execute_batch("COMMIT").unwrap();
         reader.execute_batch("COMMIT").unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3391,7 +3405,8 @@ mod tests {
             no_dl.remove_async().await;
         }
 
-        // 3. V8: account switch (epoch change) during poll -> zero files written, job fails with auth_expired
+        // 3. V8 + Round-3 #4: epoch change (relogin/account switch) during poll discards this result
+        // without writing a file, keeps job running with retryable AuthExpired, and resumes on next poll
         let sub_ep = upstream
             .mock("POST", "/v1/images/generations")
             .with_status(202)
@@ -3441,24 +3456,57 @@ mod tests {
             while ep_entered.load(Ordering::SeqCst) == 0 {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
-            state.login("bob", "pass").await.unwrap();
+            state.login("alice", "pass").await.unwrap();
         };
         let (ep_res, _) = tokio::join!(
             get_generate_image_job_with_env(env.clone(), None, &state, job_ep.clone(), false),
             switch_task
         );
         let ep_job = ep_res.unwrap();
-        assert_eq!(ep_job.status, "failed");
+        assert_eq!(ep_job.status, "running");
         assert_eq!(ep_job.local_path, None);
         assert_eq!(
             ep_job.error,
-            Some(ManagedError::non_retryable(ManagedErrorCode::AuthExpired))
+            Some(ManagedError::retryable(ManagedErrorCode::AuthExpired))
+        );
+        assert_eq!(
+            ep_job.recovery.as_ref().and_then(|r| r.last_error.clone()),
+            Some(ManagedError::retryable(ManagedErrorCode::AuthExpired))
+        );
+        assert_eq!(
+            get_generation_job(&env.db_path, &job_ep).unwrap().unwrap().status,
+            "running"
         );
         assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), before_ep);
         no_dl_ep.assert_async().await;
         sub_ep.remove_async().await;
         poll_ep.remove_async().await;
         no_dl_ep.remove_async().await;
+
+        // Next poll with the new session (same route revision) succeeds and writes the image
+        let poll_ep_retry = upstream
+            .mock("GET", "/v1/images/task-epoch")
+            .with_status(200)
+            .with_body(r#"{"status":"completed","data":[{"url":"/assets/ep-retry.png"}]}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let dl_ep_retry = upstream
+            .mock("GET", "/assets/ep-retry.png")
+            .with_status(200)
+            .with_body(png_bytes.clone())
+            .expect(1)
+            .create_async()
+            .await;
+        let resumed =
+            get_generate_image_job_with_env(env.clone(), None, &state, job_ep.clone(), false)
+                .await
+                .unwrap();
+        assert_eq!(resumed.status, "succeeded");
+        assert!(Path::new(resumed.local_path.as_ref().unwrap()).is_file());
+        assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), before_ep + 1);
+        poll_ep_retry.assert_async().await;
+        dl_ep_retry.assert_async().await;
 
         let _ = std::fs::remove_dir_all(&root);
     }

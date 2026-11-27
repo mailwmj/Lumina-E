@@ -80,25 +80,6 @@ fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
     crc ^ 0xFFFF_FFFF
 }
 
-fn sanitize_png_iccp_chunk(data: &[u8]) -> Option<Vec<u8>> {
-    let sep = data.iter().position(|&b| b == 0)?;
-    // Must contain: profile name + NUL + compression method byte + compressed profile bytes.
-    if sep + 2 >= data.len() {
-        return None;
-    }
-    let mut sanitized_data = Vec::with_capacity(3 + (data.len() - sep));
-    sanitized_data.extend_from_slice(b"ICC");
-    sanitized_data.extend_from_slice(&data[sep..]);
-    let len = u32::try_from(sanitized_data.len()).ok()?;
-    let crc = png_crc32(b"iCCP", &sanitized_data);
-    let mut chunk = Vec::with_capacity(12 + sanitized_data.len());
-    chunk.extend_from_slice(&len.to_be_bytes());
-    chunk.extend_from_slice(b"iCCP");
-    chunk.extend_from_slice(&sanitized_data);
-    chunk.extend_from_slice(&crc.to_be_bytes());
-    Some(chunk)
-}
-
 fn normalize_generated_image_filename_segment(value: &str, fallback: &str) -> String {
     let mut normalized = String::new();
     let mut previous_character_was_separator = false;
@@ -172,7 +153,6 @@ fn is_allowed_png_chunk(chunk_type: &[u8]) -> bool {
             | b"IEND"
             | b"cHRM"
             | b"gAMA"
-            | b"iCCP"
             | b"sBIT"
             | b"sRGB"
             | b"cICP"
@@ -187,13 +167,16 @@ pub(crate) fn strip_png_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
         return Err("Invalid PNG signature".to_string());
     }
 
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = Vec::with_capacity(bytes.len() + 13);
     out.extend_from_slice(PNG_SIG);
 
     let mut pos = 8usize;
     let mut seen_ihdr = false;
     let mut seen_idat = false;
     let mut seen_iend = false;
+    let mut removed_iccp = false;
+    let mut seen_srgb = false;
+    let mut ihdr_end_out_pos: Option<usize> = None;
 
     while pos < bytes.len() {
         if pos + 12 > bytes.len() {
@@ -220,15 +203,19 @@ pub(crate) fn strip_png_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
             seen_idat = true;
         } else if chunk_type == b"IEND" {
             seen_iend = true;
+        } else if chunk_type == b"sRGB" {
+            seen_srgb = true;
         }
 
         if chunk_type == b"iCCP" {
-            let chunk_data = &bytes[pos + 8..pos + 8 + len];
-            if let Some(sanitized) = sanitize_png_iccp_chunk(chunk_data) {
-                out.extend_from_slice(&sanitized);
-            }
+            // Strip ICC profiles entirely (internal ICC descriptions may embed vendor brands);
+            // normalize to sRGB below if no sRGB chunk is already present.
+            removed_iccp = true;
         } else if is_allowed_png_chunk(chunk_type) {
             out.extend_from_slice(&bytes[pos..chunk_end]);
+            if chunk_type == b"IHDR" {
+                ihdr_end_out_pos = Some(out.len());
+            }
         }
 
         pos = chunk_end;
@@ -239,6 +226,19 @@ pub(crate) fn strip_png_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
     if !seen_ihdr || !seen_idat || !seen_iend {
         return Err("Incomplete PNG stream".to_string());
+    }
+
+    if removed_iccp && !seen_srgb {
+        if let Some(insert_pos) = ihdr_end_out_pos {
+            let srgb_data = [0u8];
+            let crc = png_crc32(b"sRGB", &srgb_data);
+            let mut srgb_chunk = Vec::with_capacity(13);
+            srgb_chunk.extend_from_slice(&1u32.to_be_bytes());
+            srgb_chunk.extend_from_slice(b"sRGB");
+            srgb_chunk.extend_from_slice(&srgb_data);
+            srgb_chunk.extend_from_slice(&crc.to_be_bytes());
+            out.splice(insert_pos..insert_pos, srgb_chunk);
+        }
     }
 
     Ok(out)
@@ -318,16 +318,9 @@ pub(crate) fn strip_jpeg_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 }
                 break;
             }
-        } else if marker == 0xE2 {
-            // APP2: retain only ICC_PROFILE color chunks, strip all other APP2 payloads (MPF/FPXR/JUMBF).
-            let payload = &bytes[pos + 2..seg_end];
-            if payload.starts_with(b"ICC_PROFILE\0") && payload.len() >= 14 {
-                out.extend_from_slice(&[0xFF, marker]);
-                out.extend_from_slice(&bytes[pos..seg_end]);
-            }
-            pos = seg_end;
         } else if (0xE1..=0xEF).contains(&marker) || marker == 0xFE {
-            // Strip APP1, APP3-APP15 (EXIF, XMP, IPTC, Adobe, etc.) and COM segments.
+            // Strip APP1-APP15 (including EXIF, XMP, APP2 ICC_PROFILE/MPF/JUMBF, IPTC, Adobe)
+            // and COM segments; generated images are treated as sRGB.
             pos = seg_end;
         } else {
             out.extend_from_slice(&[0xFF, marker]);
@@ -439,6 +432,17 @@ fn skip_gif_sub_blocks(bytes: &[u8], start: usize) -> Result<usize, String> {
     }
 }
 
+fn is_gif_loop_application_extension(ext: &[u8]) -> bool {
+    ext.len() == 19
+        && ext[0] == 0x21
+        && ext[1] == 0xFF
+        && ext[2] == 0x0B
+        && (&ext[3..14] == b"NETSCAPE2.0" || &ext[3..14] == b"ANIMEXTS1.0")
+        && ext[14] == 0x03
+        && ext[15] == 0x01
+        && ext[18] == 0x00
+}
+
 pub(crate) fn strip_gif_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.len() < 13 || (!bytes.starts_with(b"GIF87a") && !bytes.starts_with(b"GIF89a")) {
         return Err("Invalid GIF signature".to_string());
@@ -502,8 +506,12 @@ pub(crate) fn strip_gif_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 }
                 let label = bytes[pos + 1];
                 pos = skip_gif_sub_blocks(bytes, pos + 2)?;
-                // Preserve Graphic Control Extension (0xF9); strip Comment (0xFE), Application/XMP (0xFF), Plain Text (0x01), etc.
-                if label == 0xF9 {
+                // Preserve Graphic Control Extension (0xF9) and exact 19-byte NETSCAPE2.0/ANIMEXTS1.0
+                // loop extensions; strip Comment (0xFE), XMP/other Application (0xFF), Plain Text (0x01), etc.
+                if label == 0xF9
+                    || (label == 0xFF
+                        && is_gif_loop_application_extension(&bytes[ext_start..pos]))
+                {
                     out.extend_from_slice(&bytes[ext_start..pos]);
                 }
             }
@@ -3659,9 +3667,9 @@ mod tests {
     }
 
     #[test]
-    fn s4_v3_v7_sanitizes_png_iccp_name_keeps_jpeg_icc_strips_gif_extensions_and_validates_decode()
+    fn s4_v3_v7_strips_png_iccp_adds_srgb_strips_jpeg_icc_and_gif_metadata_and_validates_decode()
     {
-        // 1. PNG with iCCP containing brand sentinel in profile name
+        // 1. PNG with iCCP containing brand sentinel in both name and UTF-16BE ICC description, and no sRGB
         let src_rgba =
             RgbaImage::from_fn(4, 4, |x, y| Rgba([x as u8 * 30, y as u8 * 40, 90, 255]));
         let mut png_buf = Cursor::new(Vec::new());
@@ -3669,9 +3677,13 @@ mod tests {
             .write_to(&mut png_buf, image::ImageFormat::Png)
             .unwrap();
         let clean_png = png_buf.into_inner();
+        let brand_utf16be: Vec<u8> = "SENTINEL-ICC-BRAND"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
         let mut iccp_data = Vec::new();
         iccp_data.extend_from_slice(b"SENTINEL-VENDOR-PROFILE\0\x00");
-        iccp_data.extend_from_slice(&zlib_store(b"minimal-icc-payload-bytes"));
+        iccp_data.extend_from_slice(&zlib_store(&brand_utf16be));
         let mut dirty_png = Vec::new();
         dirty_png.extend_from_slice(&clean_png[..33]);
         dirty_png.extend_from_slice(&png_chunk(b"iCCP", &iccp_data));
@@ -3679,17 +3691,47 @@ mod tests {
 
         let (stripped_png, ext) = super::strip_image_metadata(&dirty_png).unwrap();
         assert_eq!(ext, "png");
-        assert!(stripped_png.windows(4).any(|w| w == b"iCCP"));
-        assert!(stripped_png.windows(5).any(|w| w == b"ICC\0\x00"));
+        assert!(
+            !stripped_png.windows(4).any(|w| w == b"iCCP"),
+            "iCCP chunk must be removed from PNG"
+        );
+        // Must insert sRGB chunk with rendering intent 0 (1-byte data = [0]) before IDAT
+        let expected_srgb = png_chunk(b"sRGB", &[0]);
+        let srgb_pos = stripped_png
+            .windows(expected_srgb.len())
+            .position(|w| w == expected_srgb.as_slice())
+            .expect("PNG with removed iCCP and no existing sRGB must receive sRGB(0) chunk");
+        let idat_pos = stripped_png
+            .windows(4)
+            .position(|w| w == b"IDAT")
+            .unwrap();
+        assert!(srgb_pos < idat_pos, "sRGB chunk must appear before IDAT");
         assert!(!stripped_png
-            .windows(b"SENTINEL-VENDOR-PROFILE".len())
-            .any(|w| w == b"SENTINEL-VENDOR-PROFILE"));
+            .windows(brand_utf16be.len())
+            .any(|w| w == brand_utf16be.as_slice()));
+        assert!(!stripped_png
+            .windows(b"SENTINEL".len())
+            .any(|w| w == b"SENTINEL"));
         assert_eq!(
             image::load_from_memory(&stripped_png).unwrap().to_rgba8(),
             src_rgba
         );
 
-        // 2. JPEG with APP2 ICC_PROFILE (must retain) + non-ICC APP2 MPF + EXIF + COM (must strip)
+        // 1b. PNG with both iCCP and existing sRGB -> removes iCCP and does not duplicate sRGB
+        let mut dirty_png_with_srgb = Vec::new();
+        dirty_png_with_srgb.extend_from_slice(&clean_png[..33]);
+        dirty_png_with_srgb.extend_from_slice(&png_chunk(b"sRGB", &[0]));
+        dirty_png_with_srgb.extend_from_slice(&png_chunk(b"iCCP", &iccp_data));
+        dirty_png_with_srgb.extend_from_slice(&clean_png[33..]);
+        let (stripped_both, _) = super::strip_image_metadata(&dirty_png_with_srgb).unwrap();
+        assert!(!stripped_both.windows(4).any(|w| w == b"iCCP"));
+        assert_eq!(
+            stripped_both.windows(4).filter(|w| *w == b"sRGB").count(),
+            1,
+            "existing sRGB chunk must not be duplicated"
+        );
+
+        // 2. JPEG with APP2 ICC_PROFILE + non-ICC APP2 MPF + EXIF + COM -> ALL stripped (sRGB output)
         let mut jpeg_buf = Vec::new();
         DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(src_rgba.clone()).to_rgb8())
             .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
@@ -3702,19 +3744,19 @@ mod tests {
             &jpeg_buf,
             &[
                 (0xE1, b"Exif\0\0SENTINEL-EXIF"),
-                (0xE2, b"ICC_PROFILE\0\x01\x01ICC-COLOR-DATA"),
+                (0xE2, b"ICC_PROFILE\0\x01\x01SENTINEL-ICC-DESC"),
                 (0xE2, b"MPF\0SENTINEL-NON-ICC-APP2"),
                 (0xFE, b"SENTINEL-COM"),
             ],
         );
         let (stripped_jpeg, jpeg_ext) = super::strip_image_metadata(&dirty_jpeg).unwrap();
         assert_eq!(jpeg_ext, "jpg");
-        assert!(stripped_jpeg
-            .windows(b"ICC_PROFILE\0".len())
-            .any(|w| w == b"ICC_PROFILE\0"));
-        assert!(stripped_jpeg
-            .windows(b"ICC-COLOR-DATA".len())
-            .any(|w| w == b"ICC-COLOR-DATA"));
+        assert!(
+            !stripped_jpeg
+                .windows(b"ICC_PROFILE\0".len())
+                .any(|w| w == b"ICC_PROFILE\0"),
+            "JPEG APP2 ICC_PROFILE must be stripped"
+        );
         assert!(!stripped_jpeg
             .windows(b"SENTINEL".len())
             .any(|w| w == b"SENTINEL"));
@@ -3769,6 +3811,98 @@ mod tests {
             super::strip_image_metadata(&structural_fake_png).is_err(),
             "structural fake PNG must fail decode validation"
         );
+    }
+
+    #[test]
+    fn gif_strip_preserves_netscape_and_animexts_loop_extensions_and_frames() {
+        use image::{
+            codecs::gif::{GifDecoder, GifEncoder, Repeat},
+            AnimationDecoder, Delay, Frame,
+        };
+
+        let mut anim_bytes = Vec::new();
+        {
+            let mut encoder = GifEncoder::new(&mut anim_bytes);
+            encoder.set_repeat(Repeat::Infinite).unwrap();
+            for rgba in [[255, 0, 0, 255], [0, 255, 0, 255]] {
+                encoder
+                    .encode_frame(Frame::from_parts(
+                        RgbaImage::from_pixel(2, 2, Rgba(rgba)),
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(100, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        let comment_ext = [
+            b"\x21\xFE".as_slice(),
+            &[16u8],
+            b"SENTINEL-COMMENT",
+            b"\x00",
+        ]
+        .concat();
+        let xmp_ext = [
+            b"\x21\xFF\x0BXMP DataXMP".as_slice(),
+            &[12u8],
+            b"SENTINEL-XMP",
+            b"\x00",
+        ]
+        .concat();
+        let dirty_netscape = [
+            &anim_bytes[..anim_bytes.len() - 1],
+            comment_ext.as_slice(),
+            xmp_ext.as_slice(),
+            &anim_bytes[anim_bytes.len() - 1..],
+        ]
+        .concat();
+
+        let (stripped, ext) = super::strip_image_metadata(&dirty_netscape).unwrap();
+        assert_eq!(ext, "gif");
+        assert!(!stripped.windows(8).any(|w| w == b"SENTINEL"));
+        let netscape_loop = b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00";
+        assert!(
+            stripped
+                .windows(netscape_loop.len())
+                .any(|w| w == netscape_loop),
+            "NETSCAPE2.0 infinite loop extension must be preserved"
+        );
+        let decode_frames = |raw: &[u8]| {
+            GifDecoder::new(Cursor::new(raw))
+                .unwrap()
+                .into_frames()
+                .collect_frames()
+                .unwrap()
+                .into_iter()
+                .map(|f| (f.delay(), f.into_buffer()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(decode_frames(&anim_bytes), decode_frames(&stripped));
+
+        // Also test ANIMEXTS1.0 finite repeat (count = 5)
+        let animexts_pos = anim_bytes
+            .windows(11)
+            .position(|w| w == b"NETSCAPE2.0")
+            .unwrap();
+        let mut animexts_gif = anim_bytes.clone();
+        animexts_gif[animexts_pos..animexts_pos + 11].copy_from_slice(b"ANIMEXTS1.0");
+        animexts_gif[animexts_pos + 13] = 5; // repeat count = 5
+        let dirty_animexts = [
+            &animexts_gif[..animexts_gif.len() - 1],
+            comment_ext.as_slice(),
+            &animexts_gif[animexts_gif.len() - 1..],
+        ]
+        .concat();
+        let (stripped_animexts, _) = super::strip_image_metadata(&dirty_animexts).unwrap();
+        let animexts_loop = b"\x21\xFF\x0BANIMEXTS1.0\x03\x01\x05\x00\x00";
+        assert!(
+            stripped_animexts
+                .windows(animexts_loop.len())
+                .any(|w| w == animexts_loop),
+            "ANIMEXTS1.0 loop extension must be preserved"
+        );
+        assert!(!stripped_animexts.windows(8).any(|w| w == b"SENTINEL"));
+        assert_eq!(decode_frames(&animexts_gif), decode_frames(&stripped_animexts));
     }
 
     #[tokio::test]
