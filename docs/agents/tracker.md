@@ -2,9 +2,11 @@
 
 ## 进行中（2026-11-27）
 
-- L1 第二轮验证；L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；B3 部署等用户同意；文本上游 Key 等用户提供。
+L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；B3 部署等用户同意；文本上游 Key 等用户提供。
 
 ## 最近完成
+
+- L1 会话层 → Lumina-E `main` `4acd890`（Carbon APPROVE 494891e；Sol 探针 494891e BLOCK→d9d4a50 第二轮 7/7 修复、1 个回归→cad25e8 lead 用探针复跑 8/8；合并后 tsc、vitest 713、cargo test 148 全绿）。
 
 - B1.2 依赖安全升级 → tranapi `main` `16a6228`（Carbon APPROVE 3d765d2；npm audit 0）。
 
