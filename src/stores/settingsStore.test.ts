@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -8,6 +9,7 @@ import {
   migrateSettingsState,
   normalizePromptPolishConfig,
   normalizeExternalAgentConnectionConfig,
+  useSettingsStore,
 } from './settingsStore';
 
 describe('prompt polishing settings', () => {
@@ -84,91 +86,125 @@ describe('prompt polishing settings', () => {
     });
   });
 
-  it('defaults existing custom image providers to the OpenAI Images protocol', () => {
+  it('drops legacy image API configs, keys, and legacy image selections during migration', () => {
+    const sentinelKey1 = 'test-key-SENTINEL-img-1';
+    const sentinelKey2 = 'test-key-SENTINEL-img-2';
     const migrated = migrateSettingsState({
+      openAiImageApi: {
+        apiKey: sentinelKey1,
+        baseUrl: 'https://upstream.invalid/v1',
+        modelCatalog: { models: [{ id: 'upstream-model-a' }], refreshedAt: 1 },
+        selectedModelIds: ['upstream-model-a'],
+      },
+      legacySecondImageApi: {
+        apiKey: sentinelKey2,
+        baseUrl: 'https://upstream.invalid/v1',
+      },
       customImageApis: [{
         id: 'custom-openai:legacy',
         name: 'Legacy Gateway',
-        apiKey: 'key',
-        baseUrl: 'https://legacy.example/v1',
-        modelCatalog: null,
-        selectedModelIds: [],
-      }],
-    }, 25) as {
-      customImageApis: Array<{ protocol: string }>;
-    };
-
-    expect(migrated.customImageApis[0]?.protocol).toBe('openai-images');
-  });
-
-  it('migrates persisted Chaomo endpoints to the current domain', () => {
-    const migrated = migrateSettingsState({
-      chaomoImageApi: {
-        apiKey: 'key',
-        baseUrl: 'https://www.chaomoapi.com/v1',
-      },
-    }, 32) as {
-      chaomoImageApi: { baseUrl: string };
-    };
-
-    expect(migrated.chaomoImageApi.baseUrl).toBe('https://zntcode.net/v1');
-  });
-
-  it('upgrades legacy FHL providers without changing their configured identity or models', () => {
-    const providerId = 'custom-openai:fhl';
-    const modelId = `${providerId}/gpt-image-2`;
-    const migrated = migrateSettingsState({
-      customImageApis: [{
-        id: providerId,
-        name: 'fhl',
         protocol: 'openai-images',
-        apiKey: 'key',
-        baseUrl: 'https://www.fhl.mom/v1',
-        modelCatalog: {
-          models: [{ id: modelId }],
-          refreshedAt: 1,
-        },
-        selectedModelIds: [modelId],
+        apiKey: sentinelKey2,
+        baseUrl: 'https://upstream.invalid/v1',
+        modelCatalog: { models: [{ id: 'custom-openai:legacy/upstream-model-a' }], refreshedAt: 1 },
+        selectedModelIds: ['custom-openai:legacy/upstream-model-a'],
       }],
-      lastImageModelSelection: { providerId, modelId },
-    }, 27) as {
-      customImageApis: Array<{
-        id: string;
-        protocol: string;
-        apiKey: string;
-        baseUrl: string;
-        selectedModelIds: string[];
-      }>;
-      lastImageModelSelection: { providerId: string; modelId: string } | null;
-    };
+      lastImageModelSelection: {
+        providerId: 'custom-openai:legacy',
+        modelId: 'custom-openai:legacy/upstream-model-a',
+      },
+    }, 32) as Record<string, unknown>;
 
-    expect(migrated.customImageApis).toHaveLength(1);
-    expect(migrated.customImageApis[0]).toMatchObject({
-      id: providerId,
-      protocol: 'fhl-images',
-      apiKey: 'key',
-      baseUrl: 'https://www.fhl.mom/v1',
-      selectedModelIds: [modelId],
-    });
-    expect(migrated.lastImageModelSelection).toEqual({ providerId, modelId });
+    expect(migrated).not.toHaveProperty('openAiImageApi');
+    expect(migrated).not.toHaveProperty('legacySecondImageApi');
+    expect(migrated).not.toHaveProperty('customImageApis');
+    expect(migrated.lastImageModelSelection).toBeNull();
+    const serialized = JSON.stringify(migrated);
+    expect(serialized).not.toContain(sentinelKey1);
+    expect(serialized).not.toContain(sentinelKey2);
+    expect(serialized).not.toContain('upstream.invalid');
   });
 
-  it('fills the default endpoint for persisted FHL configurations', () => {
-    const migrated = migrateSettingsState({
-      customImageApis: [{
-        id: 'custom-openai:fhl',
-        name: 'FHL',
-        protocol: 'fhl-images',
-        apiKey: 'key',
-        baseUrl: '',
-        modelCatalog: null,
-        selectedModelIds: [],
-      }],
-    }, 27) as {
-      customImageApis: Array<{ baseUrl: string }>;
-    };
+  it('retains managed lastImageModelSelection across setter and migration', () => {
+    useSettingsStore.getState().setLastImageModelSelection({
+      providerId: 'managed',
+      modelId: 'studio-image-v1',
+    });
+    expect(useSettingsStore.getState().lastImageModelSelection).toEqual({
+      providerId: 'managed',
+      modelId: 'studio-image-v1',
+    });
 
-    expect(migrated.customImageApis[0]?.baseUrl).toBe('https://www.fhl.mom');
+    const migrated = migrateSettingsState({
+      lastImageModelSelection: { providerId: 'managed', modelId: 'studio-image-v1' },
+    }, 33) as { lastImageModelSelection: unknown };
+    expect(migrated.lastImageModelSelection).toEqual({
+      providerId: 'managed',
+      modelId: 'studio-image-v1',
+    });
+  });
+
+  it('writes settings-storage JSON with apiKey/baseUrl only under textApis (L5) and hidden videoApis', async () => {
+    function collectCredentialPaths(value: unknown, prefix = ''): string[] {
+      if (!value || typeof value !== 'object') return [];
+      if (Array.isArray(value)) {
+        return value.flatMap((item, index) => collectCredentialPaths(item, `${prefix}[${index}]`));
+      }
+      return Object.entries(value as Record<string, unknown>).flatMap(([key, child]) => {
+        const nextPath = prefix ? `${prefix}.${key}` : key;
+        const own = key === 'apiKey' || key === 'baseUrl' ? [nextPath] : [];
+        return [...own, ...collectCredentialPaths(child, nextPath)];
+      });
+    }
+
+    window.localStorage.setItem('settings-storage', JSON.stringify({
+      version: 32,
+      state: {
+        openAiImageApi: {
+          apiKey: 'test-key-SENTINEL-storage',
+          baseUrl: 'https://upstream.invalid/v1',
+          modelCatalog: null,
+          selectedModelIds: [],
+        },
+        customImageApis: [{
+          id: 'custom-openai:old',
+          name: 'Old',
+          protocol: 'openai-images',
+          apiKey: 'test-key-SENTINEL-custom',
+          baseUrl: 'https://upstream.invalid/v1',
+          modelCatalog: null,
+          selectedModelIds: [],
+        }],
+      },
+    }));
+    await useSettingsStore.persist.rehydrate();
+    useSettingsStore.getState().setLastImageModelSelection({
+      providerId: 'managed',
+      modelId: 'studio-image-v1',
+    });
+
+    const rawStored = window.localStorage.getItem('settings-storage');
+    expect(rawStored).toBeTruthy();
+    expect(rawStored).not.toContain('test-key-SENTINEL-storage');
+    expect(rawStored).not.toContain('test-key-SENTINEL-custom');
+    expect(rawStored).not.toContain('upstream.invalid');
+
+    const stored = JSON.parse(rawStored!) as { version: number; state: Record<string, unknown> };
+    expect(stored.version).toBe(33);
+    expect(stored.state).not.toHaveProperty('openAiImageApi');
+    expect(stored.state).not.toHaveProperty('customImageApis');
+
+    const paths = collectCredentialPaths(stored.state);
+    expect(paths).toEqual([
+      'textApis[0].apiKey',
+      'textApis[0].baseUrl',
+      'textApis[1].apiKey',
+      'textApis[1].baseUrl',
+      'videoApis[0].apiKey',
+      'videoApis[0].baseUrl',
+      'videoApis[1].apiKey',
+      'videoApis[1].baseUrl',
+    ]);
   });
 
   it('keeps only valid persisted image-generation defaults', () => {

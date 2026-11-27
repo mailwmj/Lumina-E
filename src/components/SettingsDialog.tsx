@@ -43,7 +43,7 @@ export function SettingsDialog({
   isOpen,
   onClose,
   initialCategory = 'overview',
-  initialProviderKind = 'image',
+  initialProviderKind = 'text',
 }: SettingsDialogProps) {
   const { t } = useTranslation();
   const externalAgentConnection = useSettingsStore((state) => state.externalAgentConnection);

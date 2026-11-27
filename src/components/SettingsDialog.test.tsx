@@ -38,29 +38,31 @@ describe('SettingsDialog', () => {
     vi.unstubAllGlobals();
   });
 
-  it('opens on the overview and sends an unconfigured capability straight to its provider tab', async () => {
+  it('opens on the overview without image/video service cards and routes polish setup to text services', async () => {
     await act(async () => {
       root.render(<SettingsDialog isOpen onClose={() => undefined} />);
     });
 
     expect(headings()).toContain('概览');
-    expect(container.textContent).toContain('视频生成');
+    expect(container.textContent).not.toContain('图片生成');
+    expect(container.textContent).not.toContain('视频生成');
+    expect(container.textContent).toContain('文本节点润色');
 
-    await click(buttonWithText('视频生成'));
+    await click(buttonWithText('文本节点润色'));
 
     expect(headings()).toContain('模型服务');
-    expect(container.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('视频');
-    expect(buttonWithText('Seedance 2.0')).toBeDefined();
+    expect(container.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(buttonWithText('火山引擎')).toBeDefined();
   });
 
-  it('hides the page heading while editing a provider and restores it after leaving the page', async () => {
+  it('hides the page heading while editing a text provider and restores it after leaving the page', async () => {
     await act(async () => {
       root.render(
-        <SettingsDialog isOpen onClose={() => undefined} initialCategory="services" initialProviderKind="video" />
+        <SettingsDialog isOpen onClose={() => undefined} initialCategory="services" initialProviderKind="text" />
       );
     });
 
-    await click(buttonWithText('Seedance 2.0'));
+    await click(buttonWithText('火山引擎'));
     expect(headings()).not.toContain('模型服务');
 
     await click(buttonWithText('生成偏好'));

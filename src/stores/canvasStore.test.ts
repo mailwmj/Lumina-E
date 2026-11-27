@@ -8,12 +8,9 @@ import {
   type CanvasNode,
 } from '@/features/canvas/domain/canvasNodes';
 
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { useCanvasStore } from './canvasStore';
-import {
-  createDefaultChaomoImageApiConfig,
-  createDefaultOpenAiImageApiConfig,
-  useSettingsStore,
-} from './settingsStore';
+import { useSettingsStore } from './settingsStore';
 
 function createNode(type: CanvasNode['type'], id: string): CanvasNode {
   return {
@@ -538,10 +535,8 @@ describe('new text generation node defaults', () => {
 describe('new image generation node defaults', () => {
   afterEach(() => {
     useCanvasStore.getState().setCanvasData([], []);
+    useManagedCatalogStore.getState().clear();
     useSettingsStore.setState({
-      openAiImageApi: createDefaultOpenAiImageApiConfig(),
-      chaomoImageApi: createDefaultChaomoImageApiConfig(),
-      customImageApis: [],
       lastImageModelSelection: null,
       lastImageGenerationOptions: {},
     });
@@ -569,21 +564,16 @@ describe('new image generation node defaults', () => {
   });
 
   it('shares the last applicable generation parameters without copying creative content', () => {
-    useSettingsStore.setState({
-      openAiImageApi: {
-        apiKey: 'secret',
-        baseUrl: 'https://gateway.example/v1',
-        modelCatalog: {
-          models: [{ id: 'ai-media/gpt-image-2' }],
-          refreshedAt: 1,
-        },
-        selectedModelIds: ['ai-media/gpt-image-2'],
-      },
-    });
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-image-v1',
+      display_name: '影棚精修模型',
+      capability: 'image',
+      sort_order: 1,
+    }]);
     const settings = useSettingsStore.getState();
     settings.setLastImageModelSelection({
-      providerId: 'ai-media',
-      modelId: 'ai-media/gpt-image-2',
+      providerId: 'managed',
+      modelId: 'studio-image-v1',
     });
     settings.updateLastImageGenerationOptions({
       size: '4K',
@@ -611,7 +601,7 @@ describe('new image generation node defaults', () => {
     const storyboardNode = useCanvasStore.getState().nodes.find((node) => node.id === storyboardNodeId);
 
     expect(imageNode?.data).toMatchObject({
-      model: 'ai-media/gpt-image-2',
+      model: 'studio-image-v1',
       size: '4K',
       requestAspectRatio: '3:4',
       outputCount: 2,
@@ -620,7 +610,7 @@ describe('new image generation node defaults', () => {
       imageUrl: null,
     });
     expect(storyboardNode?.data).toMatchObject({
-      model: 'ai-media/gpt-image-2',
+      model: 'studio-image-v1',
       size: '4K',
       requestAspectRatio: '3:4',
       extraParams: { thinking_level: 'high', enable_search: true },

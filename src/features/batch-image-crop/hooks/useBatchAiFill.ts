@@ -131,21 +131,15 @@ export function useBatchAiFill({
   const processingSnapshotsRef = useRef(new Map<string, ProcessingSnapshot>());
   const itemsRef = useRef(items);
   itemsRef.current = items;
-  const openAiImageApi = useSettingsStore((state) => state.openAiImageApi);
-  const chaomoImageApi = useSettingsStore((state) => state.chaomoImageApi);
-  const customImageApis = useSettingsStore((state) => state.customImageApis);
   const lastImageModelSelection = useSettingsStore((state) => state.lastImageModelSelection);
   const lastBatchAiFillSelection = useSettingsStore((state) => state.lastBatchAiFillSelection);
   const setLastBatchAiFillSelection = useSettingsStore((state) => state.setLastBatchAiFillSelection);
 
   const managedModels = useManagedCatalogStore((state) => state.models);
   const imageModelSettings = useMemo(() => ({
-    openAiImageApi,
-    chaomoImageApi,
-    customImageApis,
     lastImageModelSelection,
     managedModels,
-  }), [chaomoImageApi, customImageApis, lastImageModelSelection, managedModels, openAiImageApi]);
+  }), [lastImageModelSelection, managedModels]);
   const models = useMemo(
     () => listConfiguredImageModels(imageModelSettings),
     [imageModelSettings]
