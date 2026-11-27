@@ -12,6 +12,10 @@ import { UpdateAvailableDialog, type UpdateIgnoreMode } from './components/Updat
 import { GlobalErrorDialog } from './components/GlobalErrorDialog';
 import { ProjectManager } from './features/project/ProjectManager';
 import { BatchImageCropWorkbench } from './features/batch-image-crop/BatchImageCropWorkbench';
+import { listenManagedSessionChanged } from './commands/managed';
+import { ChangePasswordPage } from './features/managed/ChangePasswordPage';
+import { LoginPage } from './features/managed/LoginPage';
+import { useManagedSessionStore } from './features/managed/managedSessionStore';
 import { useThemeStore } from './stores/themeStore';
 import { flushAllPendingPersists, useProjectStore } from './stores/projectStore';
 import { useSettingsStore } from './stores/settingsStore';
@@ -60,6 +64,10 @@ function App() {
   const hydrate = useProjectStore((state) => state.hydrate);
   const currentProjectId = useProjectStore((state) => state.currentProjectId);
   const closeProject = useProjectStore((state) => state.closeProject);
+  const managedSession = useManagedSessionStore((state) => state.session);
+  const managedStatus = useManagedSessionStore((state) => state.status);
+  const restoreManagedSession = useManagedSessionStore((state) => state.restore);
+  const handleManagedSessionChanged = useManagedSessionStore((state) => state.handleSessionChanged);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -82,8 +90,32 @@ function App() {
   }, [accentColor]);
 
   useEffect(() => {
-    void hydrate();
-  }, [hydrate]);
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listenManagedSessionChanged((event) => {
+      if (!disposed) {
+        handleManagedSessionChanged(event);
+      }
+    }).then((dispose) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+    });
+    void restoreManagedSession();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [handleManagedSessionChanged, restoreManagedSession]);
+
+  useEffect(() => {
+    if (!managedSession) {
+      setShowSettings(false);
+      return;
+    }
+    if (!managedSession.account.must_change_password) {
+      void hydrate();
+    }
+  }, [hydrate, managedSession]);
 
   useEffect(() => {
     const unsubscribe = subscribeOpenGlobalErrorDialog((detail) => {
@@ -203,6 +235,42 @@ function App() {
 
     suppressUpdateVersion(latestVersion, mode === 'today-version' ? 'today' : 'forever');
   };
+
+  if (managedStatus === 'idle' || managedStatus === 'restoring') {
+    return (
+      <ReactFlowProvider>
+        <div className="flex h-full w-full items-center justify-center bg-bg-dark">
+          <p role="status" className="text-sm text-text-muted">{t('common.loading')}</p>
+        </div>
+      </ReactFlowProvider>
+    );
+  }
+
+  if (!managedSession) {
+    return (
+      <ReactFlowProvider>
+        <div className="flex h-full w-full flex-col bg-bg-dark">
+          <TitleBar />
+          <main className="relative min-h-0 flex-1 overflow-hidden">
+            <LoginPage />
+          </main>
+        </div>
+      </ReactFlowProvider>
+    );
+  }
+
+  if (managedSession.account.must_change_password) {
+    return (
+      <ReactFlowProvider>
+        <div className="flex h-full w-full flex-col bg-bg-dark">
+          <TitleBar />
+          <main className="relative min-h-0 flex-1 overflow-hidden">
+            <ChangePasswordPage />
+          </main>
+        </div>
+      </ReactFlowProvider>
+    );
+  }
 
   if (!isHydrated) {
     return (

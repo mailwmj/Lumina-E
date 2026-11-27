@@ -16,7 +16,7 @@ import maximizeNormalIcon from '@/assets/macos-traffic-lights/3-maximize-1-norma
 import maximizeHoverIcon from '@/assets/macos-traffic-lights/3-maximize-2-hover.svg';
 
 interface TitleBarProps {
-  onSettingsClick: () => void;
+  onSettingsClick?: () => void;
   showBackButton?: boolean;
   onBackClick?: () => void;
   contextTitle?: string;
@@ -211,12 +211,14 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
           )}
         </TitleBarButton>
 
-        <TitleBarButton
-          label={t('settings.title')}
-          onClick={onSettingsClick}
-        >
-          <Settings className="h-4 w-4" />
-        </TitleBarButton>
+        {onSettingsClick ? (
+          <TitleBarButton
+            label={t('settings.title')}
+            onClick={onSettingsClick}
+          >
+            <Settings className="h-4 w-4" />
+          </TitleBarButton>
+        ) : null}
 
         {!isMac ? (
           <>
