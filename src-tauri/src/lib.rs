@@ -18,6 +18,7 @@ use commands::logging;
 use commands::project_state;
 use commands::system;
 use commands::storage as storage_commands;
+use commands::text as text_commands;
 use commands::update;
 use tauri::{Emitter, Manager};
 use tracing::{info, warn};
@@ -237,9 +238,9 @@ pub fn run() {
             ai_commands::cancel_video_generation_task,
             ai_commands::generate_image,
             ai_commands::list_models,
-            ai_commands::polish_text,
-            ai_commands::generate_text,
-            ai_commands::test_text_api,
+            text_commands::polish_text,
+            text_commands::generate_text,
+            text_commands::test_text_api,
             project_state::list_project_summaries,
             project_state::get_project_record,
             project_state::upsert_project_record,
