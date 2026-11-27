@@ -1,7 +1,5 @@
 use crate::managed::state::ManagedState;
-use crate::managed::types::{
-    AgentStreamEvent, ManagedError, ManagedErrorCode, PublicModel, PublicSession,
-};
+use crate::managed::types::{AgentStreamEvent, ManagedError, PublicModel, PublicSession};
 use tauri::ipc::Channel;
 use tauri::State;
 
@@ -53,28 +51,32 @@ pub async fn managed_catalog(
 
 #[tauri::command]
 pub async fn agent_chat_stream(
+    state: State<'_, ManagedState>,
     request_id: String,
     public_model_id: String,
     body_json: String,
     on_event: Channel<AgentStreamEvent>,
 ) -> Result<(), ManagedError> {
-    let _ = (&request_id, &public_model_id, &body_json);
-    let _ = on_event.send(AgentStreamEvent::Failed {
-        error: ManagedError::non_retryable(ManagedErrorCode::UpstreamError),
-    });
-    Ok(())
+    crate::managed::agent_stream::start_agent_chat_stream(
+        &state,
+        request_id,
+        public_model_id,
+        body_json,
+        move |event| on_event.send(event).is_ok(),
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn agent_chat_cancel(request_id: String) -> Result<(), ManagedError> {
-    let _ = request_id;
+    crate::managed::agent_stream::cancel_agent_chat_stream(&request_id);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::managed::types::Adapter;
+    use crate::managed::types::{Adapter, ManagedErrorCode};
 
     #[tokio::test]
     async fn restore_returns_none_and_missing_or_withdrawn_models_return_expected_errors() {

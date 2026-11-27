@@ -240,7 +240,6 @@ pub fn run() {
             ai_commands::list_models,
             text_commands::polish_text,
             text_commands::generate_text,
-            text_commands::test_text_api,
             project_state::list_project_summaries,
             project_state::get_project_record,
             project_state::upsert_project_record,

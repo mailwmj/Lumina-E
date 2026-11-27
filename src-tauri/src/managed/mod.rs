@@ -1,3 +1,4 @@
+pub mod agent_stream;
 pub mod commands;
 pub mod control_plane;
 pub mod secret;
