@@ -1,542 +1,406 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use std::sync::Arc;
-use tokio::sync::RwLock;
-use tokio::time::{sleep, Duration};
-use tracing::info;
+use tracing::{info, warn};
+use url::Url;
 
 use super::image_input::load_reference_image;
-use crate::ai::error::AIError;
-use crate::ai::generation_recovery::is_retryable_poll_status;
-use crate::ai::{
-    AIProvider, GenerateRequest, ProviderTaskHandle, ProviderTaskPollResult, ProviderTaskSubmission,
+use super::openai::ImageRequestProfile;
+use crate::ai::error::{
+    has_gemini_content_block, map_reqwest_error, map_upstream_http_error,
+    map_upstream_task_failed, AIError,
 };
+use crate::ai::{
+    build_route_headers, resolve_route_path, strip_origin_if_same, AIProvider, GenerateRequest,
+    ManagedImageRequest, ManagedTaskHandle, ManagedTaskPollResult, ManagedTaskSubmission,
+};
+use crate::managed::{ManagedError, ManagedErrorCode, Route};
 
-const GEMINI_NATIVE_PROVIDER_ID: &str = "gemini";
-const GEMINI_NATIVE_DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
-const POLL_INTERVAL_MS: u64 = 2_000;
-const MAX_SYNC_POLL_ATTEMPTS: usize = 180;
-
-pub struct GeminiNativeImageProvider {
-    client: Client,
-    api_key: Arc<RwLock<Option<String>>>,
-    task_api_keys: Arc<RwLock<HashMap<(String, String, String), String>>>,
+fn normalized_gemini_base_url(base_url: &Url) -> Url {
+    let mut normalized = base_url.clone();
+    if normalized.path().trim_matches('/').is_empty() {
+        normalized.set_path("/v1beta");
+    }
+    normalized.set_query(None);
+    normalized.set_fragment(None);
+    normalized
 }
+
+fn fallback_v1beta_base_url(base_url: &Url) -> Option<Url> {
+    let mut url = base_url.clone();
+    let path = url.path().trim_end_matches('/');
+    let path_prefix = path.strip_suffix("/v1")?;
+    url.set_path(&format!("{path_prefix}/v1beta"));
+    Some(url)
+}
+
+fn generate_content_endpoint(base_url: &Url, upstream_model_id: &str) -> Result<Url, ManagedError> {
+    let path = format!(
+        "models/{}:generateContent",
+        urlencoding::encode(upstream_model_id)
+    );
+    resolve_route_path(base_url, &path)
+}
+
+fn is_html_not_found(status: StatusCode, body: &str) -> bool {
+    if status != StatusCode::NOT_FOUND {
+        return false;
+    }
+    let trimmed = body.trim_start().to_ascii_lowercase();
+    trimmed.starts_with("<!doctype html") || trimmed.starts_with("<html")
+}
+
+async fn build_request_body(
+    client: &Client,
+    request: &ManagedImageRequest,
+) -> Result<Value, ManagedError> {
+    let mut parts = vec![json!({ "text": request.prompt })];
+    for source in &request.reference_images {
+        let image = load_reference_image(client, source)
+            .await
+            .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::InvalidInput))?;
+        parts.push(json!({
+            "inlineData": {
+                "mimeType": image.mime_type,
+                "data": STANDARD.encode(image.bytes),
+            }
+        }));
+    }
+
+    Ok(json!({
+        "contents": [{
+            "role": "user",
+            "parts": parts,
+        }],
+        "generationConfig": {
+            "responseModalities": ["TEXT", "IMAGE"],
+            "imageConfig": {
+                "aspectRatio": request.aspect_ratio,
+                "imageSize": request.resolution,
+            }
+        }
+    }))
+}
+
+fn response_image_source(body: &Value) -> Option<String> {
+    for pointer in [
+        "/assets/0/signed_url",
+        "/assets/0/url",
+        "/output/url",
+        "/data/0/url",
+    ] {
+        if let Some(url) = body.pointer(pointer).and_then(Value::as_str) {
+            let trimmed = url.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+
+    body.get("candidates")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|candidate| {
+            candidate
+                .pointer("/content/parts")
+                .and_then(Value::as_array)
+        })
+        .flatten()
+        .find_map(|part| {
+            let inline_data = part.get("inlineData").or_else(|| part.get("inline_data"))?;
+            let data = inline_data.get("data").and_then(Value::as_str)?.trim();
+            if data.is_empty() {
+                return None;
+            }
+            let mime_type = inline_data
+                .get("mimeType")
+                .or_else(|| inline_data.get("mime_type"))
+                .and_then(Value::as_str)
+                .filter(|value| value.starts_with("image/"))
+                .unwrap_or("image/png");
+            Some(format!("data:{};base64,{}", mime_type, data))
+        })
+}
+
+fn response_task_id(body: &Value) -> Option<String> {
+    ["task_id", "id", "request_id"]
+        .into_iter()
+        .filter_map(|key| body.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn task_status_path(route: &Route, body: &Value) -> Option<String> {
+    body.get("status_url")
+        .or_else(|| body.get("poll_url"))
+        .and_then(Value::as_str)
+        .and_then(|raw| strip_origin_if_same(&route.base_url, raw))
+}
+
+async fn post_json(
+    client: &Client,
+    endpoint: Url,
+    route: &Route,
+    body: &Value,
+    job_id: &str,
+) -> Result<(StatusCode, String), ManagedError> {
+    let headers = build_route_headers(route)?;
+    let response = client
+        .post(endpoint)
+        .headers(headers)
+        .json(body)
+        .send()
+        .await
+        .map_err(|error| {
+            let mapped = map_reqwest_error(&error);
+            warn!(
+                job_id = job_id,
+                stage = "submit",
+                code = mapped.code.as_str(),
+                "upstream gemini submit transport error"
+            );
+            mapped
+        })?;
+
+    let status = response.status();
+    let raw = response.text().await.map_err(|error| {
+        let mapped = map_reqwest_error(&error);
+        warn!(
+            job_id = job_id,
+            stage = "submit",
+            http_status = status.as_u16(),
+            code = mapped.code.as_str(),
+            "upstream gemini submit read error"
+        );
+        mapped
+    })?;
+    Ok((status, raw))
+}
+
+pub(crate) async fn submit_managed_gemini_image(
+    client: &Client,
+    route: &Route,
+    request: &ManagedImageRequest,
+) -> Result<ManagedTaskSubmission, ManagedError> {
+    let profile = ImageRequestProfile::from_route_value(route.adapter, &route.request_profile);
+    if !request.reference_images.is_empty() && !profile.supports_reference_images {
+        warn!(
+            job_id = request.job_id.as_str(),
+            stage = "submit",
+            code = ManagedErrorCode::InvalidInput.as_str(),
+            "reference images rejected by request profile"
+        );
+        return Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
+    }
+
+    let base_url = normalized_gemini_base_url(&route.base_url);
+    let endpoint = generate_content_endpoint(&base_url, &route.upstream_model_id)?;
+    let body = build_request_body(client, request).await?;
+
+    let (mut status, mut raw) =
+        post_json(client, endpoint, route, &body, request.job_id.as_str()).await?;
+
+    if is_html_not_found(status, raw.as_str()) {
+        if let Some(fallback_base) = fallback_v1beta_base_url(&base_url) {
+            let fallback_endpoint =
+                generate_content_endpoint(&fallback_base, &route.upstream_model_id)?;
+            let (fallback_status, fallback_raw) = post_json(
+                client,
+                fallback_endpoint,
+                route,
+                &body,
+                request.job_id.as_str(),
+            )
+            .await?;
+            status = fallback_status;
+            raw = fallback_raw;
+        }
+    }
+
+    let parsed_body = serde_json::from_str::<Value>(&raw).ok();
+    if !status.is_success() {
+        let mapped = map_upstream_http_error(status, parsed_body.as_ref(), false);
+        warn!(
+            job_id = request.job_id.as_str(),
+            stage = "submit",
+            http_status = status.as_u16(),
+            code = mapped.code.as_str(),
+            "upstream gemini submit failed"
+        );
+        return Err(mapped);
+    }
+
+    let body = parsed_body.ok_or_else(|| {
+        let mapped = ManagedError::retryable(ManagedErrorCode::UpstreamError);
+        warn!(
+            job_id = request.job_id.as_str(),
+            stage = "submit",
+            http_status = status.as_u16(),
+            code = mapped.code.as_str(),
+            "upstream gemini submit invalid json"
+        );
+        mapped
+    })?;
+
+    info!(
+        job_id = request.job_id.as_str(),
+        stage = "submit",
+        http_status = status.as_u16(),
+        "upstream gemini submit accepted"
+    );
+
+    if let Some(image_source) = response_image_source(&body) {
+        return Ok(ManagedTaskSubmission::Succeeded(image_source));
+    }
+
+    if has_gemini_content_block(&body) {
+        warn!(
+            job_id = request.job_id.as_str(),
+            stage = "submit",
+            http_status = status.as_u16(),
+            code = ManagedErrorCode::ContentFiltered.as_str(),
+            "upstream gemini content filtered"
+        );
+        return Err(ManagedError::non_retryable(
+            ManagedErrorCode::ContentFiltered,
+        ));
+    }
+
+    if status == StatusCode::ACCEPTED || response_task_id(&body).is_some() {
+        let task_id = response_task_id(&body)
+            .ok_or_else(|| ManagedError::retryable(ManagedErrorCode::UpstreamError))?;
+        return Ok(ManagedTaskSubmission::Queued(ManagedTaskHandle {
+            task_id,
+            status_path: task_status_path(route, &body),
+            result_path: None,
+        }));
+    }
+
+    Err(ManagedError::retryable(ManagedErrorCode::UpstreamError))
+}
+
+pub(crate) async fn poll_managed_gemini_image(
+    client: &Client,
+    route: &Route,
+    job_id: &str,
+    handle: &ManagedTaskHandle,
+) -> Result<ManagedTaskPollResult, ManagedError> {
+    let base_url = normalized_gemini_base_url(&route.base_url);
+    let fallback_path = format!(
+        "/v1/images/tasks/{}?view=summary",
+        urlencoding::encode(handle.task_id.as_str())
+    );
+    let endpoint = match handle.status_path.as_deref() {
+        Some(path) => resolve_route_path(&base_url, path)?,
+        None => resolve_route_path(&base_url, &fallback_path)?,
+    };
+    let headers = build_route_headers(route)?;
+
+    let response = client
+        .get(endpoint)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|error| {
+            let mapped = map_reqwest_error(&error);
+            warn!(
+                job_id = job_id,
+                stage = "poll",
+                code = mapped.code.as_str(),
+                "upstream gemini poll transport error"
+            );
+            mapped
+        })?;
+
+    let status = response.status();
+    let raw = response.text().await.map_err(|error| {
+        let mapped = map_reqwest_error(&error);
+        warn!(
+            job_id = job_id,
+            stage = "poll",
+            http_status = status.as_u16(),
+            code = mapped.code.as_str(),
+            "upstream gemini poll read error"
+        );
+        mapped
+    })?;
+    let parsed_body = serde_json::from_str::<Value>(&raw).ok();
+
+    if !status.is_success() {
+        let mapped = map_upstream_http_error(status, parsed_body.as_ref(), true);
+        warn!(
+            job_id = job_id,
+            stage = "poll",
+            http_status = status.as_u16(),
+            code = mapped.code.as_str(),
+            "upstream gemini poll failed"
+        );
+        return Err(mapped);
+    }
+
+    let body = parsed_body.ok_or_else(|| {
+        let mapped = ManagedError::retryable(ManagedErrorCode::UpstreamError);
+        warn!(
+            job_id = job_id,
+            stage = "poll",
+            http_status = status.as_u16(),
+            code = mapped.code.as_str(),
+            "upstream gemini poll invalid json"
+        );
+        mapped
+    })?;
+
+    let task_status = body
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    info!(
+        job_id = job_id,
+        stage = "poll",
+        http_status = status.as_u16(),
+        "upstream gemini poll responded"
+    );
+
+    match task_status.as_str() {
+        "failed" | "cancelled" | "canceled" => {
+            let mapped = map_upstream_task_failed(Some(&body));
+            warn!(
+                job_id = job_id,
+                stage = "poll",
+                http_status = status.as_u16(),
+                code = mapped.code.as_str(),
+                "upstream gemini task failed"
+            );
+            Ok(ManagedTaskPollResult::Failed(mapped))
+        }
+        "uncertain" => Ok(response_image_source(&body)
+            .map(ManagedTaskPollResult::Succeeded)
+            .unwrap_or(ManagedTaskPollResult::Running)),
+        "succeeded" | "success" | "completed" | "finished" => {
+            if let Some(source) = response_image_source(&body) {
+                return Ok(ManagedTaskPollResult::Succeeded(source));
+            }
+            if has_gemini_content_block(&body) {
+                return Ok(ManagedTaskPollResult::Failed(ManagedError::non_retryable(
+                    ManagedErrorCode::ContentFiltered,
+                )));
+            }
+            Err(ManagedError::non_retryable(ManagedErrorCode::UpstreamError))
+        }
+        _ => Ok(ManagedTaskPollResult::Running),
+    }
+}
+
+/// Legacy provider stub retained solely so untouched `providers/mod.rs` compiles until L6.
+pub struct GeminiNativeImageProvider;
 
 impl GeminiNativeImageProvider {
     pub fn new() -> Self {
-        Self {
-            client: Client::new(),
-            api_key: Arc::new(RwLock::new(None)),
-            task_api_keys: Arc::new(RwLock::new(HashMap::new())),
-        }
-    }
-
-    fn config_value(request: &GenerateRequest, key: &str) -> Option<String> {
-        request
-            .provider_config
-            .as_ref()
-            .and_then(|config| config.get(key))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    }
-
-    fn provider_config_value(
-        provider_config: Option<&HashMap<String, Value>>,
-        key: &str,
-    ) -> Option<String> {
-        provider_config
-            .and_then(|config| config.get(key))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    }
-
-    fn normalize_base_url(input: Option<String>) -> Result<String, AIError> {
-        let base_url = input.unwrap_or_else(|| GEMINI_NATIVE_DEFAULT_BASE_URL.to_string());
-        let mut url = reqwest::Url::parse(base_url.trim()).map_err(|error| {
-            AIError::InvalidRequest(format!("Gemini Native Base URL is invalid: {}", error))
-        })?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(AIError::InvalidRequest(
-                "Gemini Native Base URL only supports HTTP(S)".to_string(),
-            ));
-        }
-        if url.path().trim_matches('/').is_empty() {
-            url.set_path("/v1beta");
-        }
-        url.set_query(None);
-        url.set_fragment(None);
-        Ok(url.to_string().trim_end_matches('/').to_string())
-    }
-
-    fn resolve_model(request: &GenerateRequest) -> Result<String, AIError> {
-        let mut model = request
-            .model
-            .strip_prefix("gemini/")
-            .unwrap_or(request.model.as_str())
-            .trim();
-        while model.starts_with("models/") || model.starts_with("gemini/") {
-            model = model
-                .strip_prefix("models/")
-                .or_else(|| model.strip_prefix("gemini/"))
-                .unwrap_or(model);
-        }
-        if model.is_empty() {
-            return Err(AIError::InvalidRequest(
-                "Gemini Native image model is required".to_string(),
-            ));
-        }
-        Ok(model.to_string())
-    }
-
-    async fn api_key_for_request(&self, request: &GenerateRequest) -> Result<String, AIError> {
-        if let Some(api_key) = Self::config_value(request, "api_key") {
-            return Ok(api_key);
-        }
-
-        self.api_key.read().await.clone().ok_or_else(|| {
-            AIError::InvalidRequest("Gemini Native image API key is not configured".to_string())
-        })
-    }
-
-    async fn configured_api_key(&self) -> Result<String, AIError> {
-        self.api_key.read().await.clone().ok_or_else(|| {
-            AIError::InvalidRequest("Gemini Native image API key is not configured".to_string())
-        })
-    }
-
-    async fn build_request_body(&self, request: &GenerateRequest) -> Result<Value, AIError> {
-        let mut parts = vec![json!({ "text": request.prompt })];
-        for source in request.reference_images.as_deref().unwrap_or(&[]) {
-            let image = load_reference_image(&self.client, source).await?;
-            parts.push(json!({
-                "inlineData": {
-                    "mimeType": image.mime_type,
-                    "data": STANDARD.encode(image.bytes),
-                }
-            }));
-        }
-
-        Ok(json!({
-            "contents": [{
-                "role": "user",
-                "parts": parts,
-            }],
-            "generationConfig": {
-                "responseModalities": ["TEXT", "IMAGE"],
-                "imageConfig": {
-                    "aspectRatio": request.aspect_ratio,
-                    "imageSize": request.size,
-                }
-            }
-        }))
-    }
-
-    fn response_error_message(body: &Value) -> String {
-        body.pointer("/error/message")
-            .and_then(Value::as_str)
-            .or_else(|| body.pointer("/error/status").and_then(Value::as_str))
-            .or_else(|| body.get("error_message").and_then(Value::as_str))
-            .or_else(|| body.get("error").and_then(Value::as_str))
-            .or_else(|| body.get("message").and_then(Value::as_str))
-            .or_else(|| body.get("error_code").and_then(Value::as_str))
-            .unwrap_or("Gemini Native image request failed")
-            .to_string()
-    }
-
-    fn response_image_source(body: &Value) -> Option<String> {
-        for pointer in [
-            "/assets/0/signed_url",
-            "/assets/0/url",
-            "/output/url",
-            "/data/0/url",
-        ] {
-            if let Some(url) = body.pointer(pointer).and_then(Value::as_str) {
-                if !url.trim().is_empty() {
-                    return Some(url.to_string());
-                }
-            }
-        }
-
-        body.get("candidates")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|candidate| {
-                candidate
-                    .pointer("/content/parts")
-                    .and_then(Value::as_array)
-            })
-            .flatten()
-            .find_map(|part| {
-                let inline_data = part.get("inlineData").or_else(|| part.get("inline_data"))?;
-                let data = inline_data.get("data").and_then(Value::as_str)?.trim();
-                if data.is_empty() {
-                    return None;
-                }
-                let mime_type = inline_data
-                    .get("mimeType")
-                    .or_else(|| inline_data.get("mime_type"))
-                    .and_then(Value::as_str)
-                    .filter(|value| value.starts_with("image/"))
-                    .unwrap_or("image/png");
-                Some(format!("data:{};base64,{}", mime_type, data))
-            })
-    }
-
-    fn response_task_id(body: &Value) -> Option<String> {
-        ["task_id", "id", "request_id"]
-            .into_iter()
-            .filter_map(|key| body.get(key).and_then(Value::as_str))
-            .map(str::trim)
-            .find(|value| !value.is_empty())
-            .map(str::to_string)
-    }
-
-    fn task_status_url(body: &Value) -> Option<String> {
-        body.get("status_url")
-            .or_else(|| body.get("poll_url"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    }
-
-    fn metadata_base_url(handle: &ProviderTaskHandle) -> Option<String> {
-        handle
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("base_url"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    }
-
-    fn metadata_status_url(handle: &ProviderTaskHandle) -> Option<String> {
-        handle
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("status_url"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    }
-
-    fn api_key_fingerprint(api_key: &str) -> String {
-        hex::encode(Sha256::digest(api_key.as_bytes()))
-    }
-
-    fn task_credential_key(handle: &ProviderTaskHandle) -> (String, String, String) {
-        (
-            Self::metadata_base_url(handle).unwrap_or_default(),
-            handle.task_id.clone(),
-            Self::metadata_credential_fingerprint(handle).unwrap_or_default(),
-        )
-    }
-
-    fn requires_bound_api_key(handle: &ProviderTaskHandle) -> bool {
-        handle
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("requires_bound_api_key"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    }
-
-    fn metadata_credential_fingerprint(handle: &ProviderTaskHandle) -> Option<String> {
-        handle
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("credential_fingerprint"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    }
-
-    async fn api_key_for_task(
-        &self,
-        handle: &ProviderTaskHandle,
-        provider_config: Option<&HashMap<String, Value>>,
-    ) -> Result<String, AIError> {
-        let credential_key = Self::task_credential_key(handle);
-        if let Some(api_key) = self
-            .task_api_keys
-            .read()
-            .await
-            .get(&credential_key)
-            .cloned()
-        {
-            return Ok(api_key);
-        }
-
-        let configured_api_key = Self::provider_config_value(provider_config, "api_key");
-        if let Some(expected_fingerprint) = Self::metadata_credential_fingerprint(handle) {
-            let matches_submitted_credential = configured_api_key
-                .as_deref()
-                .map(Self::api_key_fingerprint)
-                .as_deref()
-                == Some(expected_fingerprint.as_str());
-            if !matches_submitted_credential {
-                return Err(AIError::InvalidRequest(
-                    "Gemini Native poll credential does not match the submitted task".to_string(),
-                ));
-            }
-        }
-
-        if let Some(api_key) = configured_api_key {
-            return Ok(api_key);
-        }
-
-        if Self::requires_bound_api_key(handle) {
-            return Err(AIError::InvalidRequest(
-                "Gemini Native task provider API key is required for polling".to_string(),
-            ));
-        }
-
-        self.configured_api_key().await
-    }
-
-    async fn poll_task_with_provider_config(
-        &self,
-        handle: ProviderTaskHandle,
-        provider_config: Option<&HashMap<String, Value>>,
-    ) -> Result<ProviderTaskPollResult, AIError> {
-        let credential_key = Self::task_credential_key(&handle);
-        let api_key = self.api_key_for_task(&handle, provider_config).await?;
-        let result = self
-            .poll_task_with_api_key(handle, api_key.as_str())
-            .await?;
-        if !matches!(result, ProviderTaskPollResult::Running) {
-            self.task_api_keys.write().await.remove(&credential_key);
-        }
-        Ok(result)
-    }
-
-    fn resolve_endpoint(base_url: &str, endpoint: &str) -> String {
-        if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
-            return endpoint.to_string();
-        }
-
-        if endpoint.starts_with('/') {
-            return reqwest::Url::parse(base_url)
-                .ok()
-                .and_then(|url| url.join(endpoint).ok())
-                .map(|url| url.to_string())
-                .unwrap_or_else(|| format!("{}{}", base_url.trim_end_matches('/'), endpoint));
-        }
-
-        format!("{}/{}", base_url.trim_end_matches('/'), endpoint)
-    }
-
-    fn generate_content_endpoint(base_url: &str, model: &str) -> String {
-        format!(
-            "{}/models/{}:generateContent",
-            base_url,
-            urlencoding::encode(model)
-        )
-    }
-
-    fn fallback_v1beta_base_url(base_url: &str) -> Option<String> {
-        let mut url = reqwest::Url::parse(base_url).ok()?;
-        let path = url.path().trim_end_matches('/');
-        let path_prefix = path.strip_suffix("/v1")?;
-        url.set_path(format!("{path_prefix}/v1beta").as_str());
-        Some(url.to_string().trim_end_matches('/').to_string())
-    }
-
-    fn is_html_not_found(status: StatusCode, body: &str) -> bool {
-        if status != StatusCode::NOT_FOUND {
-            return false;
-        }
-
-        let body = body.trim_start().to_ascii_lowercase();
-        body.starts_with("<!doctype html") || body.starts_with("<html")
-    }
-
-    fn response_body_excerpt(raw: &str) -> String {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return "empty response body".to_string();
-        }
-
-        const MAX_CHARS: usize = 500;
-        let excerpt: String = trimmed.chars().take(MAX_CHARS).collect();
-        if trimmed.chars().nth(MAX_CHARS).is_some() {
-            format!("{excerpt}...")
-        } else {
-            excerpt
-        }
-    }
-
-    fn parse_submit_response(
-        endpoint: &str,
-        status: StatusCode,
-        raw: &str,
-    ) -> Result<Value, AIError> {
-        if !status.is_success() {
-            let message = serde_json::from_str::<Value>(raw)
-                .map(|body| Self::response_error_message(&body))
-                .unwrap_or_else(|_| {
-                    format!("non-JSON response: {}", Self::response_body_excerpt(raw))
-                });
-            return Err(AIError::Provider(format!(
-                "Gemini Native image API returned {} at {}: {}",
-                status, endpoint, message
-            )));
-        }
-
-        serde_json::from_str::<Value>(raw).map_err(|error| {
-            AIError::Provider(format!(
-                "Gemini Native image API returned invalid JSON ({}): {}; body={}",
-                status,
-                error,
-                Self::response_body_excerpt(raw)
-            ))
-        })
-    }
-
-    async fn post_json_request(
-        &self,
-        endpoint: &str,
-        api_key: &str,
-        body: &Value,
-    ) -> Result<(StatusCode, String), AIError> {
-        let response = self
-            .client
-            .post(endpoint)
-            .header("x-goog-api-key", api_key)
-            .json(body)
-            .send()
-            .await?;
-        let status = response.status();
-        let raw = response.text().await.unwrap_or_default();
-        Ok((status, raw))
-    }
-
-    async fn submit_request(
-        &self,
-        request: &GenerateRequest,
-    ) -> Result<(String, StatusCode, Value), AIError> {
-        let api_key = self.api_key_for_request(request).await?;
-        let mut base_url = Self::normalize_base_url(Self::config_value(request, "base_url"))?;
-        let model = Self::resolve_model(request)?;
-        let mut endpoint = Self::generate_content_endpoint(base_url.as_str(), model.as_str());
-        let body = self.build_request_body(request).await?;
-
-        info!(
-            "[Gemini Native Image] request model={}, endpoint={}, refs={}, size={}, aspect_ratio={}",
-            model,
-            endpoint,
-            request.reference_images.as_ref().map(Vec::len).unwrap_or(0),
-            request.size,
-            request.aspect_ratio
-        );
-
-        let (mut status, mut raw) = self
-            .post_json_request(endpoint.as_str(), api_key.as_str(), &body)
-            .await?;
-
-        // An OpenAI-compatible /v1 URL can remain after switching a custom provider
-        // to Gemini Native. Retry only the gateway's missing HTML route at /v1beta.
-        if Self::is_html_not_found(status, raw.as_str()) {
-            if let Some(fallback_base_url) = Self::fallback_v1beta_base_url(base_url.as_str()) {
-                let fallback_endpoint =
-                    Self::generate_content_endpoint(fallback_base_url.as_str(), model.as_str());
-                info!(
-                    "[Gemini Native Image] retrying missing /v1 route at {}",
-                    fallback_endpoint
-                );
-                let (fallback_status, fallback_raw) = self
-                    .post_json_request(fallback_endpoint.as_str(), api_key.as_str(), &body)
-                    .await?;
-                base_url = fallback_base_url;
-                endpoint = fallback_endpoint;
-                status = fallback_status;
-                raw = fallback_raw;
-            }
-        }
-
-        let body = Self::parse_submit_response(endpoint.as_str(), status, raw.as_str())?;
-        Ok((base_url, status, body))
-    }
-
-    async fn poll_task_with_api_key(
-        &self,
-        handle: ProviderTaskHandle,
-        api_key: &str,
-    ) -> Result<ProviderTaskPollResult, AIError> {
-        let base_url = Self::normalize_base_url(Self::metadata_base_url(&handle))?;
-        let fallback_status_url = format!(
-            "/v1/images/tasks/{}?view=summary",
-            urlencoding::encode(handle.task_id.as_str())
-        );
-        let endpoint = Self::metadata_status_url(&handle)
-            .map(|status_url| Self::resolve_endpoint(&base_url, &status_url))
-            .unwrap_or_else(|| Self::resolve_endpoint(&base_url, &fallback_status_url));
-
-        let response = self
-            .client
-            .get(&endpoint)
-            .header("x-goog-api-key", api_key)
-            .send()
-            .await?;
-        let status = response.status();
-        let raw = response.text().await?;
-        if is_retryable_poll_status(status) {
-            return Err(AIError::Transient(format!(
-                "Gemini Native image task poll temporarily unavailable ({})",
-                status
-            )));
-        }
-        let body = serde_json::from_str::<Value>(&raw).map_err(|error| {
-            AIError::Provider(format!(
-                "Gemini Native image task poll returned invalid JSON ({}): {}; body={}",
-                status, error, raw
-            ))
-        })?;
-        if !status.is_success() {
-            return Err(AIError::Provider(format!(
-                "Gemini Native image task poll returned {}: {}",
-                status,
-                Self::response_error_message(&body)
-            )));
-        }
-
-        let task_status = body
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-
-        match task_status.as_str() {
-            "failed" | "cancelled" | "canceled" => Ok(ProviderTaskPollResult::Failed(
-                Self::response_error_message(&body),
-            )),
-            "uncertain" => Ok(Self::response_image_source(&body)
-                .map(ProviderTaskPollResult::Succeeded)
-                .unwrap_or(ProviderTaskPollResult::Running)),
-            "succeeded" | "success" | "completed" | "finished" => {
-                Self::response_image_source(&body)
-                    .map(ProviderTaskPollResult::Succeeded)
-                    .ok_or_else(|| {
-                        AIError::Provider(
-                            "Completed Gemini Native image task did not include an image asset"
-                                .to_string(),
-                        )
-                    })
-            }
-            _ => Ok(ProviderTaskPollResult::Running),
-        }
+        Self
     }
 }
 
@@ -549,406 +413,274 @@ impl Default for GeminiNativeImageProvider {
 #[async_trait::async_trait]
 impl AIProvider for GeminiNativeImageProvider {
     fn name(&self) -> &str {
-        GEMINI_NATIVE_PROVIDER_ID
+        "gemini"
     }
 
-    fn supports_model(&self, model: &str) -> bool {
-        model
-            .strip_prefix("gemini/")
-            .is_some_and(|value| !value.trim().is_empty())
-    }
-
-    async fn set_api_key(&self, api_key: String) -> Result<(), AIError> {
-        let mut stored_key = self.api_key.write().await;
-        let trimmed = api_key.trim();
-        *stored_key = (!trimmed.is_empty()).then(|| trimmed.to_string());
-        Ok(())
+    fn supports_model(&self, _model: &str) -> bool {
+        false
     }
 
     fn supports_task_resume(&self) -> bool {
         true
     }
 
-    async fn submit_task(
-        &self,
-        request: GenerateRequest,
-    ) -> Result<ProviderTaskSubmission, AIError> {
-        let requires_bound_api_key = Self::config_value(&request, "api_key").is_some();
-        let task_api_key = self.api_key_for_request(&request).await?;
-        let credential_fingerprint =
-            requires_bound_api_key.then(|| Self::api_key_fingerprint(task_api_key.as_str()));
-        let (base_url, status, body) = self.submit_request(&request).await?;
-
-        if let Some(image_source) = Self::response_image_source(&body) {
-            return Ok(ProviderTaskSubmission::Succeeded(image_source));
-        }
-
-        if status == StatusCode::ACCEPTED || Self::response_task_id(&body).is_some() {
-            let task_id = Self::response_task_id(&body).ok_or_else(|| {
-                AIError::Provider("Gemini Native image task receipt is missing task_id".to_string())
-            })?;
-            let handle = ProviderTaskHandle {
-                task_id,
-                metadata: Some(json!({
-                    "base_url": base_url,
-                    "status_url": Self::task_status_url(&body),
-                    "requires_bound_api_key": requires_bound_api_key,
-                    "credential_fingerprint": credential_fingerprint,
-                })),
-            };
-            self.task_api_keys
-                .write()
-                .await
-                .insert(Self::task_credential_key(&handle), task_api_key);
-            return Ok(ProviderTaskSubmission::Queued(handle));
-        }
-
+    async fn generate(&self, _request: GenerateRequest) -> Result<String, AIError> {
         Err(AIError::Provider(
-            "Gemini Native image API response did not include candidates[].content.parts[].inlineData or a task id"
-                .to_string(),
+            "Direct provider calls are disabled in managed mode".to_string(),
         ))
-    }
-
-    async fn poll_task(
-        &self,
-        handle: ProviderTaskHandle,
-    ) -> Result<ProviderTaskPollResult, AIError> {
-        self.poll_task_with_provider_config(handle, None).await
-    }
-
-    async fn poll_task_with_config(
-        &self,
-        handle: ProviderTaskHandle,
-        provider_config: Option<HashMap<String, Value>>,
-    ) -> Result<ProviderTaskPollResult, AIError> {
-        self.poll_task_with_provider_config(handle, provider_config.as_ref())
-            .await
-    }
-
-    async fn generate(&self, request: GenerateRequest) -> Result<String, AIError> {
-        match self.submit_task(request).await? {
-            ProviderTaskSubmission::Succeeded(image_source) => Ok(image_source),
-            ProviderTaskSubmission::Queued(handle) => {
-                for _ in 0..MAX_SYNC_POLL_ATTEMPTS {
-                    sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
-                    match self.poll_task(handle.clone()).await? {
-                        ProviderTaskPollResult::Running => continue,
-                        ProviderTaskPollResult::Succeeded(image_source) => return Ok(image_source),
-                        ProviderTaskPollResult::SucceededWithMeta { url, .. } => return Ok(url),
-                        ProviderTaskPollResult::Failed(message) => {
-                            return Err(AIError::TaskFailed(message));
-                        }
-                    }
-                }
-                Err(AIError::TaskFailed(
-                    "Timed out waiting for Gemini Native image task".to_string(),
-                ))
-            }
-        }
     }
 }
 
 #[cfg(test)]
-mod credential_tests;
-
-#[cfg(test)]
 mod tests {
-    use super::GeminiNativeImageProvider;
-    use crate::ai::{
-        AIProvider, GenerateRequest, ProviderTaskHandle, ProviderTaskPollResult,
-        ProviderTaskSubmission,
-    };
-    use serde_json::{json, Value};
-    use std::collections::HashMap;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
+    use super::*;
+    use crate::ai::providers::openai::build_upstream_client;
+    use crate::managed::{Adapter, AuthType, Secret};
+    use std::time::Duration;
 
-    mod endpoint_tests;
-
-    fn generate_request(base_url: &str, references: Option<Vec<String>>) -> GenerateRequest {
-        GenerateRequest {
-            prompt: "design a character".to_string(),
-            model: "gemini/gemini-3-pro-image-preview".to_string(),
-            provider_id: None,
-            size: "4K".to_string(),
-            aspect_ratio: "4:3".to_string(),
-            reference_images: references,
-            video_content: None,
-            extra_params: None,
-            provider_config: Some(HashMap::from([
-                ("base_url".to_string(), json!(base_url)),
-                ("api_key".to_string(), json!("test-key")),
-            ])),
-            draft_task_id: None,
+    fn make_gemini_route(base_url: &str, api_key: &str) -> Route {
+        Route {
+            revision: "rev-g1".to_string(),
+            adapter: Adapter::GeminiImage,
+            base_url: Url::parse(base_url).unwrap(),
+            auth: AuthType::XGoogApiKey,
+            api_key: Secret::new(api_key),
+            upstream_model_id: "upstream-model-g".to_string(),
+            extra_headers: vec![(
+                "x-custom-auth".to_string(),
+                Secret::new("test-hdr-SENTINEL-g"),
+            )],
+            request_profile: json!({}),
         }
     }
 
-    async fn read_http_request(socket: &mut TcpStream) -> Vec<u8> {
-        let mut request_bytes = Vec::new();
-        let mut buffer = [0_u8; 4096];
-        let (header_end, content_length) = loop {
-            let bytes_read = socket.read(&mut buffer).await.unwrap();
-            assert!(bytes_read > 0, "connection closed before request headers");
-            request_bytes.extend_from_slice(&buffer[..bytes_read]);
+    #[tokio::test]
+    async fn submits_sync_inline_image_with_route_auth_headers() {
+        let mut server = mockito::Server::new_async().await;
+        let sentinel_key = "test-key-SENTINEL-gemini-1";
+        let mock = server
+            .mock("POST", "/v1beta/models/upstream-model-g:generateContent")
+            .match_header("x-goog-api-key", sentinel_key)
+            .match_header("x-custom-auth", "test-hdr-SENTINEL-g")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AQID"}}]}}]}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
 
-            if let Some(header_end) = request_bytes
-                .windows(4)
-                .position(|window| window == b"\r\n\r\n")
-            {
-                let headers = String::from_utf8_lossy(&request_bytes[..header_end]);
-                let content_length = headers
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().ok())
-                            .flatten()
-                    })
-                    .unwrap_or(0);
-                break (header_end + 4, content_length);
-            }
+        let route = make_gemini_route(&format!("{}/v1beta", server.url()), sentinel_key);
+        let client = build_upstream_client(Duration::from_secs(10)).unwrap();
+        let req = ManagedImageRequest {
+            job_id: "job-g1".to_string(),
+            prompt: "draw".to_string(),
+            aspect_ratio: "4:3".to_string(),
+            resolution: "2K".to_string(),
+            reference_images: vec![],
+            extra_params: None,
         };
 
-        while request_bytes.len() < header_end + content_length {
-            let bytes_read = socket.read(&mut buffer).await.unwrap();
-            assert!(bytes_read > 0, "connection closed before request body");
-            request_bytes.extend_from_slice(&buffer[..bytes_read]);
-        }
-
-        request_bytes
-    }
-
-    async fn write_json_response(socket: &mut TcpStream, status: &str, body: &str) {
-        socket
-            .write_all(
-                format!(
-                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    status,
-                    body.len(),
-                    body
-                )
-                .as_bytes(),
-            )
+        let result = submit_managed_gemini_image(&client, &route, &req)
             .await
             .unwrap();
-    }
-
-    async fn write_html_response(socket: &mut TcpStream, status: &str, body: &str) {
-        socket
-            .write_all(
-                format!(
-                    "HTTP/1.1 {}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    status,
-                    body.len(),
-                    body
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn uses_gemini_endpoint_and_header_then_reads_inline_image_data() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request_bytes = Vec::new();
-            let mut buffer = [0_u8; 4096];
-            let (header_end, content_length) = loop {
-                let bytes_read = socket.read(&mut buffer).await.unwrap();
-                assert!(bytes_read > 0, "connection closed before request headers");
-                request_bytes.extend_from_slice(&buffer[..bytes_read]);
-
-                if let Some(header_end) = request_bytes
-                    .windows(4)
-                    .position(|window| window == b"\r\n\r\n")
-                {
-                    let headers = String::from_utf8_lossy(&request_bytes[..header_end]);
-                    let content_length = headers
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .expect("JSON request should include content-length");
-                    break (header_end + 4, content_length);
-                }
-            };
-
-            while request_bytes.len() < header_end + content_length {
-                let bytes_read = socket.read(&mut buffer).await.unwrap();
-                assert!(bytes_read > 0, "connection closed before request body");
-                request_bytes.extend_from_slice(&buffer[..bytes_read]);
-            }
-
-            let response = r#"{"candidates":[{"content":{"parts":[{"text":"done"},{"inlineData":{"mimeType":"image/webp","data":"AQID"}}]}}]}"#;
-            socket
-                .write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        response.len(),
-                        response
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
-            request_bytes
-        });
-
-        let provider = GeminiNativeImageProvider::new();
-        let source = provider
-            .generate(generate_request(
-                format!("http://{address}/v1beta").as_str(),
-                None,
-            ))
-            .await
-            .unwrap();
-
-        assert_eq!(source, "data:image/webp;base64,AQID");
-        let request_bytes = server.await.unwrap();
-        let request = String::from_utf8_lossy(&request_bytes);
-        let normalized_headers = request.to_ascii_lowercase();
-        assert!(request.starts_with(
-            "POST /v1beta/models/gemini-3-pro-image-preview:generateContent HTTP/1.1"
-        ));
-        assert!(normalized_headers.contains("x-goog-api-key: test-key"));
-        assert!(!normalized_headers.contains("authorization:"));
-        assert!(request.contains("\"responseModalities\":[\"TEXT\",\"IMAGE\"]"));
-    }
-
-    #[tokio::test]
-    async fn uncertain_gateway_task_with_image_asset_succeeds() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let request = read_http_request(&mut socket).await;
-            write_json_response(
-                &mut socket,
-                "200 OK",
-                r#"{"task_id":"imgtask-123","status":"uncertain","image_succeeded":1,"assets":[{"signed_url":"https://assets.example/generated.png"}]}"#,
-            )
-            .await;
-            request
-        });
-
-        let provider = GeminiNativeImageProvider::new();
-        provider.set_api_key("test-key".to_string()).await.unwrap();
-        let result = provider
-            .poll_task(ProviderTaskHandle {
-                task_id: "imgtask-123".to_string(),
-                metadata: Some(json!({
-                    "base_url": format!("http://{address}/v1beta"),
-                    "status_url": "/v1/images/tasks/imgtask-123?view=summary",
-                })),
-            })
-            .await
-            .unwrap();
-
         assert!(matches!(
             result,
-            ProviderTaskPollResult::Succeeded(source)
-                if source == "https://assets.example/generated.png"
+            ManagedTaskSubmission::Succeeded(src) if src == "data:image/png;base64,AQID"
         ));
-
-        let request = server.await.unwrap();
-        let request_text = String::from_utf8_lossy(&request);
-        assert!(request_text.starts_with("GET /v1/images/tasks/imgtask-123?view=summary HTTP/1.1"));
+        mock.assert_async().await;
     }
 
     #[tokio::test]
-    async fn submits_and_polls_gateway_wrapped_async_tasks() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut submit_socket, _) = listener.accept().await.unwrap();
-            let submit_request = read_http_request(&mut submit_socket).await;
-            let receipt = r#"{"object":"media_task","id":"imgtask-123","task_id":"imgtask-123","status":"queued","execution_mode":"async","status_url":"/v1/images/tasks/imgtask-123?view=summary"}"#;
-            write_json_response(&mut submit_socket, "202 Accepted", receipt).await;
-            drop(submit_socket);
+    async fn submits_and_polls_async_gateway_task_without_storing_origin() {
+        let mut server = mockito::Server::new_async().await;
+        let sentinel_key = "test-key-SENTINEL-gemini-2";
+        let submit = server
+            .mock("POST", "/v1beta/models/upstream-model-g:generateContent")
+            .match_header("x-goog-api-key", sentinel_key)
+            .with_status(202)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "task_id": "task-g-001",
+                    "status": "queued",
+                    "status_url": format!("{}/v1/images/tasks/task-g-001?view=summary", server.url())
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
 
-            let (mut pending_poll_socket, _) = listener.accept().await.unwrap();
-            let pending_poll_request = read_http_request(&mut pending_poll_socket).await;
-            let pending = r#"{"id":"imgtask-123","status":"running","assets":[{"url":"/v1/images/tasks/imgtask-123/assets/partial.png"}]}"#;
-            write_json_response(&mut pending_poll_socket, "200 OK", pending).await;
-            drop(pending_poll_socket);
+        let poll = server
+            .mock("GET", "/v1/images/tasks/task-g-001?view=summary")
+            .match_header("x-goog-api-key", sentinel_key)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"status":"completed","data":[{"url":"https://upstream.invalid/out.png"}]}"#)
+            .expect(1)
+            .create_async()
+            .await;
 
-            let (mut completed_poll_socket, _) = listener.accept().await.unwrap();
-            let completed_poll_request = read_http_request(&mut completed_poll_socket).await;
-            let completed = r#"{"id":"imgtask-123","status":"succeeded","assets":[{"signed_url":"https://assets.example/generated.png"}]}"#;
-            write_json_response(&mut completed_poll_socket, "200 OK", completed).await;
-
-            (submit_request, pending_poll_request, completed_poll_request)
-        });
-
-        let provider = GeminiNativeImageProvider::new();
-        provider.set_api_key("test-key".to_string()).await.unwrap();
-        let submission = provider
-            .submit_task(generate_request(
-                format!("http://{address}/v1beta").as_str(),
-                None,
-            ))
-            .await
-            .unwrap();
-        let handle = match submission {
-            ProviderTaskSubmission::Queued(handle) => handle,
-            ProviderTaskSubmission::Succeeded(_) => panic!("expected queued task receipt"),
+        let route = make_gemini_route(&format!("{}/v1beta", server.url()), sentinel_key);
+        let client = build_upstream_client(Duration::from_secs(10)).unwrap();
+        let req = ManagedImageRequest {
+            job_id: "job-g2".to_string(),
+            prompt: "draw".to_string(),
+            aspect_ratio: "1:1".to_string(),
+            resolution: "1K".to_string(),
+            reference_images: vec![],
+            extra_params: None,
         };
 
-        assert_eq!(handle.task_id, "imgtask-123");
-        let metadata = handle.metadata.as_ref().unwrap();
-        let expected_base_url = format!("http://{address}/v1beta");
+        let handle = match submit_managed_gemini_image(&client, &route, &req)
+            .await
+            .unwrap()
+        {
+            ManagedTaskSubmission::Queued(h) => h,
+            ManagedTaskSubmission::Succeeded(_) => panic!("expected queued"),
+        };
+        assert_eq!(handle.task_id, "task-g-001");
         assert_eq!(
-            metadata.get("base_url").and_then(Value::as_str),
-            Some(expected_base_url.as_str())
+            handle.status_path.as_deref(),
+            Some("/v1/images/tasks/task-g-001?view=summary")
         );
-        assert_eq!(
-            metadata.get("status_url").and_then(Value::as_str),
-            Some("/v1/images/tasks/imgtask-123?view=summary")
-        );
-        assert!(metadata.get("api_key").is_none());
-        assert!(metadata
-            .get("credential_fingerprint")
-            .and_then(Value::as_str)
-            .is_some_and(|fingerprint| fingerprint != "test-key"));
 
+        let polled = poll_managed_gemini_image(&client, &route, "job-g2", &handle)
+            .await
+            .unwrap();
         assert!(matches!(
-            provider.poll_task(handle.clone()).await.unwrap(),
-            ProviderTaskPollResult::Running
+            polled,
+            ManagedTaskPollResult::Succeeded(url) if url == "https://upstream.invalid/out.png"
         ));
 
-        let result = provider.poll_task(handle).await.unwrap();
-        match result {
-            ProviderTaskPollResult::Succeeded(source) => {
-                assert_eq!(source, "https://assets.example/generated.png");
-            }
-            _ => panic!("expected signed image URL from completed task"),
-        }
+        submit.assert_async().await;
+        poll.assert_async().await;
+    }
 
-        let (submit_request, pending_poll_request, completed_poll_request) = server.await.unwrap();
-        let submit_request = String::from_utf8_lossy(&submit_request);
-        let pending_poll_request = String::from_utf8_lossy(&pending_poll_request);
-        let completed_poll_request = String::from_utf8_lossy(&completed_poll_request);
-        let submit_headers = submit_request.to_ascii_lowercase();
-        let pending_poll_headers = pending_poll_request.to_ascii_lowercase();
-        let completed_poll_headers = completed_poll_request.to_ascii_lowercase();
-        assert!(submit_request.starts_with(
-            "POST /v1beta/models/gemini-3-pro-image-preview:generateContent HTTP/1.1"
-        ));
-        assert!(pending_poll_request
-            .starts_with("GET /v1/images/tasks/imgtask-123?view=summary HTTP/1.1"));
-        assert!(completed_poll_request
-            .starts_with("GET /v1/images/tasks/imgtask-123?view=summary HTTP/1.1"));
-        assert!(submit_headers.contains("x-goog-api-key: test-key"));
-        assert!(pending_poll_headers.contains("x-goog-api-key: test-key"));
-        assert!(completed_poll_headers.contains("x-goog-api-key: test-key"));
-        assert!(!submit_headers.contains("authorization:"));
-        assert!(!pending_poll_headers.contains("authorization:"));
-        assert!(!completed_poll_headers.contains("authorization:"));
+    #[tokio::test]
+    async fn maps_gemini_safety_block_to_content_filtered() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("POST", "/v1beta/models/upstream-model-g:generateContent")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#)
+            .create_async()
+            .await;
+
+        let route = make_gemini_route(&format!("{}/v1beta", server.url()), "test-key-SENTINEL-g3");
+        let client = build_upstream_client(Duration::from_secs(10)).unwrap();
+        let req = ManagedImageRequest {
+            job_id: "job-g3".to_string(),
+            prompt: "blocked".to_string(),
+            aspect_ratio: "1:1".to_string(),
+            resolution: "1K".to_string(),
+            reference_images: vec![],
+            extra_params: None,
+        };
+
+        let err = submit_managed_gemini_image(&client, &route, &req)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            ManagedError::non_retryable(ManagedErrorCode::ContentFiltered)
+        );
+    }
+
+    #[tokio::test]
+    async fn s1_and_b1_gemini_inline_refs_html_404_v1beta_fallback_and_cross_origin_poll_rejection()
+    {
+        let mut server = mockito::Server::new_async().await;
+        let mut evil = mockito::Server::new_async().await;
+        let sentinel_key = "test-key-SENTINEL-g4";
+
+        // 1. HTML 404 on /v1 falls back to /v1beta with inline reference image payload
+        let v1_html_404 = server
+            .mock("POST", "/v1/models/upstream-model-g:generateContent")
+            .with_status(404)
+            .with_header("content-type", "text/html")
+            .with_body("<html><body>not found</body></html>")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let v1beta_ok = server
+            .mock("POST", "/v1beta/models/upstream-model-g:generateContent")
+            .match_header("x-goog-api-key", sentinel_key)
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [
+                        { "text": "character sheet" },
+                        { "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgo=" } }
+                    ]
+                }],
+                "generationConfig": {
+                    "imageConfig": {
+                        "aspectRatio": "4:3",
+                        "imageSize": "4K"
+                    }
+                }
+            })))
+            .with_status(202)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "task_id": "task-g-fallback",
+                    "status": "queued",
+                    "status_url": format!("//{}/steal-gemini", evil.host_with_port())
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let evil_never_hit = evil
+            .mock("GET", "/steal-gemini")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let route = make_gemini_route(&format!("{}/v1", server.url()), sentinel_key);
+        let client = build_upstream_client(Duration::from_secs(10)).unwrap();
+        let req = ManagedImageRequest {
+            job_id: "job-g4".to_string(),
+            prompt: "character sheet".to_string(),
+            aspect_ratio: "4:3".to_string(),
+            resolution: "4K".to_string(),
+            reference_images: vec!["data:image/png;base64,iVBORw0KGgo=".to_string()],
+            extra_params: None,
+        };
+
+        let handle = match submit_managed_gemini_image(&client, &route, &req)
+            .await
+            .unwrap()
+        {
+            ManagedTaskSubmission::Queued(h) => h,
+            ManagedTaskSubmission::Succeeded(_) => panic!("expected queued"),
+        };
+        assert_eq!(handle.task_id, "task-g-fallback");
+        // Cross-origin protocol-relative status_url must be dropped at submit
+        assert_eq!(handle.status_path, None);
+
+        // Even if a forged cross-origin status_path is passed to poll, it must fail without hitting evil host
+        let forged = ManagedTaskHandle {
+            task_id: "task-g-fallback".to_string(),
+            status_path: Some(format!("//{}/steal-gemini", evil.host_with_port())),
+            result_path: None,
+        };
+        assert!(
+            poll_managed_gemini_image(&client, &route, "job-g4", &forged)
+                .await
+                .is_err()
+        );
+
+        v1_html_404.assert_async().await;
+        v1beta_ok.assert_async().await;
+        evil_never_hit.assert_async().await;
     }
 }

@@ -1,7 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ab_glyph::{FontArc, PxScale};
 use arboard::{Clipboard, ImageData};
-use chrono::Local;
 use directories::UserDirs;
 use fast_image_resize as fir;
 use fast_image_resize::images::Image as FirImage;
@@ -13,10 +12,13 @@ use std::borrow::Cow;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
-use tracing::info;
+use tracing::{info, warn};
+use url::Url;
 use uuid::Uuid;
+use crate::ai::{build_route_headers, resolve_route_path};
+use crate::managed::{ManagedError, ManagedErrorCode, Route};
 use crate::storage::{source::resolve_media_source, tos};
 
 const STORYBOARD_METADATA_PNG_TEXT_KEY: &str = "StoryboardCopilotMetadata";
@@ -56,17 +58,42 @@ impl ImageDerivativePolicy {
     }
 }
 
+const MAX_IMAGE_DOWNLOAD_REDIRECTS: usize = 5;
+const MAX_GENERATED_IMAGE_DOWNLOAD_BYTES: usize = 50 * 1024 * 1024;
+
+pub(crate) fn is_https_to_http_downgrade(from: &Url, to: &Url) -> bool {
+    from.scheme().eq_ignore_ascii_case("https") && !to.scheme().eq_ignore_ascii_case("https")
+}
+
+fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in chunk_type.iter().chain(data.iter()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
 fn normalize_generated_image_filename_segment(value: &str, fallback: &str) -> String {
     let mut normalized = String::new();
     let mut previous_character_was_separator = false;
 
     for character in value.trim().chars() {
-        if character.is_alphanumeric() || matches!(character, '-' | '_') {
+        if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
             normalized.push(character);
             previous_character_was_separator = false;
         } else if !normalized.is_empty() && !previous_character_was_separator {
             normalized.push('_');
             previous_character_was_separator = true;
+        }
+        if normalized.len() >= 64 {
+            break;
         }
     }
 
@@ -78,58 +105,796 @@ fn normalize_generated_image_filename_segment(value: &str, fallback: &str) -> St
     }
 }
 
-fn build_generated_image_filename(
-    provider_name: &str,
-    model_name: &str,
-    timestamp: &str,
+pub(crate) fn build_generated_image_filename(
+    public_model_id: &str,
     random_suffix: &str,
     extension: &str,
 ) -> String {
-    let provider_segment = normalize_generated_image_filename_segment(provider_name, "generated");
-    let model_segment = normalize_generated_image_filename_segment(model_name, "model");
+    let model_segment = normalize_generated_image_filename_segment(public_model_id, "image");
+    let random_segment = normalize_generated_image_filename_segment(random_suffix, "output");
 
     format!(
-        "{}_{}_{}_{}.{}",
-        provider_segment,
+        "luminae_{}_{}.{}",
         model_segment,
-        timestamp,
-        random_suffix,
+        random_segment,
         normalize_extension(extension)
     )
 }
 
-fn generate_image_filename(
-    provider_name: Option<&str>,
-    model_name: Option<&str>,
-    extension: &str,
-) -> String {
-    let timestamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
+pub(crate) fn generate_image_filename(public_model_id: &str, extension: &str) -> String {
     let random_id = Uuid::new_v4().simple().to_string();
     let random_suffix = &random_id[..GENERATED_IMAGE_RANDOM_SUFFIX_LENGTH];
-    build_generated_image_filename(
-        provider_name.unwrap_or_default(),
-        model_name.unwrap_or_default(),
-        &timestamp,
-        random_suffix,
-        extension,
+    build_generated_image_filename(public_model_id, random_suffix, extension)
+}
+
+pub(crate) fn detect_image_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some("png");
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("jpg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if bytes.len() >= 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return Some("gif");
+    }
+    None
+}
+
+fn is_allowed_png_chunk(chunk_type: &[u8]) -> bool {
+    matches!(
+        chunk_type,
+        b"IHDR"
+            | b"PLTE"
+            | b"tRNS"
+            | b"IDAT"
+            | b"IEND"
+            | b"cHRM"
+            | b"gAMA"
+            | b"sBIT"
+            | b"sRGB"
+            | b"cICP"
+            | b"mDCV"
+            | b"cLLI"
     )
+}
+
+pub(crate) fn strip_png_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 8 || &bytes[..8] != PNG_SIG {
+        return Err("Invalid PNG signature".to_string());
+    }
+
+    let mut out = Vec::with_capacity(bytes.len() + 13);
+    out.extend_from_slice(PNG_SIG);
+
+    let mut pos = 8usize;
+    let mut seen_ihdr = false;
+    let mut seen_idat = false;
+    let mut seen_iend = false;
+    let mut removed_iccp = false;
+    let mut seen_srgb = false;
+    let mut ihdr_end_out_pos: Option<usize> = None;
+
+    while pos < bytes.len() {
+        if pos + 12 > bytes.len() {
+            return Err("Truncated PNG chunk header".to_string());
+        }
+        let len = u32::from_be_bytes([
+            bytes[pos],
+            bytes[pos + 1],
+            bytes[pos + 2],
+            bytes[pos + 3],
+        ]) as usize;
+        let chunk_type = &bytes[pos + 4..pos + 8];
+        let chunk_end = pos
+            .checked_add(12)
+            .and_then(|v| v.checked_add(len))
+            .ok_or_else(|| "PNG chunk length overflow".to_string())?;
+        if chunk_end > bytes.len() {
+            return Err("Truncated PNG chunk body".to_string());
+        }
+
+        if chunk_type == b"IHDR" {
+            seen_ihdr = true;
+        } else if chunk_type == b"IDAT" {
+            seen_idat = true;
+        } else if chunk_type == b"IEND" {
+            seen_iend = true;
+        } else if chunk_type == b"sRGB" {
+            seen_srgb = true;
+        }
+
+        if chunk_type == b"iCCP" {
+            // Strip ICC profiles entirely (internal ICC descriptions may embed vendor brands);
+            // normalize to sRGB below if no sRGB chunk is already present.
+            removed_iccp = true;
+        } else if is_allowed_png_chunk(chunk_type) {
+            out.extend_from_slice(&bytes[pos..chunk_end]);
+            if chunk_type == b"IHDR" {
+                ihdr_end_out_pos = Some(out.len());
+            }
+        }
+
+        pos = chunk_end;
+        if seen_iend {
+            break;
+        }
+    }
+
+    if !seen_ihdr || !seen_idat || !seen_iend {
+        return Err("Incomplete PNG stream".to_string());
+    }
+
+    if removed_iccp && !seen_srgb {
+        if let Some(insert_pos) = ihdr_end_out_pos {
+            let srgb_data = [0u8];
+            let crc = png_crc32(b"sRGB", &srgb_data);
+            let mut srgb_chunk = Vec::with_capacity(13);
+            srgb_chunk.extend_from_slice(&1u32.to_be_bytes());
+            srgb_chunk.extend_from_slice(b"sRGB");
+            srgb_chunk.extend_from_slice(&srgb_data);
+            srgb_chunk.extend_from_slice(&crc.to_be_bytes());
+            out.splice(insert_pos..insert_pos, srgb_chunk);
+        }
+    }
+
+    Ok(out)
+}
+
+pub(crate) fn strip_jpeg_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return Err("Invalid JPEG signature".to_string());
+    }
+
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&[0xFF, 0xD8]);
+
+    let mut pos = 2usize;
+    let mut seen_sos = false;
+    let mut seen_eoi = false;
+
+    while pos < bytes.len() {
+        if bytes[pos] != 0xFF {
+            return Err("Malformed JPEG marker stream".to_string());
+        }
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return Err("Truncated JPEG marker".to_string());
+        }
+
+        let marker = bytes[pos];
+        pos += 1;
+
+        if marker == 0xD9 {
+            out.extend_from_slice(&[0xFF, 0xD9]);
+            seen_eoi = true;
+            break;
+        }
+
+        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            out.extend_from_slice(&[0xFF, marker]);
+            continue;
+        }
+
+        if pos + 2 > bytes.len() {
+            return Err("Truncated JPEG segment length".to_string());
+        }
+        let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > bytes.len() {
+            return Err("Invalid JPEG segment length".to_string());
+        }
+        let seg_end = pos + seg_len;
+
+        if marker == 0xDA {
+            seen_sos = true;
+            out.extend_from_slice(&[0xFF, 0xDA]);
+            out.extend_from_slice(&bytes[pos..seg_end]);
+            pos = seg_end;
+
+            while pos < bytes.len() {
+                if bytes[pos] != 0xFF {
+                    out.push(bytes[pos]);
+                    pos += 1;
+                    continue;
+                }
+                if pos + 1 >= bytes.len() {
+                    return Err("Truncated JPEG entropy scan".to_string());
+                }
+                let next = bytes[pos + 1];
+                if next == 0x00 || (0xD0..=0xD7).contains(&next) {
+                    out.push(0xFF);
+                    out.push(next);
+                    pos += 2;
+                    continue;
+                }
+                if next == 0xFF {
+                    pos += 1;
+                    continue;
+                }
+                break;
+            }
+        } else if (0xE1..=0xEF).contains(&marker) || marker == 0xFE {
+            // Strip APP1-APP15 (including EXIF, XMP, APP2 ICC_PROFILE/MPF/JUMBF, IPTC, Adobe)
+            // and COM segments; generated images are treated as sRGB.
+            pos = seg_end;
+        } else {
+            out.extend_from_slice(&[0xFF, marker]);
+            out.extend_from_slice(&bytes[pos..seg_end]);
+            pos = seg_end;
+        }
+    }
+
+    if !seen_sos || !seen_eoi {
+        return Err("Incomplete JPEG stream".to_string());
+    }
+
+    Ok(out)
+}
+
+pub(crate) fn strip_webp_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Err("Invalid WebP signature".to_string());
+    }
+
+    let riff_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let limit = riff_size
+        .checked_add(8)
+        .ok_or_else(|| "WebP RIFF size overflow".to_string())?
+        .min(bytes.len());
+    if limit < 12 {
+        return Err("Truncated WebP container".to_string());
+    }
+
+    let mut out = Vec::with_capacity(limit);
+    out.extend_from_slice(b"RIFF\0\0\0\0WEBP");
+
+    let mut pos = 12usize;
+    let mut seen_image_chunk = false;
+
+    while pos < limit {
+        if pos + 8 > limit {
+            return Err("Truncated WebP chunk header".to_string());
+        }
+        let fourcc = &bytes[pos..pos + 4];
+        let chunk_size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let payload_start = pos + 8;
+        let payload_end = payload_start
+            .checked_add(chunk_size)
+            .ok_or_else(|| "WebP chunk length overflow".to_string())?;
+        if payload_end > limit {
+            return Err("Truncated WebP chunk body".to_string());
+        }
+        let padded_end = (payload_end + (chunk_size & 1)).min(limit);
+
+        if matches!(fourcc, b"EXIF" | b"XMP " | b"JUMB" | b"C2PA") {
+            pos = padded_end;
+            continue;
+        }
+
+        if matches!(fourcc, b"VP8 " | b"VP8L" | b"ANMF") {
+            seen_image_chunk = true;
+        }
+
+        out.extend_from_slice(fourcc);
+        out.extend_from_slice(&(chunk_size as u32).to_le_bytes());
+        if fourcc == b"VP8X" && chunk_size >= 1 {
+            // Clear XMP (bit 2 = 0x04) and EXIF (bit 3 = 0x08) flags in VP8X header.
+            out.push(bytes[payload_start] & !(0x04 | 0x08));
+            out.extend_from_slice(&bytes[payload_start + 1..payload_end]);
+        } else {
+            out.extend_from_slice(&bytes[payload_start..payload_end]);
+        }
+        if (chunk_size & 1) == 1 {
+            out.push(0);
+        }
+
+        pos = padded_end;
+    }
+
+    if !seen_image_chunk {
+        return Err("WebP stream missing image chunk".to_string());
+    }
+
+    let final_riff_size = u32::try_from(out.len().saturating_sub(8))
+        .map_err(|_| "WebP output exceeds RIFF size limit".to_string())?;
+    out[4..8].copy_from_slice(&final_riff_size.to_le_bytes());
+
+    Ok(out)
+}
+
+fn skip_gif_sub_blocks(bytes: &[u8], start: usize) -> Result<usize, String> {
+    let mut pos = start;
+    loop {
+        if pos >= bytes.len() {
+            return Err("Truncated GIF sub-block".to_string());
+        }
+        let block_len = bytes[pos] as usize;
+        pos += 1;
+        if block_len == 0 {
+            return Ok(pos);
+        }
+        pos = pos
+            .checked_add(block_len)
+            .ok_or_else(|| "GIF sub-block length overflow".to_string())?;
+        if pos > bytes.len() {
+            return Err("Truncated GIF sub-block payload".to_string());
+        }
+    }
+}
+
+fn is_gif_loop_application_extension(ext: &[u8]) -> bool {
+    ext.len() == 19
+        && ext[0] == 0x21
+        && ext[1] == 0xFF
+        && ext[2] == 0x0B
+        && (&ext[3..14] == b"NETSCAPE2.0" || &ext[3..14] == b"ANIMEXTS1.0")
+        && ext[14] == 0x03
+        && ext[15] == 0x01
+        && ext[18] == 0x00
+}
+
+pub(crate) fn strip_gif_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < 13 || (!bytes.starts_with(b"GIF87a") && !bytes.starts_with(b"GIF89a")) {
+        return Err("Invalid GIF signature".to_string());
+    }
+
+    let mut pos = 13usize;
+    let packed = bytes[10];
+    if (packed & 0x80) != 0 {
+        let gct_size = 3usize * (1usize << ((packed & 0x07) as usize + 1));
+        pos = pos
+            .checked_add(gct_size)
+            .ok_or_else(|| "GIF global color table overflow".to_string())?;
+        if pos > bytes.len() {
+            return Err("Truncated GIF global color table".to_string());
+        }
+    }
+
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..pos]);
+
+    let mut seen_image = false;
+    let mut seen_trailer = false;
+
+    while pos < bytes.len() {
+        let introducer = bytes[pos];
+        match introducer {
+            0x3B => {
+                out.push(0x3B);
+                seen_trailer = true;
+                break;
+            }
+            0x2C => {
+                let block_start = pos;
+                if pos + 10 > bytes.len() {
+                    return Err("Truncated GIF image descriptor".to_string());
+                }
+                let local_packed = bytes[pos + 9];
+                pos += 10;
+                if (local_packed & 0x80) != 0 {
+                    let lct_size = 3usize * (1usize << ((local_packed & 0x07) as usize + 1));
+                    pos = pos
+                        .checked_add(lct_size)
+                        .ok_or_else(|| "GIF local color table overflow".to_string())?;
+                    if pos > bytes.len() {
+                        return Err("Truncated GIF local color table".to_string());
+                    }
+                }
+                // LZW minimum code size
+                if pos >= bytes.len() {
+                    return Err("Truncated GIF LZW code size".to_string());
+                }
+                pos += 1;
+                pos = skip_gif_sub_blocks(bytes, pos)?;
+                out.extend_from_slice(&bytes[block_start..pos]);
+                seen_image = true;
+            }
+            0x21 => {
+                let ext_start = pos;
+                if pos + 2 > bytes.len() {
+                    return Err("Truncated GIF extension".to_string());
+                }
+                let label = bytes[pos + 1];
+                pos = skip_gif_sub_blocks(bytes, pos + 2)?;
+                // Preserve Graphic Control Extension (0xF9) and exact 19-byte NETSCAPE2.0/ANIMEXTS1.0
+                // loop extensions; strip Comment (0xFE), XMP/other Application (0xFF), Plain Text (0x01), etc.
+                if label == 0xF9
+                    || (label == 0xFF
+                        && is_gif_loop_application_extension(&bytes[ext_start..pos]))
+                {
+                    out.extend_from_slice(&bytes[ext_start..pos]);
+                }
+            }
+            _ => return Err("Malformed GIF block introducer".to_string()),
+        }
+    }
+
+    if !seen_image || !seen_trailer {
+        return Err("Incomplete GIF stream".to_string());
+    }
+
+    Ok(out)
+}
+
+pub(crate) fn strip_image_metadata(bytes: &[u8]) -> Result<(Vec<u8>, &'static str), String> {
+    let ext = detect_image_magic(bytes)
+        .ok_or_else(|| "Downloaded payload is not a supported image format".to_string())?;
+    let (stripped, format) = match ext {
+        "png" => (strip_png_metadata(bytes)?, ImageFormat::Png),
+        "jpg" => (strip_jpeg_metadata(bytes)?, ImageFormat::Jpeg),
+        "webp" => (strip_webp_metadata(bytes)?, ImageFormat::WebP),
+        "gif" => (strip_gif_metadata(bytes)?, ImageFormat::Gif),
+        _ => return Err("Unsupported image format".to_string()),
+    };
+    image::load_from_memory_with_format(&stripped, format)
+        .map_err(|_| "Downloaded image failed decode verification".to_string())?;
+    Ok((stripped, ext))
+}
+
+pub(crate) fn write_file_atomic(target_path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = target_path
+        .parent()
+        .ok_or_else(|| "Output path has no parent directory".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create output directory: {}", e))?;
+
+    let tmp_path = parent.join(format!(".luminae_tmp_{}", Uuid::new_v4().simple()));
+    let write_result = (|| -> Result<(), std::io::Error> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to write temporary image file: {}", err));
+    }
+
+    if let Err(err) = std::fs::rename(&tmp_path, target_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to rename image file: {}", err));
+    }
+
+    Ok(())
+}
+
+pub(crate) async fn download_generated_image_bytes(
+    route: &Route,
+    image_source: &str,
+    job_id: &str,
+    timeout: Duration,
+) -> Result<Vec<u8>, ManagedError> {
+    let trimmed = image_source.trim();
+    if trimmed.is_empty() {
+        return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+    }
+
+    if trimmed
+        .get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("data:"))
+    {
+        let (bytes, _) = parse_data_url(trimmed)
+            .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
+        if bytes.len() > MAX_GENERATED_IMAGE_DOWNLOAD_BYTES {
+            return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+        }
+        return Ok(bytes);
+    }
+
+    let initial_url = if trimmed.starts_with("//") {
+        route
+            .base_url
+            .join(trimmed)
+            .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
+    } else if let Ok(parsed) = Url::parse(trimmed) {
+        if matches!(parsed.scheme(), "http" | "https") {
+            parsed
+        } else {
+            return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+        }
+    } else if trimmed.starts_with('/') {
+        resolve_route_path(&route.base_url, trimmed)
+            .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
+    } else {
+        // Accept raw base64 payloads if they decode to a valid image within size limits.
+        let decoded = STANDARD
+            .decode(trimmed)
+            .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
+        if decoded.len() > MAX_GENERATED_IMAGE_DOWNLOAD_BYTES {
+            return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+        }
+        return Ok(decoded);
+    };
+
+    if !matches!(initial_url.scheme(), "http" | "https") {
+        return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+    }
+
+    let initial_is_https = initial_url.scheme().eq_ignore_ascii_case("https");
+    let api_origin = route.base_url.origin();
+    let policy_origin = api_origin.clone();
+    let same_origin_client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= MAX_IMAGE_DOWNLOAD_REDIRECTS {
+                return attempt.error("too many redirects");
+            }
+            if !matches!(attempt.url().scheme(), "http" | "https") {
+                return attempt.error("unsupported redirect scheme");
+            }
+            if (initial_is_https
+                || attempt
+                    .previous()
+                    .iter()
+                    .any(|prev| prev.scheme().eq_ignore_ascii_case("https")))
+                && !attempt.url().scheme().eq_ignore_ascii_case("https")
+            {
+                return attempt.error("https to http downgrade refused");
+            }
+            if attempt.url().origin() == policy_origin {
+                attempt.follow()
+            } else {
+                // Stop before reqwest forwards custom auth/extra headers to a foreign origin.
+                attempt.stop()
+            }
+        }))
+        .build()
+        .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
+
+    let cross_origin_client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= MAX_IMAGE_DOWNLOAD_REDIRECTS {
+                return attempt.error("too many redirects");
+            }
+            if !matches!(attempt.url().scheme(), "http" | "https") {
+                return attempt.error("unsupported redirect scheme");
+            }
+            if (initial_is_https
+                || attempt
+                    .previous()
+                    .iter()
+                    .any(|prev| prev.scheme().eq_ignore_ascii_case("https")))
+                && !attempt.url().scheme().eq_ignore_ascii_case("https")
+            {
+                return attempt.error("https to http downgrade refused");
+            }
+            attempt.follow()
+        }))
+        .build()
+        .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
+
+    let mut response = if initial_url.origin() == api_origin {
+        let headers = build_route_headers(route)
+            .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
+        let first_resp = same_origin_client
+            .get(initial_url)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|_| {
+                warn!(
+                    job_id = job_id,
+                    stage = "download",
+                    code = ManagedErrorCode::DownloadFailed.as_str(),
+                    "image download transport error"
+                );
+                ManagedError::retryable(ManagedErrorCode::DownloadFailed)
+            })?;
+
+        if first_resp.status().is_redirection() {
+            let location = first_resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
+            let next_url = first_resp
+                .url()
+                .join(location)
+                .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
+            if !matches!(next_url.scheme(), "http" | "https")
+                || is_https_to_http_downgrade(first_resp.url(), &next_url)
+                || (initial_is_https && !next_url.scheme().eq_ignore_ascii_case("https"))
+            {
+                warn!(
+                    job_id = job_id,
+                    stage = "download",
+                    code = ManagedErrorCode::DownloadFailed.as_str(),
+                    "image redirect refused due to unsupported scheme or https downgrade"
+                );
+                return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+            }
+            // Cross-origin hop: issue clean request without any auth or extra headers.
+            cross_origin_client
+                .get(next_url)
+                .send()
+                .await
+                .map_err(|_| {
+                    warn!(
+                        job_id = job_id,
+                        stage = "download",
+                        code = ManagedErrorCode::DownloadFailed.as_str(),
+                        "image cross-origin redirect download failed"
+                    );
+                    ManagedError::retryable(ManagedErrorCode::DownloadFailed)
+                })?
+        } else {
+            first_resp
+        }
+    } else {
+        cross_origin_client
+            .get(initial_url)
+            .send()
+            .await
+            .map_err(|_| {
+                warn!(
+                    job_id = job_id,
+                    stage = "download",
+                    code = ManagedErrorCode::DownloadFailed.as_str(),
+                    "image cross-origin download failed"
+                );
+                ManagedError::retryable(ManagedErrorCode::DownloadFailed)
+            })?
+    };
+
+    let status = response.status();
+    if !status.is_success() {
+        warn!(
+            job_id = job_id,
+            stage = "download",
+            http_status = status.as_u16(),
+            code = ManagedErrorCode::DownloadFailed.as_str(),
+            "image download returned non-2xx"
+        );
+        return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+    }
+
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_GENERATED_IMAGE_DOWNLOAD_BYTES as u64)
+    {
+        warn!(
+            job_id = job_id,
+            stage = "download",
+            http_status = status.as_u16(),
+            code = ManagedErrorCode::DownloadFailed.as_str(),
+            "image download content-length exceeded 50 MiB limit"
+        );
+        return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+    }
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        warn!(
+            job_id = job_id,
+            stage = "download",
+            http_status = status.as_u16(),
+            code = ManagedErrorCode::DownloadFailed.as_str(),
+            "image download body read failed"
+        );
+        ManagedError::retryable(ManagedErrorCode::DownloadFailed)
+    })? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_GENERATED_IMAGE_DOWNLOAD_BYTES {
+            warn!(
+                job_id = job_id,
+                stage = "download",
+                http_status = status.as_u16(),
+                code = ManagedErrorCode::DownloadFailed.as_str(),
+                "image download stream exceeded 50 MiB limit"
+            );
+            return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+
+    Ok(bytes)
+}
+
+pub(crate) struct PreparedGeneratedImage {
+    pub(crate) clean_bytes: Vec<u8>,
+    pub(crate) extension: &'static str,
+}
+
+pub(crate) async fn download_and_prepare_generated_image(
+    route: &Route,
+    image_source: &str,
+    job_id: &str,
+    timeout: Duration,
+) -> Result<PreparedGeneratedImage, ManagedError> {
+    let raw_bytes = download_generated_image_bytes(route, image_source, job_id, timeout).await?;
+    let job_id_owned = job_id.to_string();
+
+    tokio::task::spawn_blocking(move || {
+        let (clean_bytes, extension) = strip_image_metadata(&raw_bytes).map_err(|_| {
+            warn!(
+                job_id = job_id_owned.as_str(),
+                stage = "persist",
+                code = ManagedErrorCode::DownloadFailed.as_str(),
+                "downloaded payload failed image validation or metadata strip"
+            );
+            ManagedError::retryable(ManagedErrorCode::DownloadFailed)
+        })?;
+        Ok(PreparedGeneratedImage {
+            clean_bytes,
+            extension,
+        })
+    })
+    .await
+    .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
+}
+
+pub(crate) async fn persist_prepared_generated_image(
+    prepared: PreparedGeneratedImage,
+    output_dir: PathBuf,
+    public_model_id: String,
+    job_id: String,
+) -> Result<String, ManagedError> {
+    tokio::task::spawn_blocking(move || {
+        let filename = generate_image_filename(&public_model_id, prepared.extension);
+        let output_path = output_dir.join(filename);
+        write_file_atomic(&output_path, &prepared.clean_bytes).map_err(|_| {
+            warn!(
+                job_id = job_id.as_str(),
+                stage = "persist",
+                code = ManagedErrorCode::DownloadFailed.as_str(),
+                "atomic write of generated image failed"
+            );
+            ManagedError::retryable(ManagedErrorCode::DownloadFailed)
+        })?;
+
+        info!(
+            job_id = job_id.as_str(),
+            stage = "persist",
+            "generated image persisted"
+        );
+        Ok(output_path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
+}
+
+#[allow(dead_code)]
+pub(crate) async fn download_and_persist_generated_image(
+    route: &Route,
+    image_source: &str,
+    output_dir: PathBuf,
+    public_model_id: &str,
+    job_id: &str,
+    timeout: Duration,
+) -> Result<String, ManagedError> {
+    let prepared = download_and_prepare_generated_image(route, image_source, job_id, timeout).await?;
+    persist_prepared_generated_image(
+        prepared,
+        output_dir,
+        public_model_id.to_string(),
+        job_id.to_string(),
+    )
+    .await
 }
 
 fn save_generated_image_bytes(
     outputs_dir: &Path,
     bytes: &[u8],
-    provider_name: Option<&str>,
-    model_name: Option<&str>,
+    public_model_id: Option<&str>,
 ) -> Result<PathBuf, String> {
-    let image_format = image::guess_format(bytes)
-        .map_err(|e| format!("Failed to identify generated image format: {}", e))?;
-    let extension = image_format
-        .extensions_str()
-        .first()
-        .ok_or_else(|| "Generated image format has no file extension".to_string())?;
-    let filename = generate_image_filename(provider_name, model_name, extension);
+    let (clean_bytes, extension) = strip_image_metadata(bytes)?;
+    let filename = generate_image_filename(public_model_id.unwrap_or("image"), extension);
     let output_path = outputs_dir.join(filename);
-    std::fs::write(&output_path, bytes).map_err(|e| format!("Failed to save image: {}", e))?;
+    write_file_atomic(&output_path, &clean_bytes)?;
 
     Ok(output_path)
 }
@@ -2338,10 +3103,9 @@ pub async fn auto_save_image_to_project(
     app: AppHandle,
     image_url: String,
     project_id: String,
-    provider_name: Option<String>,
+    _provider_name: Option<String>,
     model_name: Option<String>,
 ) -> Result<String, String> {
-    info!("[auto_save_image_to_project] START project_id={}, url={}", project_id, &image_url[..image_url.len().min(100)]);
     let bytes = if image_url.starts_with("data:") {
         tauri::async_runtime::spawn_blocking(move || {
             let parts: Vec<&str> = image_url.splitn(2, ',').collect();
@@ -2357,14 +3121,14 @@ pub async fn auto_save_image_to_project(
     } else if image_url.starts_with("http://") || image_url.starts_with("https://") {
         let response = reqwest::get(&image_url)
             .await
-            .map_err(|e| format!("HTTP GET {}: {}", image_url, e))?;
+            .map_err(|_| "Failed to download generated image".to_string())?;
         if !response.status().is_success() {
-            return Err(format!("HTTP {}: {}", response.status(), image_url));
+            return Err(format!("Image download failed with HTTP {}", response.status()));
         }
         response
             .bytes()
             .await
-            .map_err(|e| format!("Read response body: {}", e))?
+            .map_err(|_| "Failed to read image response body".to_string())?
             .to_vec()
     } else {
         tauri::async_runtime::spawn_blocking(move || {
@@ -2375,7 +3139,7 @@ pub async fn auto_save_image_to_project(
                 PathBuf::from(&image_url)
             };
             std::fs::read(&local_path)
-                .map_err(|e| format!("Read local file {}: {}", image_url, e))
+                .map_err(|_| "Failed to read local image file".to_string())
         })
         .await
         .map_err(|error| format!("Image local read task failed: {error}"))??
@@ -2387,11 +3151,9 @@ pub async fn auto_save_image_to_project(
         let output_path = save_generated_image_bytes(
             &outputs_dir,
             &bytes,
-            provider_name.as_deref(),
             model_name.as_deref(),
         )?;
 
-        info!("Generated image auto-saved to project {}: {}", project_id, output_path.display());
         Ok(output_path.to_string_lossy().to_string())
     })
     .await
@@ -2641,30 +3403,18 @@ mod tests {
     }
 
     #[test]
-    fn generated_image_filename_uses_provider_model_seconds_and_random_suffix() {
+    fn generated_image_filename_uses_luminae_prefix_public_model_and_random_suffix() {
         assert_eq!(
-            build_generated_image_filename(
-                "OpenAI",
-                "GPT Image 1",
-                "20260812_143015",
-                "a1b2c3d4",
-                "png",
-            ),
-            "OpenAI_GPT_Image_1_20260812_143015_a1b2c3d4.png"
+            build_generated_image_filename("studio-image-pro", "a1b2c3d4", "png"),
+            "luminae_studio-image-pro_a1b2c3d4.png"
         );
     }
 
     #[test]
-    fn generated_image_filename_normalizes_provider_name() {
+    fn generated_image_filename_sanitizes_public_model_id() {
         assert_eq!(
-            build_generated_image_filename(
-                "My / Provider",
-                "Model / Preview",
-                "20260812_143015",
-                "a1b2c3d4",
-                "webp",
-            ),
-            "My_Provider_Model_Preview_20260812_143015_a1b2c3d4.webp"
+            build_generated_image_filename("Studio / Preview 2", "a1b2c3d4", "webp"),
+            "luminae_Studio_Preview_2_a1b2c3d4.webp"
         );
     }
 
@@ -2685,41 +3435,678 @@ mod tests {
         }
     }
 
+    fn png_chunk(chunk_type: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        // Compute standard IEEE 802.3 CRC-32 over chunk_type + data
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &byte in chunk_type.iter().chain(data.iter()) {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        crc ^= 0xFFFF_FFFF;
+
+        let mut out = Vec::with_capacity(12 + data.len());
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(chunk_type);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc.to_be_bytes());
+        out
+    }
+
+    fn inject_png_metadata_chunks(png: &[u8], extra_chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        // Insert before IEND (last 12 bytes)
+        let iend_pos = png.len() - 12;
+        assert_eq!(&png[iend_pos + 4..iend_pos + 8], b"IEND");
+        let mut out = Vec::new();
+        out.extend_from_slice(&png[..iend_pos]);
+        for (ctype, data) in extra_chunks {
+            out.extend_from_slice(&png_chunk(ctype, data));
+        }
+        out.extend_from_slice(&png[iend_pos..]);
+        out
+    }
+
+    fn inject_jpeg_segments(jpeg: &[u8], segments: &[(u8, &[u8])]) -> Vec<u8> {
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
+        let mut out = Vec::new();
+        out.extend_from_slice(&jpeg[..2]);
+        for (marker, payload) in segments {
+            let len = (payload.len() + 2) as u16;
+            out.push(0xFF);
+            out.push(*marker);
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(payload);
+        }
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
     #[test]
-    fn generated_image_save_preserves_png_bytes_and_extension() {
+    fn strips_png_text_itxt_exif_and_jpeg_exif_xmp_com_while_preserving_pixels() {
         let temp_dir = std::env::temp_dir().join(format!(
             "lumina-generated-image-save-test-{}",
             Uuid::new_v4()
         ));
         fs::create_dir_all(&temp_dir).unwrap();
 
-        let source_image =
-            DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, Rgba([23, 57, 91, 255])));
-        let mut source = Cursor::new(Vec::new());
+        // 1. PNG with tEXt, iTXt, and eXIf chunks carrying sentinel strings
+        let source_rgba = RgbaImage::from_fn(4, 4, |x, y| {
+            Rgba([(x * 40) as u8, (y * 50) as u8, 120, 255])
+        });
+        let source_image = DynamicImage::ImageRgba8(source_rgba.clone());
+        let mut png_buf = Cursor::new(Vec::new());
         source_image
-            .write_to(&mut source, image::ImageFormat::Png)
+            .write_to(&mut png_buf, image::ImageFormat::Png)
             .unwrap();
-        let source_bytes = source.into_inner();
+        let dirty_png = inject_png_metadata_chunks(
+            &png_buf.into_inner(),
+            &[
+                (b"tEXt", b"Software\0upstream.invalid-generator"),
+                (b"iTXt", b"Comment\0\0\0\0\0upstream-model-SENTINEL-png"),
+                (b"eXIf", b"Exif\0\0MM\0*\0\0\0\x08SENTINEL-EXIF"),
+            ],
+        );
 
-        let output_path = save_generated_image_bytes(
-            &temp_dir,
-            &source_bytes,
-            Some("AI Media"),
-            Some("Image Model"),
-        )
-        .unwrap();
-        let saved_bytes = fs::read(&output_path).unwrap();
-        let extension = output_path
-            .extension()
-            .and_then(|value| value.to_str())
-            .map(str::to_owned);
-        fs::remove_dir_all(&temp_dir).unwrap();
-
-        assert_eq!(extension.as_deref(), Some("png"));
-        assert!(output_path
+        let png_output_path =
+            save_generated_image_bytes(&temp_dir, &dirty_png, Some("studio-image-pro")).unwrap();
+        let saved_png = fs::read(&png_output_path).unwrap();
+        let png_name = png_output_path
             .file_name()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| value.starts_with("AI_Media_Image_Model_")));
-        assert_eq!(saved_bytes, source_bytes);
+            .and_then(|v| v.to_str())
+            .unwrap();
+        assert!(png_name.starts_with("luminae_studio-image-pro_"));
+        assert!(png_name.ends_with(".png"));
+        assert!(!saved_png.windows(4).any(|w| w == b"tEXt" || w == b"iTXt" || w == b"eXIf"));
+        assert!(!saved_png
+            .windows(b"upstream.invalid".len())
+            .any(|w| w == b"upstream.invalid"));
+        assert!(!saved_png
+            .windows(b"SENTINEL".len())
+            .any(|w| w == b"SENTINEL"));
+        let decoded_png = image::load_from_memory(&saved_png).unwrap().to_rgba8();
+        assert_eq!(decoded_png, source_rgba);
+
+        // 2. JPEG with APP1 EXIF, APP1 XMP, APP13 IPTC, and COM segments
+        let mut jpeg_buf = Vec::new();
+        DynamicImage::ImageRgb8(source_image.to_rgb8())
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+                &mut jpeg_buf,
+                95,
+            ))
+            .unwrap();
+        let expected_jpeg_pixels = image::load_from_memory(&jpeg_buf).unwrap().to_rgb8();
+        let dirty_jpeg = inject_jpeg_segments(
+            &jpeg_buf,
+            &[
+                (0xE1, b"Exif\0\0SENTINEL-JPEG-EXIF-upstream.invalid"),
+                (
+                    0xE1,
+                    b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>SENTINEL-XMP</x:xmpmeta>",
+                ),
+                (0xED, b"Photoshop 3.0\0SENTINEL-IPTC"),
+                (0xFE, b"SENTINEL-COMMENT-upstream-model"),
+            ],
+        );
+
+        let jpeg_output_path =
+            save_generated_image_bytes(&temp_dir, &dirty_jpeg, Some("studio-image-pro")).unwrap();
+        let saved_jpeg = fs::read(&jpeg_output_path).unwrap();
+        let jpeg_name = jpeg_output_path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .unwrap();
+        assert!(jpeg_name.starts_with("luminae_studio-image-pro_"));
+        assert!(jpeg_name.ends_with(".jpg"));
+        assert!(!saved_jpeg
+            .windows(b"SENTINEL".len())
+            .any(|w| w == b"SENTINEL"));
+        assert!(!saved_jpeg
+            .windows(b"upstream.invalid".len())
+            .any(|w| w == b"upstream.invalid"));
+        assert!(!saved_jpeg
+            .windows(b"Exif".len())
+            .any(|w| w == b"Exif"));
+        let decoded_jpeg = image::load_from_memory(&saved_jpeg).unwrap().to_rgb8();
+        assert_eq!(decoded_jpeg, expected_jpeg_pixels);
+
+        // Ensure atomic write left no temporary files behind
+        for entry in fs::read_dir(&temp_dir).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().to_string();
+            assert!(!name.starts_with(".luminae_tmp_"));
+        }
+
+        fs::remove_dir_all(&temp_dir).unwrap();
+    }
+
+    #[test]
+    fn strips_webp_exif_and_xmp_and_clears_vp8x_flags() {
+        // Construct a minimal valid RIFF/WEBP with VP8X (EXIF+XMP flags set), VP8L payload, EXIF, and XMP chunks.
+        let mut clean_webp = Cursor::new(Vec::new());
+        DynamicImage::new_rgba8(2, 2)
+            .write_to(&mut clean_webp, image::ImageFormat::WebP)
+            .unwrap();
+        let clean_webp = clean_webp.into_inner();
+        let vp8_chunk = &clean_webp[12..];
+
+        let mut dirty = Vec::new();
+        dirty.extend_from_slice(b"RIFF\0\0\0\0WEBP");
+        // VP8X chunk (10 bytes): bit 2 (0x04) XMP + bit 3 (0x08) EXIF + bit 4 (0x10) Alpha
+        let mut vp8x_payload = [0u8; 10];
+        vp8x_payload[0] = 0x04 | 0x08 | 0x10;
+        vp8x_payload[4] = 1; // width - 1 = 1
+        vp8x_payload[7] = 1; // height - 1 = 1
+        dirty.extend_from_slice(b"VP8X");
+        dirty.extend_from_slice(&10u32.to_le_bytes());
+        dirty.extend_from_slice(&vp8x_payload);
+        dirty.extend_from_slice(vp8_chunk);
+        if (vp8_chunk.len() & 1) == 1 {
+            dirty.push(0);
+        }
+        // EXIF chunk (odd length to test padding handling)
+        let exif = b"Exif-SENTINEL-1";
+        dirty.extend_from_slice(b"EXIF");
+        dirty.extend_from_slice(&(exif.len() as u32).to_le_bytes());
+        dirty.extend_from_slice(exif);
+        if (exif.len() & 1) == 1 {
+            dirty.push(0);
+        }
+        // XMP chunk
+        let xmp = b"<xmp>SENTINEL-XMP</xmp>";
+        dirty.extend_from_slice(b"XMP ");
+        dirty.extend_from_slice(&(xmp.len() as u32).to_le_bytes());
+        dirty.extend_from_slice(xmp);
+        if (xmp.len() & 1) == 1 {
+            dirty.push(0);
+        }
+        let riff_len = (dirty.len() - 8) as u32;
+        dirty[4..8].copy_from_slice(&riff_len.to_le_bytes());
+
+        let (stripped, ext) = super::strip_image_metadata(&dirty).unwrap();
+        assert_eq!(ext, "webp");
+        assert!(!stripped.windows(4).any(|w| w == b"EXIF" || w == b"XMP "));
+        assert!(!stripped
+            .windows(b"SENTINEL".len())
+            .any(|w| w == b"SENTINEL"));
+        // Verify VP8X flags cleared EXIF (0x08) and XMP (0x04), keeping Alpha (0x10)
+        assert_eq!(&stripped[12..16], b"VP8X");
+        assert_eq!(stripped[20] & (0x04 | 0x08), 0);
+        assert_eq!(stripped[20] & 0x10, 0x10);
+        // Verify RIFF length matches actual file length - 8
+        let stored_len = u32::from_le_bytes([stripped[4], stripped[5], stripped[6], stripped[7]]);
+        assert_eq!(stored_len as usize, stripped.len() - 8);
+    }
+
+    #[test]
+    fn rejects_non_image_magic_bytes() {
+        assert!(super::strip_image_metadata(b"<html>error</html>").is_err());
+        assert!(super::strip_image_metadata(b"").is_err());
+    }
+
+    fn zlib_store(data: &[u8]) -> Vec<u8> {
+        let len = data.len() as u16;
+        let nlen = !len;
+        let mut s1: u32 = 1;
+        let mut s2: u32 = 0;
+        for &b in data {
+            s1 = (s1 + u32::from(b)) % 65_521;
+            s2 = (s2 + s1) % 65_521;
+        }
+        let adler32 = (s2 << 16) | s1;
+        let mut out = Vec::with_capacity(2 + 5 + data.len() + 4);
+        out.extend_from_slice(&[0x78, 0x01, 0x01]);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&nlen.to_le_bytes());
+        out.extend_from_slice(data);
+        out.extend_from_slice(&adler32.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn s4_v3_v7_strips_png_iccp_adds_srgb_strips_jpeg_icc_and_gif_metadata_and_validates_decode()
+    {
+        // 1. PNG with iCCP containing brand sentinel in both name and UTF-16BE ICC description, and no sRGB
+        let src_rgba =
+            RgbaImage::from_fn(4, 4, |x, y| Rgba([x as u8 * 30, y as u8 * 40, 90, 255]));
+        let mut png_buf = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(src_rgba.clone())
+            .write_to(&mut png_buf, image::ImageFormat::Png)
+            .unwrap();
+        let clean_png = png_buf.into_inner();
+        let brand_utf16be: Vec<u8> = "SENTINEL-ICC-BRAND"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        let mut iccp_data = Vec::new();
+        iccp_data.extend_from_slice(b"SENTINEL-VENDOR-PROFILE\0\x00");
+        iccp_data.extend_from_slice(&zlib_store(&brand_utf16be));
+        let mut dirty_png = Vec::new();
+        dirty_png.extend_from_slice(&clean_png[..33]);
+        dirty_png.extend_from_slice(&png_chunk(b"iCCP", &iccp_data));
+        dirty_png.extend_from_slice(&clean_png[33..]);
+
+        let (stripped_png, ext) = super::strip_image_metadata(&dirty_png).unwrap();
+        assert_eq!(ext, "png");
+        assert!(
+            !stripped_png.windows(4).any(|w| w == b"iCCP"),
+            "iCCP chunk must be removed from PNG"
+        );
+        // Must insert sRGB chunk with rendering intent 0 (1-byte data = [0]) before IDAT
+        let expected_srgb = png_chunk(b"sRGB", &[0]);
+        let srgb_pos = stripped_png
+            .windows(expected_srgb.len())
+            .position(|w| w == expected_srgb.as_slice())
+            .expect("PNG with removed iCCP and no existing sRGB must receive sRGB(0) chunk");
+        let idat_pos = stripped_png
+            .windows(4)
+            .position(|w| w == b"IDAT")
+            .unwrap();
+        assert!(srgb_pos < idat_pos, "sRGB chunk must appear before IDAT");
+        assert!(!stripped_png
+            .windows(brand_utf16be.len())
+            .any(|w| w == brand_utf16be.as_slice()));
+        assert!(!stripped_png
+            .windows(b"SENTINEL".len())
+            .any(|w| w == b"SENTINEL"));
+        assert_eq!(
+            image::load_from_memory(&stripped_png).unwrap().to_rgba8(),
+            src_rgba
+        );
+
+        // 1b. PNG with both iCCP and existing sRGB -> removes iCCP and does not duplicate sRGB
+        let mut dirty_png_with_srgb = Vec::new();
+        dirty_png_with_srgb.extend_from_slice(&clean_png[..33]);
+        dirty_png_with_srgb.extend_from_slice(&png_chunk(b"sRGB", &[0]));
+        dirty_png_with_srgb.extend_from_slice(&png_chunk(b"iCCP", &iccp_data));
+        dirty_png_with_srgb.extend_from_slice(&clean_png[33..]);
+        let (stripped_both, _) = super::strip_image_metadata(&dirty_png_with_srgb).unwrap();
+        assert!(!stripped_both.windows(4).any(|w| w == b"iCCP"));
+        assert_eq!(
+            stripped_both.windows(4).filter(|w| *w == b"sRGB").count(),
+            1,
+            "existing sRGB chunk must not be duplicated"
+        );
+
+        // 2. JPEG with APP2 ICC_PROFILE + non-ICC APP2 MPF + EXIF + COM -> ALL stripped (sRGB output)
+        let mut jpeg_buf = Vec::new();
+        DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(src_rgba.clone()).to_rgb8())
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+                &mut jpeg_buf,
+                95,
+            ))
+            .unwrap();
+        let expected_rgb = image::load_from_memory(&jpeg_buf).unwrap().to_rgb8();
+        let dirty_jpeg = inject_jpeg_segments(
+            &jpeg_buf,
+            &[
+                (0xE1, b"Exif\0\0SENTINEL-EXIF"),
+                (0xE2, b"ICC_PROFILE\0\x01\x01SENTINEL-ICC-DESC"),
+                (0xE2, b"MPF\0SENTINEL-NON-ICC-APP2"),
+                (0xFE, b"SENTINEL-COM"),
+            ],
+        );
+        let (stripped_jpeg, jpeg_ext) = super::strip_image_metadata(&dirty_jpeg).unwrap();
+        assert_eq!(jpeg_ext, "jpg");
+        assert!(
+            !stripped_jpeg
+                .windows(b"ICC_PROFILE\0".len())
+                .any(|w| w == b"ICC_PROFILE\0"),
+            "JPEG APP2 ICC_PROFILE must be stripped"
+        );
+        assert!(!stripped_jpeg
+            .windows(b"SENTINEL".len())
+            .any(|w| w == b"SENTINEL"));
+        assert_eq!(
+            image::load_from_memory(&stripped_jpeg).unwrap().to_rgb8(),
+            expected_rgb
+        );
+
+        // 3. GIF with Comment Extension (0x21 0xFE) and Application Extension (0x21 0xFF XMP/vendor)
+        let mut gif_buf = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(src_rgba.clone())
+            .write_to(&mut gif_buf, image::ImageFormat::Gif)
+            .unwrap();
+        let clean_gif = gif_buf.into_inner();
+        let comment_ext = [
+            b"\x21\xFE".as_slice(),
+            &[18u8],
+            b"SENTINEL-GIF-BRAND",
+            b"\x00",
+        ]
+        .concat();
+        let app_ext = [
+            b"\x21\xFF\x0BXMP DataXMP".as_slice(),
+            &[16u8],
+            b"SENTINEL-GIF-XMP",
+            b"\x00",
+        ]
+        .concat();
+        let dirty_gif = [
+            &clean_gif[..clean_gif.len() - 1],
+            comment_ext.as_slice(),
+            app_ext.as_slice(),
+            &clean_gif[clean_gif.len() - 1..],
+        ]
+        .concat();
+        let (stripped_gif, gif_ext) = super::strip_image_metadata(&dirty_gif).unwrap();
+        assert_eq!(gif_ext, "gif");
+        assert!(!stripped_gif
+            .windows(b"SENTINEL".len())
+            .any(|w| w == b"SENTINEL"));
+        assert!(image::load_from_memory(&stripped_gif).is_ok());
+
+        // 4. V7: structural fake PNG (valid signature + IHDR/IDAT/IEND framing, invalid image stream) must be rejected
+        let structural_fake_png = [
+            b"\x89PNG\r\n\x1a\n".as_slice(),
+            &png_chunk(b"IHDR", &[0]),
+            &png_chunk(b"IDAT", b"not-valid-zlib"),
+            &png_chunk(b"IEND", b""),
+        ]
+        .concat();
+        assert!(
+            super::strip_image_metadata(&structural_fake_png).is_err(),
+            "structural fake PNG must fail decode validation"
+        );
+    }
+
+    #[test]
+    fn gif_strip_preserves_netscape_and_animexts_loop_extensions_and_frames() {
+        use image::{
+            codecs::gif::{GifDecoder, GifEncoder, Repeat},
+            AnimationDecoder, Delay, Frame,
+        };
+
+        let mut anim_bytes = Vec::new();
+        {
+            let mut encoder = GifEncoder::new(&mut anim_bytes);
+            encoder.set_repeat(Repeat::Infinite).unwrap();
+            for rgba in [[255, 0, 0, 255], [0, 255, 0, 255]] {
+                encoder
+                    .encode_frame(Frame::from_parts(
+                        RgbaImage::from_pixel(2, 2, Rgba(rgba)),
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(100, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        let comment_ext = [
+            b"\x21\xFE".as_slice(),
+            &[16u8],
+            b"SENTINEL-COMMENT",
+            b"\x00",
+        ]
+        .concat();
+        let xmp_ext = [
+            b"\x21\xFF\x0BXMP DataXMP".as_slice(),
+            &[12u8],
+            b"SENTINEL-XMP",
+            b"\x00",
+        ]
+        .concat();
+        let dirty_netscape = [
+            &anim_bytes[..anim_bytes.len() - 1],
+            comment_ext.as_slice(),
+            xmp_ext.as_slice(),
+            &anim_bytes[anim_bytes.len() - 1..],
+        ]
+        .concat();
+
+        let (stripped, ext) = super::strip_image_metadata(&dirty_netscape).unwrap();
+        assert_eq!(ext, "gif");
+        assert!(!stripped.windows(8).any(|w| w == b"SENTINEL"));
+        let netscape_loop = b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00";
+        assert!(
+            stripped
+                .windows(netscape_loop.len())
+                .any(|w| w == netscape_loop),
+            "NETSCAPE2.0 infinite loop extension must be preserved"
+        );
+        let decode_frames = |raw: &[u8]| {
+            GifDecoder::new(Cursor::new(raw))
+                .unwrap()
+                .into_frames()
+                .collect_frames()
+                .unwrap()
+                .into_iter()
+                .map(|f| (f.delay(), f.into_buffer()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(decode_frames(&anim_bytes), decode_frames(&stripped));
+
+        // Also test ANIMEXTS1.0 finite repeat (count = 5)
+        let animexts_pos = anim_bytes
+            .windows(11)
+            .position(|w| w == b"NETSCAPE2.0")
+            .unwrap();
+        let mut animexts_gif = anim_bytes.clone();
+        animexts_gif[animexts_pos..animexts_pos + 11].copy_from_slice(b"ANIMEXTS1.0");
+        animexts_gif[animexts_pos + 13] = 5; // repeat count = 5
+        let dirty_animexts = [
+            &animexts_gif[..animexts_gif.len() - 1],
+            comment_ext.as_slice(),
+            &animexts_gif[animexts_gif.len() - 1..],
+        ]
+        .concat();
+        let (stripped_animexts, _) = super::strip_image_metadata(&dirty_animexts).unwrap();
+        let animexts_loop = b"\x21\xFF\x0BANIMEXTS1.0\x03\x01\x05\x00\x00";
+        assert!(
+            stripped_animexts
+                .windows(animexts_loop.len())
+                .any(|w| w == animexts_loop),
+            "ANIMEXTS1.0 loop extension must be preserved"
+        );
+        assert!(!stripped_animexts.windows(8).any(|w| w == b"SENTINEL"));
+        assert_eq!(decode_frames(&animexts_gif), decode_frames(&stripped_animexts));
+    }
+
+    #[tokio::test]
+    async fn v6_enforces_50mib_streaming_limit_and_refuses_https_to_http_downgrade() {
+        use crate::managed::{Adapter, AuthType, ManagedErrorCode, Route, Secret};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use url::Url;
+
+        let mut server = mockito::Server::new_async().await;
+        let chunks_sent = Arc::new(AtomicUsize::new(0));
+        let chunks_sent_clone = chunks_sent.clone();
+        let _oversize = server
+            .mock("GET", "/oversize.png")
+            .with_chunked_body(move |w| {
+                let mb = vec![0xAAu8; 1024 * 1024];
+                for _ in 0..64 {
+                    if w.write_all(&mb).is_err() {
+                        break;
+                    }
+                    chunks_sent_clone.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            })
+            .create_async()
+            .await;
+
+        let route = Route {
+            revision: "rev-v6".to_string(),
+            adapter: Adapter::OpenaiImageAsync,
+            base_url: Url::parse(&format!("{}/v1", server.url())).unwrap(),
+            auth: AuthType::Bearer,
+            api_key: Secret::new("test-key-SENTINEL-v6"),
+            upstream_model_id: "upstream-model-v6".to_string(),
+            extra_headers: vec![],
+            request_profile: serde_json::json!({}),
+        };
+
+        let result = super::download_generated_image_bytes(
+            &route,
+            "/oversize.png",
+            "job-oversize",
+            Duration::from_secs(10),
+        )
+        .await;
+        let err = match result {
+            Ok(bytes) => panic!("expected DownloadFailed for oversize stream, got {} bytes", bytes.len()),
+            Err(err) => err,
+        };
+        assert_eq!(err.code, ManagedErrorCode::DownloadFailed);
+        assert!(
+            chunks_sent.load(Ordering::SeqCst) < 64,
+            "download should abort streaming before reading full 64 MiB"
+        );
+
+        // Also test Content-Length > 50 MiB early rejection
+        let _oversize_cl = server
+            .mock("GET", "/oversize-cl.png")
+            .with_status(200)
+            .with_header("content-length", &(51 * 1024 * 1024).to_string())
+            .with_body("tiny")
+            .create_async()
+            .await;
+        let cl_result = super::download_generated_image_bytes(
+            &route,
+            "/oversize-cl.png",
+            "job-oversize-cl",
+            Duration::from_secs(5),
+        )
+        .await;
+        let err_cl = match cl_result {
+            Ok(bytes) => panic!("expected DownloadFailed for oversize Content-Length, got {} bytes", bytes.len()),
+            Err(err) => err,
+        };
+        assert_eq!(err_cl.code, ManagedErrorCode::DownloadFailed);
+
+        // HTTPS -> HTTP downgrade policy check
+        assert!(super::is_https_to_http_downgrade(
+            &Url::parse("https://upstream.invalid/a").unwrap(),
+            &Url::parse("http://cdn.other.invalid/b").unwrap()
+        ));
+        assert!(!super::is_https_to_http_downgrade(
+            &Url::parse("https://upstream.invalid/a").unwrap(),
+            &Url::parse("https://cdn.other.invalid/b").unwrap()
+        ));
+        assert!(!super::is_https_to_http_downgrade(
+            &Url::parse("http://127.0.0.1:8080/a").unwrap(),
+            &Url::parse("http://127.0.0.1:8081/b").unwrap()
+        ));
+    }
+
+    #[tokio::test]
+    async fn cross_origin_redirect_strips_all_auth_and_extra_headers_while_same_origin_preserves_them() {
+        use crate::managed::{Adapter, AuthType, Route, Secret};
+        use std::time::Duration;
+        use url::Url;
+
+        let mut png_buf = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut png_buf, image::ImageFormat::Png)
+            .unwrap();
+        let png_bytes = png_buf.into_inner();
+
+        let sentinel_key = "test-key-SENTINEL-redir-99";
+        let sentinel_extra = "test-hdr-SENTINEL-redir-88";
+
+        for (auth, auth_header_name, auth_header_value) in [
+            (
+                AuthType::Bearer,
+                "authorization",
+                format!("Bearer {sentinel_key}"),
+            ),
+            (AuthType::XApiKey, "x-api-key", sentinel_key.to_string()),
+            (
+                AuthType::XGoogApiKey,
+                "x-goog-api-key",
+                sentinel_key.to_string(),
+            ),
+        ] {
+            let mut origin_a = mockito::Server::new_async().await;
+            let mut origin_b = mockito::Server::new_async().await;
+
+            // Cross-origin 302: Origin A -> Origin B
+            let hop1_cross = origin_a
+                .mock("GET", "/asset/cross")
+                .match_header(auth_header_name, auth_header_value.as_str())
+                .match_header("x-extra-secret", sentinel_extra)
+                .with_status(302)
+                .with_header("location", &format!("{}/cdn/final.png", origin_b.url()))
+                .expect(1)
+                .create_async()
+                .await;
+
+            let hop2_cross = origin_b
+                .mock("GET", "/cdn/final.png")
+                .match_header("authorization", mockito::Matcher::Missing)
+                .match_header("x-api-key", mockito::Matcher::Missing)
+                .match_header("x-goog-api-key", mockito::Matcher::Missing)
+                .match_header("x-extra-secret", mockito::Matcher::Missing)
+                .with_status(200)
+                .with_header("content-type", "image/png")
+                .with_body(png_bytes.clone())
+                .expect(1)
+                .create_async()
+                .await;
+
+            // Same-origin 302: Origin A -> Origin A
+            let hop1_same = origin_a
+                .mock("GET", "/asset/same")
+                .match_header(auth_header_name, auth_header_value.as_str())
+                .match_header("x-extra-secret", sentinel_extra)
+                .with_status(302)
+                .with_header("location", "/asset/final.png")
+                .expect(1)
+                .create_async()
+                .await;
+
+            let hop2_same = origin_a
+                .mock("GET", "/asset/final.png")
+                .match_header(auth_header_name, auth_header_value.as_str())
+                .match_header("x-extra-secret", sentinel_extra)
+                .with_status(200)
+                .with_header("content-type", "image/png")
+                .with_body(png_bytes.clone())
+                .expect(1)
+                .create_async()
+                .await;
+
+            let route = Route {
+                revision: "rev-r".to_string(),
+                adapter: Adapter::OpenaiImageAsync,
+                base_url: Url::parse(&format!("{}/v1", origin_a.url())).unwrap(),
+                auth,
+                api_key: Secret::new(sentinel_key),
+                upstream_model_id: "upstream-model-a".to_string(),
+                extra_headers: vec![("x-extra-secret".to_string(), Secret::new(sentinel_extra))],
+                request_profile: serde_json::json!({}),
+            };
+
+            let cross_bytes = super::download_generated_image_bytes(
+                &route,
+                &format!("{}/asset/cross", origin_a.url()),
+                "job-cross",
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+            assert_eq!(cross_bytes, png_bytes);
+
+            let same_bytes = super::download_generated_image_bytes(
+                &route,
+                &format!("{}/asset/same", origin_a.url()),
+                "job-same",
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+            assert_eq!(same_bytes, png_bytes);
+
+            hop1_cross.assert_async().await;
+            hop2_cross.assert_async().await;
+            hop1_same.assert_async().await;
+            hop2_same.assert_async().await;
+        }
     }
 }

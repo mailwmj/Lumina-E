@@ -2,7 +2,6 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{
     metadata::Orientation, DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader,
 };
-use reqwest::header::CONTENT_TYPE;
 use reqwest::Client;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -28,7 +27,9 @@ struct ReferenceImageLimits {
 
 pub(crate) struct NormalizedReferenceImage {
     pub(crate) image: ReferenceImage,
+    #[allow(dead_code)]
     pub(crate) original_dimensions: (u32, u32),
+    #[allow(dead_code)]
     pub(crate) transmitted_dimensions: (u32, u32),
 }
 
@@ -104,10 +105,14 @@ pub(crate) fn reference_image(
     }
 }
 
-fn decode_data_url(source: &str) -> Option<Result<(Vec<u8>, String), AIError>> {
-    let (meta, payload) = source.split_once(',')?;
+fn decode_data_url(source: &str) -> Result<(Vec<u8>, String), AIError> {
+    let (meta, payload) = source
+        .split_once(',')
+        .ok_or_else(|| AIError::InvalidRequest("Invalid reference image data URL".to_string()))?;
     if !meta.starts_with("data:") || !meta.ends_with(";base64") {
-        return None;
+        return Err(AIError::InvalidRequest(
+            "Only base64 data URLs are supported for reference images".to_string(),
+        ));
     }
 
     let mime_type = meta
@@ -116,20 +121,94 @@ fn decode_data_url(source: &str) -> Option<Result<(Vec<u8>, String), AIError>> {
         .filter(|value| !value.is_empty())
         .unwrap_or("image/png")
         .to_string();
-    Some(
-        STANDARD
-            .decode(payload)
-            .map(|bytes| (bytes, mime_type))
-            .map_err(|error| {
-                AIError::InvalidRequest(format!("Invalid reference image data URL: {}", error))
-            }),
-    )
+    let bytes = STANDARD
+        .decode(payload.trim())
+        .map_err(|_| AIError::InvalidRequest("Invalid reference image base64 data".to_string()))?;
+    Ok((bytes, mime_type))
 }
 
-pub(crate) async fn load_reference_image(
-    client: &Client,
+fn strip_query_and_fragment(raw: &str) -> &str {
+    raw.split('#')
+        .next()
+        .unwrap_or(raw)
+        .split('?')
+        .next()
+        .unwrap_or(raw)
+}
+
+fn strip_leading_slash_for_windows_drive(path: &str) -> &str {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        &path[1..]
+    } else {
+        path
+    }
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    if value.len() < prefix.len() {
+        return None;
+    }
+    value
+        .get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &value[prefix.len()..])
+}
+
+fn is_unc_or_network_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2
+        && matches!(bytes[0], b'\\' | b'/')
+        && matches!(bytes[1], b'\\' | b'/')
+    {
+        return true;
+    }
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && matches!(bytes[1], b'\\' | b'/')
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return true;
+    }
+    false
+}
+
+fn decode_asset_like_path(rest: &str, is_windows: bool) -> Result<PathBuf, AIError> {
+    let clean = strip_query_and_fragment(rest);
+    let decoded = urlencoding::decode(clean)
+        .map(|value| value.into_owned())
+        .map_err(|_| AIError::InvalidRequest("Invalid percent-encoded asset URL".to_string()))?;
+    if decoded.is_empty() || is_unc_or_network_path(&decoded) {
+        return Err(AIError::InvalidRequest(
+            "Reference image asset path is invalid or points to a network share".to_string(),
+        ));
+    }
+
+    let normalized = if is_windows {
+        strip_leading_slash_for_windows_drive(&decoded).to_string()
+    } else if decoded.starts_with('/') {
+        decoded
+    } else {
+        format!("/{decoded}")
+    };
+
+    if is_unc_or_network_path(&normalized) {
+        return Err(AIError::InvalidRequest(
+            "Network share reference paths are not supported".to_string(),
+        ));
+    }
+
+    Ok(PathBuf::from(normalized))
+}
+
+pub(crate) fn resolve_local_image_path_for_os(
     source: &str,
-) -> Result<ReferenceImage, AIError> {
+    is_windows: bool,
+) -> Result<PathBuf, AIError> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return Err(AIError::InvalidRequest(
@@ -137,67 +216,96 @@ pub(crate) async fn load_reference_image(
         ));
     }
 
-    if let Some(decoded) = decode_data_url(trimmed) {
-        let (bytes, mime_type) = decoded?;
+    if let Some(rest) = strip_prefix_ignore_ascii_case(trimmed, "asset://localhost/")
+        .or_else(|| strip_prefix_ignore_ascii_case(trimmed, "asset:///"))
+        .or_else(|| strip_prefix_ignore_ascii_case(trimmed, "http://asset.localhost/"))
+        .or_else(|| strip_prefix_ignore_ascii_case(trimmed, "https://asset.localhost/"))
+    {
+        return decode_asset_like_path(rest, is_windows);
+    }
+
+    if let Some(rest) = strip_prefix_ignore_ascii_case(trimmed, "file://") {
+        // Only empty host (`file:///...`) or explicit `localhost` (`file://localhost/...`) is local.
+        // Any other authority (`file://server/share/...`) triggers SMB network reads on Windows.
+        let local_path_part = if rest.starts_with('/') {
+            rest.to_string()
+        } else if let Some(tail) = strip_prefix_ignore_ascii_case(rest, "localhost/") {
+            format!("/{tail}")
+        } else {
+            return Err(AIError::InvalidRequest(
+                "Remote file URLs with a host are not supported".to_string(),
+            ));
+        };
+        let raw_path = strip_query_and_fragment(&local_path_part);
+        let decoded = urlencoding::decode(raw_path)
+            .map(|value| value.into_owned())
+            .map_err(|_| AIError::InvalidRequest("Invalid percent-encoded file URL".to_string()))?;
+        if decoded.is_empty() || is_unc_or_network_path(&decoded) {
+            return Err(AIError::InvalidRequest(
+                "Reference image file URL is invalid or points to a network share".to_string(),
+            ));
+        }
+        let normalized = if is_windows {
+            strip_leading_slash_for_windows_drive(&decoded).to_string()
+        } else {
+            decoded
+        };
+        if is_unc_or_network_path(&normalized) {
+            return Err(AIError::InvalidRequest(
+                "Network share reference paths are not supported".to_string(),
+            ));
+        }
+        return Ok(PathBuf::from(normalized));
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("asset://")
+        || lower.starts_with("tauri://")
+        || lower.starts_with("app://")
+        || lower.starts_with("blob:")
+        || lower.starts_with("ftp://")
+    {
+        return Err(AIError::InvalidRequest(
+            "Remote reference image URLs are not supported".to_string(),
+        ));
+    }
+
+    if is_unc_or_network_path(trimmed) {
+        return Err(AIError::InvalidRequest(
+            "UNC network reference paths are not supported".to_string(),
+        ));
+    }
+
+    Ok(PathBuf::from(trimmed))
+}
+
+pub(crate) fn load_local_reference_image(source: &str) -> Result<ReferenceImage, AIError> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return Err(AIError::InvalidRequest(
+            "Reference image source cannot be empty".to_string(),
+        ));
+    }
+
+    if strip_prefix_ignore_ascii_case(trimmed, "data:").is_some() {
+        let (bytes, mime_type) = decode_data_url(trimmed)?;
         return Ok(reference_image(bytes, Some(&mime_type), None));
     }
 
-    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        let response = client.get(trimmed).send().await?;
-        let status = response.status();
-        if !status.is_success() {
-            let details = response.text().await.unwrap_or_default();
-            return Err(AIError::Provider(format!(
-                "Failed to download reference image {}: {} {}",
-                trimmed, status, details
-            )));
-        }
-        let declared_mime_type = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-        let bytes = response.bytes().await?.to_vec();
-        return Ok(reference_image(bytes, declared_mime_type.as_deref(), None));
-    }
-
-    let likely_base64 = trimmed.len() > 256
-        && trimmed.chars().all(|character| {
-            character.is_ascii_alphanumeric()
-                || character == '+'
-                || character == '/'
-                || character == '='
-        });
-    if likely_base64 {
-        let bytes = STANDARD.decode(trimmed).map_err(|error| {
-            AIError::InvalidRequest(format!("Invalid reference image base64: {}", error))
-        })?;
-        return Ok(reference_image(bytes, None, None));
-    }
-
-    if trimmed.starts_with("asset://")
-        || trimmed.starts_with("tauri://")
-        || trimmed.starts_with("app://")
-    {
-        return Err(AIError::InvalidRequest(format!(
-            "Unsupported reference image source: {}",
-            trimmed
-        )));
-    }
-
-    let raw_path = trimmed.trim_start_matches("file://");
-    let decoded_path = urlencoding::decode(raw_path)
-        .map(|value| value.into_owned())
-        .unwrap_or_else(|_| raw_path.to_string());
-    let path = PathBuf::from(decoded_path);
-    let bytes = std::fs::read(&path).map_err(|error| {
-        AIError::InvalidRequest(format!(
-            "Unable to read reference image '{}': {}",
-            path.to_string_lossy(),
-            error
-        ))
+    let path = resolve_local_image_path_for_os(trimmed, cfg!(target_os = "windows"))?;
+    let bytes = std::fs::read(&path).map_err(|_| {
+        AIError::InvalidRequest("Unable to read local reference image file".to_string())
     })?;
     Ok(reference_image(bytes, None, Some(&path)))
+}
+
+pub(crate) async fn load_reference_image(
+    _client: &Client,
+    source: &str,
+) -> Result<ReferenceImage, AIError> {
+    load_local_reference_image(source)
 }
 
 /// Normalize a reference image for providers whose edit endpoints only accept
@@ -426,14 +534,17 @@ fn encode_normalized_image_at_dimensions(
 #[cfg(test)]
 mod tests {
     use super::{
-        bounded_dimensions, normalize_reference_image, reference_image, ReferenceImageLimits,
-        OPENAI_REFERENCE_MAX_LONG_EDGE, OPENAI_REFERENCE_MAX_PIXELS,
+        bounded_dimensions, load_local_reference_image, normalize_reference_image, reference_image,
+        resolve_local_image_path_for_os, ReferenceImageLimits, OPENAI_REFERENCE_MAX_LONG_EDGE,
+        OPENAI_REFERENCE_MAX_PIXELS,
     };
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use image::{
         codecs::jpeg::JpegEncoder, DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage,
         Rgba, RgbaImage,
     };
     use std::io::Cursor;
+    use std::path::PathBuf;
 
     fn png_bytes(width: u32, height: u32, alpha: u8) -> Vec<u8> {
         let pixels = RgbaImage::from_pixel(width, height, Rgba([24, 96, 180, alpha]));
@@ -469,6 +580,114 @@ mod tests {
             .write_with_encoder(JpegEncoder::new_with_quality(&mut output, quality))
             .unwrap();
         output
+    }
+
+    #[test]
+    fn resolves_windows_file_urls_plain_paths_and_asset_urls_and_rejects_remote_https() {
+        // Windows semantics
+        assert_eq!(
+            resolve_local_image_path_for_os("file:///C:/a/b.png", true).unwrap(),
+            PathBuf::from("C:/a/b.png")
+        );
+        assert_eq!(
+            resolve_local_image_path_for_os("file:///C:/Users/Alice%20Smith/b.png", true).unwrap(),
+            PathBuf::from("C:/Users/Alice Smith/b.png")
+        );
+        assert_eq!(
+            resolve_local_image_path_for_os(r"C:\a\b.png", true).unwrap(),
+            PathBuf::from(r"C:\a\b.png")
+        );
+        assert_eq!(
+            resolve_local_image_path_for_os("http://asset.localhost/C%3A%2Fa%2Fb.png", true)
+                .unwrap(),
+            PathBuf::from("C:/a/b.png")
+        );
+        assert_eq!(
+            resolve_local_image_path_for_os("asset://localhost/C%3A%5Ca%5Cb.png", true).unwrap(),
+            PathBuf::from(r"C:\a\b.png")
+        );
+
+        // Unix semantics
+        assert_eq!(
+            resolve_local_image_path_for_os("asset://localhost/%2Fhome%2Fx.png", false).unwrap(),
+            PathBuf::from("/home/x.png")
+        );
+        assert_eq!(
+            resolve_local_image_path_for_os("asset://localhost/home/x.png", false).unwrap(),
+            PathBuf::from("/home/x.png")
+        );
+        assert_eq!(
+            resolve_local_image_path_for_os("http://asset.localhost/%2Fhome%2Fx.png", false)
+                .unwrap(),
+            PathBuf::from("/home/x.png")
+        );
+        assert_eq!(
+            resolve_local_image_path_for_os("file:///home/x.png", false).unwrap(),
+            PathBuf::from("/home/x.png")
+        );
+
+        // Remote http(s) URLs are rejected without exposing the URL
+        let https_err =
+            resolve_local_image_path_for_os("https://upstream.invalid/image.png", false)
+                .unwrap_err();
+        assert!(!https_err.to_string().contains("upstream.invalid"));
+        let http_err =
+            resolve_local_image_path_for_os("http://upstream.invalid/image.png", true)
+                .unwrap_err();
+        assert!(!http_err.to_string().contains("upstream.invalid"));
+    }
+
+    #[test]
+    fn loads_data_url_and_rejects_remote_url_in_load_local_reference_image() {
+        let png = png_bytes(8, 8, 255);
+        let data_url = format!("data:image/png;base64,{}", STANDARD.encode(&png));
+        let loaded = load_local_reference_image(&data_url).unwrap();
+        assert_eq!(loaded.bytes, png);
+        assert_eq!(loaded.mime_type, "image/png");
+
+        assert!(load_local_reference_image("https://upstream.invalid/a.png").is_err());
+    }
+
+    #[test]
+    fn rejects_windows_unc_and_network_file_urls_as_invalid_input() {
+        use crate::managed::{ManagedError, ManagedErrorCode};
+
+        let cases = [
+            r"\\server\share\img.png",
+            "//server/share/img.png",
+            r"/\server\share\img.png",
+            r"\/server/share/img.png",
+            r"\\?\UNC\server\share\img.png",
+            "file://server/share/img.png",
+            "FILE://SERVER/share/img.png",
+            "file:////server/share/img.png",
+            "file:///%5C%5Cserver%5Cshare%5Cimg.png",
+            "asset://localhost/%5C%5Cserver%5Cshare%5Cimg.png",
+            "asset://localhost/%2F%2Fserver%2Fshare%2Fimg.png",
+            "http://asset.localhost/%5C%5Cserver%5Cshare%5Cimg.png",
+        ];
+
+        for is_windows in [true, false] {
+            for case in cases {
+                let err = resolve_local_image_path_for_os(case, is_windows)
+                    .expect_err(&format!("must reject UNC/network path {case:?} (is_windows={is_windows})"));
+                assert_eq!(
+                    err.to_managed_error(),
+                    ManagedError::non_retryable(ManagedErrorCode::InvalidInput),
+                    "wrong ManagedError for {case:?}"
+                );
+            }
+        }
+
+        // Legitimate file://localhost/... still works
+        assert_eq!(
+            resolve_local_image_path_for_os("file://localhost/C:/a/b.png", true).unwrap(),
+            PathBuf::from("C:/a/b.png")
+        );
+        assert_eq!(
+            resolve_local_image_path_for_os("file://localhost/home/x.png", false).unwrap(),
+            PathBuf::from("/home/x.png")
+        );
     }
 
     #[test]
