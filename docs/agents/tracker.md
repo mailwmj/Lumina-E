@@ -2,9 +2,11 @@
 
 ## 进行中（2026-11-27）
 
-- L1 修复轮、L2 图片路由、B2 小修。
+- L1 修复轮、L2 图片路由、B1.2 依赖安全升级。
 
 ## 最近完成
+
+- B2 管理后台 → tranapi `main` `5e28776`（Carbon APPROVE 3985f62；小修 699ab14 lead 核对；合并后 build/typecheck/29 测试全绿）。
 
 - B1.1 加固 → tranapi `main` `6e65288`（Carbon APPROVE d14d936）。
 
