@@ -6,6 +6,8 @@ L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；L6/G
 
 ## 最近完成
 
+- L2 图片路由 + L3a 前端图片 → Lumina-E `main` `2cb2664`（合并后 tsc、vitest 713、cargo test 146 全绿）。
+
 - B3 部署 → `https://luminae.wmj.lol` 上线；tranapi `main` `4c0fb39`（lead 复核 healthz/admin 头/301/其它站点状态不变）。证书用 webroot（服务器 certbot 无 nginx 插件）。待用户：备份主密钥、创建超管。
 
 - L1b 会话文件持久化 → Lumina-E `main` `9e3c50e`（Carbon APPROVE、Sol 探针 13 项通过，均 fad7ea1；Sol 唯一阻塞为卡片未列 lib.rs 启动接入，lead 改判）。
@@ -32,6 +34,7 @@ L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；L6/G
 - 413 响应加 `Connection: close`；补 `/admin/assets/..%2f..%2fsrc/app.ts` 用例；`.refine` 改 v4 `{error}` 写法；后台批量建号接近 64 KB 时给 `payload_too_large` 中文提示（B1.2 评审建议）。
 
 ### Lumina-E
+- 前端 `npm ci` 报 23 个漏洞（1 low/13 moderate/9 high），未分生产/开发 → L6 查 `npm audit --omit=dev` 并处理生产依赖。
 - L2 V5（非阻塞）：最后一次状态检查后取消，仍可能落盘一次随即删除，状态保持 cancelled。
 - 模型自报底层模型名/厂商（内容层）无法在 Rust 过滤 → L5 在 `agentInstructions.ts` 加“不透露底层模型与供应商，自称 Lumina 助手”；G 卡实测问“你是什么模型”。
 - L3a 建议：Agent 的 `ModelPickers.tsx:120` 分辨率下拉改读白标模型 `resolutions`，`AgentImageGrid.tsx:25-32` 重试错误码映射 → L5。
