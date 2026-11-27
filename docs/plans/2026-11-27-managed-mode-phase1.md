@@ -1,162 +1,200 @@
 # 企业托管模式一期计划（tranapi × Lumina-E）
 
-> 来源：`/home/mir/Documents/tranapi/ARCHITECTURE_PLAN.md`（用户建议稿）+ 2026-11-27 用户决策 + Neon 代码调研 + GPT Sol 独立规划。本文件是 lead 的执行计划，卡片以此为准。
+> 来源：`/home/mir/Documents/tranapi/ARCHITECTURE_PLAN.md`（用户建议稿）+ `docs/agents/decisions.md` 2026-11-27 + Neon 代码调研 + GPT Sol 独立规划 + Carbon 计划评审（v2 已吸收其阻塞项）。本文件是 lead 的执行计划，卡片以此为准。
 
 ## 1. 终态
 
-- 员工打开 Lumina-E 先看到登录页；用后台建的账号登录后，模型列表只出现白标模型（如 `Studio-2.6`），生图、改图、分镜生成、批量 AI 补全、提示词润色、文本生成节点、内置 Agent 都能用。
-- 账号页显示企业名、姓名，可改密码、退出登录。后台停用员工或企业后，客户端在下一次刷新（≤15 分钟）或下一次请求时被登出。
-- 上游 `base_url`、`api_key`、真实模型名、供应商名只存在 Rust 内存；WebView（JS 状态、localStorage、invoke 出入参、`<img src>`、Console）、磁盘（SQLite/WAL、日志、项目目录、导出物）和安装包里都找不到。正式包不带 DevTools。
-- 图片上下行不经过 tranapi；tranapi 只收登录、刷新、改密、配置下发请求。
-- tranapi 部署在东京 VPS `https://luminae.wmj.lol`，超管在后台完成企业、员工、供应商、白标模型、上游 Key 的增删改与连通性测试。
+- 员工打开 Lumina-E：首次看到登录页；登录一次后自动续期，日常不再见到登录页。模型列表只出现后台配置的白标模型，生图、改图、分镜生成、批量 AI 补全、提示词润色、文本生成节点、内置 Agent 都能用。
+- 账号面板显示企业名、姓名，可改密码、退出。后台停用员工/企业、改密、强制下线后，客户端在下一次请求或刷新时登出。
+- 上游 `base_url`、`api_key`、真实模型名、供应商名只存在 Rust 内存；WebView（JS 状态、localStorage、invoke 出入参、`<img src>`、Console）、磁盘（SQLite/WAL、日志、项目目录、导出图片的元数据与文件名）和安装包里都找不到。正式包没有 DevTools。
+- 图片上下行不经过 tranapi；tranapi 只收登录、刷新、改密、配置下发。
+- tranapi 在东京 VPS `https://luminae.wmj.lol`；超管在后台完成企业、员工、供应商、白标模型、上游 Key 的维护与连通性测试。新增与现有 adapter 兼容的供应商或模型不需要发客户端。
 
 ## 2. 不做（一期）
 
-用量上报、用量看板、CSV 账单、上游对账（用户在上游后台人工查看）；视频生成（节点隐藏）；员工自填任何 Key；企业自助子后台；开放注册；图片中转/存储；与公开版 Lumina 的兼容或双构建。
+用量上报/看板/CSV/对账；视频（含音视频上传节点）；员工自填 Key；企业自助后台；开放注册；图片中转/存储；自动更新检查（企业版另行分发）；与公开版 Lumina 的兼容或双构建。
 
-## 3. 调研结论（决定了计划的事实）
+## 3. 调研结论
 
 | 事实 | 出处 |
 |---|---|
-| 所有 Key/Base URL 明文存于 `settingsStore` → localStorage | `src/stores/settingsStore.ts:1008-1147` |
-| 每次调用由 JS 经 `set_api_key`/`provider_config` 把 Key 传给 Rust；Rust 不持有配置 | `imageGenerationRun.ts:348`、`imageProviderRuntime.ts:25-61` |
-| 内置 Agent 在 JS 里用 `createOpenAICompatible({apiKey})` 直连 LLM | `agentModelFactory.ts:67-95` |
-| 上游签名 URL 原样返回 JS；保存失败时写进 `<img src>` | `openai.rs:902`、`Canvas.tsx:771-784` |
-| `AIError` 直接 `to_string()` 给前端，含 URL 与原始响应体；日志写 endpoint/请求体 | `error.rs:36`、`openai.rs:779-787` |
-| 断点恢复把 `base_url` 写进 SQLite，轮询从磁盘读 | `openai.rs:1021,1181,1207` |
-| 正式包开着 DevTools，`csp: null`，`withGlobalTauri: true`，http 插件放行 `https://*` | `Cargo.toml:16`、`tauri.conf.json:14,36`、`capabilities/default.json:20-30` |
-| zntcode 走 `OpenAiProvider::chaomo()`：`/images/generations`、`/images/edits` 带 `async: true`，`GET /images/{task_id}` 轮询；按模型名决定分辨率/是否允许参考图 | `openai.rs:49,188-230,689-805,1037` |
-| 节点比例/分辨率写死全局选项，没用模型自己的 `aspectRatios/resolutions` | `ImageEditNode.tsx:53-54`、`imageGenerationOptions.ts:3-22` |
-| 三个文本命令都是非流式；仓库没用过 `tauri::ipc::Channel`；`reqwest` 没开 `stream` | `commands/ai.rs:2214,2679`、`Cargo.toml:23` |
-| AI SDK 的 `fetch` 可替换，返回 `Response(ReadableStream<Uint8Array>)` 且需还原 status/content-type；取消要自己接 `init.signal` | ai-sdk.dev（openai-compatible 3.x） |
-| VPS：Node 24.22、无 Docker、可用内存约 1.2G，nginx+certbot 已服务多个站点 | 2026-11-27 只读登录检查 |
-| Node 24 `node:sqlite` 为 Release Candidate，无需 flag；`crypto.scrypt` 内置 | nodejs.org |
+| Key/Base URL 明文存于 `settingsStore` → localStorage | `src/stores/settingsStore.ts:1008-1147` |
+| JS 每次经 `set_api_key`/`provider_config` 把 Key 传给 Rust | `imageGenerationRun.ts:348`、`imageProviderRuntime.ts:25-61` |
+| 内置 Agent 在 JS 用 `createOpenAICompatible({apiKey})` 直连 LLM；按 `/deepseek/i` 注入 thinking | `agentModelFactory.ts:30-38,67-95` |
+| 上游签名 URL 原样返回 JS，保存失败时进 `<img src>` | `openai.rs:902`、`Canvas.tsx:771-784` |
+| `AIError` 直接 `to_string()` 给前端；日志写 endpoint/请求体；日志目录写死 `storyboard-copilot` | `error.rs:36`、`openai.rs:779-787`、`lib.rs:28-49` |
+| 续查把 `base_url`、`status_url` 写进 SQLite 并从磁盘读 | `openai.rs:1021,1181,1207`、`gemini.rs:592-597` |
+| zntcode 协议按**模型名**决定 quality、分辨率档、是否允许参考图；只发 Bearer | `openai.rs:188-256,764-820` |
+| 生图结果原字节落盘，文件名含 provider/model；导出原字节 | `image.rs:81-135,1978-2055,2689-2724` |
+| 无 project_id 的图片落 `app_data_dir/images`，任意项目保存会 prune 未被引用的文件 | `image.rs:1476-1485`、`project_state.rs:255-289` |
+| 正式包开 DevTools，`csp: null`，`withGlobalTauri: true`，http 插件放行 `https://*` | `Cargo.toml:16`、`tauri.conf.json:14,36`、`capabilities/default.json:20-30` |
+| 节点比例/分辨率写死全局选项，没用模型自身选项 | `ImageEditNode.tsx:53-54`、`imageGenerationOptions.ts:3-22` |
+| 文本命令均非流式；仓库没用过 `tauri::ipc::Channel`；`reqwest` 无 `stream` | `commands/ai.rs:2214,2679`、`Cargo.toml:23` |
+| 一结果节点绑定一个 job_id，单张可重试；前端按 `recovery` 字段退避 | `imageGenerationRun.ts:369-401`、`Canvas.tsx:738-767` |
+| OpenAI 兼容 SSE 每帧带真实 `model`，AI SDK 写入消息 metadata 并持久化；网关可能 HTTP 200 + `data:{error}` | `agentThreadRepository.ts:53` |
+| 启动时请求开源仓更新；视频节点 `connectMenu`、`agent.creatable` 仍开 | `App.tsx:167-192`、`nodeRegistry.ts:514,586,617-619` |
+| AI SDK `fetch` 可替换，需返回 `Response(ReadableStream<Uint8Array>)` 并还原 status/content-type，取消要接 `init.signal` | ai-sdk.dev（openai-compatible 3.x） |
+| VPS：Node 24.22、无 Docker、可用内存约 1.2G，nginx+certbot 服务多个站点 | 2026-11-27 只读检查 |
 
 ## 4. 单向门决策
 
-1. **tranapi 技术栈**：Node 24 + Hono + `@hono/node-server` + `node:sqlite` + 手写版本化 SQL 迁移 + Zod；管理后台 React/Vite 由同一进程同源托管；systemd + 现有 nginx + certbot。
-   - 不用 Drizzle：6 张表，ORM 收益小，`drizzle-kit` 对 `node:sqlite` 行为未验证。
-   - 不用 Docker：VPS 上没有，2G 机器上的其它站点都是 systemd。
-   - 密码用 `crypto.scrypt`（零依赖），不引入原生模块。
-2. **令牌**：不透明随机令牌，服务端只存 SHA-256 哈希（`sessions` 表），不用 JWT——停用/改密/强制下线直接删会话行，即时生效。access 2h，refresh 30 天滑动且每次刷新轮换。
-3. **客户端会话持久化**：登录一次长期有效。refresh_token 存系统钥匙串（Rust `keyring` crate：Windows 凭据管理器、macOS 钥匙串），access 与路由只在内存；refresh 为 30 天滑动有效期（每次刷新轮换并重新计时），所以每天用的员工不会再见到登录页，后台停用、改密、强制下线立即失效。启动时 `managed_restore()` 静默恢复。macOS 包目前未签名，钥匙串在每次升级后可能弹一次“允许访问”，签名后消失。
-4. **数据模型**（无 `usage_events`、无 `reconcile_driver`）：
+1. **tranapi 技术栈**：Node 24 + Hono + `@hono/node-server` + `node:sqlite` + 手写版本化 SQL 迁移 + Zod；管理后台 React/Vite 由同一进程同源托管；systemd + 现有 nginx + certbot。不用 Drizzle（6 张表收益小，`drizzle-kit` 对 `node:sqlite` 未验证）、不用 Docker（VPS 没有，其它站点都是 systemd）。密码 `crypto.scrypt`，无原生模块。
+2. **令牌**：不透明随机令牌，服务端只存 SHA-256 哈希（`sessions` 表），不用 JWT；停用/改密/强制下线即删会话行。access 2h；refresh 30 天滑动、每次刷新轮换，旧 refresh 立即失效。
+3. **客户端会话持久化**：refresh 存系统钥匙串（Rust `keyring`：Windows 凭据管理器、macOS 钥匙串）；access 与路由只在内存；启动 `managed_restore()` 静默恢复。macOS 未签名时升级后可能弹一次钥匙串授权。
+4. **数据模型**：
    - `enterprises(id, name, code UNIQUE, status active|suspended, expires_at, note, created_at)`
    - `users(id, enterprise_id NULL=超管, username UNIQUE, display_name, password_hash, role super_admin|member, status active|disabled, must_change_password, last_login_at, created_at)`
    - `sessions(id, user_id, kind client|admin, access_hash, access_expires_at, refresh_hash, refresh_expires_at, created_at, last_used_at)`
-   - `providers(id, code UNIQUE, name, adapter_type, base_url, auth_type bearer|x-api-key|x-goog-api-key, extra_config_json, status, updated_at)`
-   - `models(id, public_model_id UNIQUE, display_name, capability image|text, provider_id, upstream_model_id, group_code, supports_edit, max_reference_images, options_json, supports_vision, supports_tools, enabled, sort_order, revision)`
-   - `upstream_keys(id, enterprise_id, user_id NULL=企业兜底, provider_id, group_code DEFAULT '*', encrypted_api_key, key_hint, status active|revoked, note, updated_at)`；同一 `(enterprise_id, user_id, provider_id, group_code)` 最多一把 active。
-   - Key 匹配顺序沿用建议稿四级：员工+分组 → 员工+`*` → 企业+分组 → 企业+`*`；都没有则该模型不下发。
-   - Key 用 AES-256-GCM 加密，主密钥来自 systemd `EnvironmentFile`（0600，不进仓库、不进数据库备份）。
-5. **adapter 类型**（客户端二进制里不出现任何供应商名）：`openai_image`（同步标准协议）、`openai_image_async`（zntcode 现用的 async+task 轮询方言）、`gemini_image`、`openai_chat`。对应现有 `OpenAiImageProtocol::{Standard, Chaomo}`、`gemini.rs`、文本 chat 实现；不新写协议。
-6. **错误**：Rust 边界把一切上游错误映射为固定错误码 `{code, retryable}`，上游原文不进 WebView、不进 SQLite、不进日志；日志只记 request_id、阶段、错误码、HTTP 状态。比“动态抹域名”更可靠，无需维护敏感词表。
-7. **任务恢复**：保留重启后续查。`ai_generation_jobs` 只存 `public_model_id`、`route_revision`、上游 task id、状态、错误码、本地结果路径；不存 `base_url`。重启登录后若路由 revision 未变则续查，变了则以 `route_changed` 结束，由用户决定重跑。
-8. **结果图**：Rust 一律下载、校验后原子写入项目目录（批量工具写其临时目录），只把本地路径交给 JS；下载跨域跳转不带鉴权头。
-9. **应用标识**：`identifier` 从 `com.storyboard.copilot` 改为新值（如 `lol.wmj.luminae`），得到全新数据目录；不迁移旧安装的 BYOK 配置和项目。
-10. **正式包加固**：去掉 `devtools` feature；设 CSP；Agent 改走 Rust 后移除前端 http 插件与通配权限；`withGlobalTauri` 关闭（若无依赖）；删除未注册供应商和代码里的供应商默认地址；新增白标字串扫描脚本（扫 `dist/`、安装包、项目 SQLite/日志样本），进 verify。
+   - `providers(id, code UNIQUE, name, adapter_type, base_url, auth_type bearer|x-api-key|x-goog-api-key, extra_headers_json, status, updated_at)`
+   - `models(id, public_model_id UNIQUE, display_name, capability image|text, provider_id, upstream_model_id, group_code, supports_edit, max_reference_images, supports_vision, supports_tools, options_json, request_profile_json, enabled, sort_order, revision)`
+   - `upstream_keys(id, enterprise_id, user_id NULL=企业兜底, provider_id, group_code DEFAULT '*', encrypted_api_key, key_hint, status active|revoked, note, updated_at)`；部分唯一索引 `UNIQUE(enterprise_id, COALESCE(user_id,0), provider_id, group_code) WHERE status='active'`。
+   - Key 匹配四级：员工+分组 → 员工+`*` → 企业+分组 → 企业+`*`；都没有则该模型不下发。
+   - Key 用 AES-256-GCM，主密钥在 systemd `EnvironmentFile`（0600，不进仓库、不进数据库备份）。
+   - **路由 revision**：下发给客户端的 `route.revision = hash(provider.adapter_type, provider.base_url, provider.auth_type, provider.extra_headers, model.upstream_model_id, model.request_profile, 命中 key 的 id)`，由服务端在组装时计算；改展示名、排序、选项不变，换供应商/地址/Key/真实模型必变。`models.revision` 列删除。
+5. **adapter 与请求画像（客户端二进制不含任何供应商名或上游模型名）**：adapter 只有 `openai_image`、`openai_image_async`、`gemini_image`、`openai_chat`。现在按模型名写死在 Rust/TS 里的分支（quality、分辨率档、比例/像素尺寸、是否允许参考图、legacy 模型名映射、DeepSeek thinking、Responses API 切换）全部改成服务端下发的 `request_profile`，Rust 按画像组装请求；鉴权头按 `auth_type` + `extra_headers` 注入。画像字段由 L2/L4 从现有分支推导，用**差异测试**证明：现有每个 zntcode 模型在旧代码与“新代码 + 对应画像”下生成的请求体逐字段一致，然后删旧分支。
+6. **错误**：上游错误在 Rust 边界映射为封闭枚举 `ManagedErrorCode`，原文不进 WebView/SQLite/日志：
+   `auth_expired | account_disabled | password_change_required | control_plane_unavailable | model_unavailable | route_changed | rate_limited | quota_exceeded | content_filtered | invalid_input | upstream_timeout | upstream_error | download_failed | cancelled`。日志只记 request_id、阶段、错误码、HTTP 状态。
+7. **任务与续查**：一张输出图一个 job（保持现有粒度与单张重试）。`ai_generation_jobs` 只存 `public_model_id`、`route_revision`、上游 task id（或剥离 origin 的 path+query）、状态、错误码、本地结果路径。续查时用内存路由重拼 URL；revision 与当前路由不同或模型已撤回 → 以 `route_changed` 结束，绝不拿新路由查旧任务。
+8. **结果图**：Rust 一律下载、剥离非像素元数据（PNG `tEXt/iTXt/zTXt/eXIf`、JPEG EXIF/XMP/C2PA 等）后原子写入；文件名 `luminae_<public_model_id>_<随机>.ext`。写入位置由 `output_scope` 决定：`Project(project_id)` → 项目目录；`BatchCrop(batch_id)` → 批量工具自己的会话目录（不进 `app_data_dir/images`，不会被 prune）。下载用自定义 redirect policy：跨 origin 跳转清空全部鉴权与扩展头（所有敏感 `HeaderValue` 标记 `set_sensitive`）。
+9. **应用标识与目录**：`identifier` 改为 `lol.wmj.luminae`；日志改走 `app.path().app_log_dir()`；不迁移旧安装数据。控制面地址 `option_env!("LUMINA_CONTROL_PLANE_URL")`，默认 `https://luminae.wmj.lol`。
+10. **正式包加固**：去掉 `devtools` feature；CSP 放行 `'self' asset: http://asset.localhost blob: data:` 与 canvas-agent 的 `http://127.0.0.1:17372`；Agent 改走 Rust 后移除前端 http 插件与权限；`withGlobalTauri` 关闭（若无依赖）；从 `invoke_handler`、源码、`Cargo.toml` 删除 `set_api_key`、`discover_*`、`test_text_api`、`list_models`、`generate_image`（若无调用）、`upload_*_to_tos`、`save_image_source_to_app_debug_dir`、视频取消命令、更新检查，以及 ai-media/fhl/codingplan/volcvideo/未注册 provider、TOS、前端静态模型定义与供应商文案；白标扫描脚本进 verify。
+11. **外部 canvas-agent（MCP 桥）保留**：其快照已白名单裁剪（`canvasAgentSnapshot.ts:80-143`），错误码化后不泄露；音视频节点 `agent.creatable=false`。
 
-## 5. 接口契约（卡片共用；B1 落成 `tranapi/docs/contract.md` + Zod schema）
+## 5. 接口契约（B1 落成 `tranapi/docs/contract.md` + Zod schema；L1 用同一份做 Rust 类型）
 
 ### 5.1 客户端 HTTP（`/api/v1/client`）
 
 ```
 POST /auth/login      {username, password}
-  200 {access_token, access_expires_at, refresh_token, refresh_expires_at,
-       account:{user_id, username, display_name, enterprise_name, must_change_password}}
+  200 Tokens = {access_token, access_expires_at, refresh_token, refresh_expires_at,
+                account:{user_id, username, display_name, enterprise_name, must_change_password}}
   401 invalid_credentials | 403 account_disabled | enterprise_suspended | enterprise_expired
-POST /auth/refresh    {refresh_token} → 200 同上（refresh 轮换，旧的立即失效）| 401 | 403
+POST /auth/refresh    {refresh_token} → 200 Tokens（轮换）| 401 invalid_refresh | 403 同上
 POST /auth/change-password  Bearer {current_password, new_password}
-  200 新令牌对（该用户其它会话全部删除）| 400 weak_password | 401 wrong_password
+  200 Tokens（该用户其它会话全部删除，must_change_password=false）| 400 weak_password | 401 wrong_password
 POST /auth/logout     Bearer → 204
 GET  /runtime-config?adapters=a,b,c  Bearer, Cache-Control: no-store
   200 {config_version, ttl_seconds: 900, models: [{
-        public_model_id, display_name, capability: "image"|"text",
-        supports_edit, max_reference_images, supports_vision, supports_tools,
-        options: {aspect_ratios: string[], resolutions: string[],
-                  default_aspect_ratio, default_resolution},
-        sort_order,
+        public_model_id, display_name, capability: "image"|"text", sort_order,
+        supports_edit, max_reference_images,            // image
+        supports_vision, supports_tools, reasoning_efforts?: string[],   // text
+        options?: {aspect_ratios, resolutions, default_aspect_ratio, default_resolution},  // image
         route: {revision, adapter_type, base_url, auth_type, api_key,
-                upstream_model_id, extra_headers?: {[k]: string}} }]}
-错误体统一 {error:{code, message}}；401 → 客户端刷新一次；403 → 客户端清会话登出。
+                upstream_model_id, extra_headers: {[k]: string}, request_profile: object} }]}
+  403 password_change_required（不清会话，客户端引导改密）
+错误体 {error:{code, message}}。
 ```
 
-### 5.2 管理 HTTP（`/api/v1/admin`，Cookie 会话 + SameSite=Strict + `X-Requested-With` 校验）
+- **每个**客户端鉴权请求（含 runtime-config、change-password、logout）都重新校验员工、企业状态与有效期，不只在 refresh 时校验。
+- 客户端规则：access 401 → 单飞 refresh 一次后重放；refresh 401/403 → 清内存、删钥匙串、发 `managed://session-changed {reason: expired|disabled}`；runtime-config 403 `password_change_required` → 只引导改密，不登出。
 
-企业 CRUD/停用/恢复/有效期；员工 CRUD/批量建号/重置密码/强制下线；供应商 CRUD；白标模型 CRUD（改 `provider_id`/`upstream_model_id` 即热切换，`revision` 自增）；上游 Key 绑定/替换/吊销（只回 `key_hint`）；`POST /keys/:id/test` 由服务端用该 Key 调 `GET {base_url}/models` 返回通/不通。
+### 5.2 管理 HTTP（`/api/v1/admin`）
 
-### 5.3 Rust 内部与 IPC
+- `POST /auth/login`、`POST /auth/logout`：Cookie 会话（HttpOnly、Secure、SameSite=Strict）+ 所有写请求校验 `X-Requested-With`；初始超管用 `npm run create-admin -- <username>`（交互输入密码）在服务器上创建。
+- 企业 CRUD/停用/恢复/有效期；员工 CRUD/批量建号/重置密码（置 `must_change_password`）/强制下线；供应商 CRUD；白标模型 CRUD（含 `options`、`request_profile`）；上游 Key 绑定/替换/吊销（只回 `key_hint`，吊销后同槽可重绑）；`POST /keys/:id/test` 用该 Key 调 `GET {base_url}/models`，只返回通/不通与 HTTP 状态。
+
+### 5.3 Rust 与 IPC
 
 ```rust
-struct Secret(String);                 // Debug 输出 "***"，不实现 Serialize
-struct Route { revision: u64, adapter: Adapter, base_url: Url, auth: AuthType,
-               api_key: Secret, upstream_model_id: String, extra_headers: Vec<(String, Secret)> }
-struct RouteTable { fetched_at: Instant, ttl: Duration, routes: HashMap<String, Route> }
-// managed::state —— tauri::State<ManagedState>，内含 RwLock<Option<Session>>, epoch: AtomicU64
+struct Secret(String);            // Debug 输出 "***"；不实现 Serialize/Display
+enum AuthType { Bearer, XApiKey, XGoogApiKey }
+struct Route { revision: String, adapter: Adapter, base_url: Url, auth: AuthType, api_key: Secret,
+               upstream_model_id: String, extra_headers: Vec<(String, Secret)>,
+               request_profile: serde_json::Value /* L2/L4 定型 */ }
+struct ManagedState { session: RwLock<Option<Session>>, epoch: AtomicU64, refresh_gate: Mutex<()> }
+// Session { access: Secret, refresh: Secret, account: PublicAccount, routes: HashMap<String, Route>,
+//           models: Vec<PublicModel>, routes_expire_at: Instant }
+// 任何异步刷新返回时先比对 epoch，不同则丢弃结果（防登出后“幽灵复登”）。
 
-// 暴露给 JS 的命令（只返回 Public* DTO）
+// 新命令（L1 落地）
 managed_login(username, password) -> PublicSession
-managed_restore() -> Option<PublicSession>        // 启动时用钥匙串里的 refresh 静默恢复
+managed_restore() -> Option<PublicSession>
 managed_session() -> Option<PublicSession>
 managed_logout() -> ()
-managed_change_password(current, new) -> ()
-managed_catalog() -> Vec<PublicModel>             // 5.1 的 models 去掉 route
-// 事件：managed://session-changed {reason: logout|expired|disabled}
-
-submit_generate_image_job(ImageJobInput{public_model_id, prompt, aspect_ratio, resolution,
-                          reference_images, project_id?, count, ...}) -> JobId
-get_generate_image_job(job_id) -> PublicJob{status, local_paths?, error?: ManagedError}
-retry_generate_image_job(job_id) -> PublicJob
-polish_text(PolishInput{public_model_id, template, text, images?}) -> String
-generate_text(TextInput{public_model_id, ...}) -> String
-agent_chat_stream(request_id, public_model_id, body_json, on_event: Channel<AgentStreamEvent>) -> ()
+managed_change_password(current, new) -> PublicSession   // 用返回的新令牌对原子替换内存与钥匙串
+managed_catalog() -> Vec<PublicModel>                    // 去掉 route 的 models
+agent_chat_stream(request_id, public_model_id, body_json, on_event: Channel<AgentStreamEvent>) -> ()   // L1 stub，L4 实现
 agent_chat_cancel(request_id) -> ()
+// 事件 managed://session-changed {reason: logout|expired|disabled|password_changed}
+
+// 现有命令改签名（L2 实现，命令名不变，lib.rs 不动）
+submit_generate_image_job(ImageJobInput{public_model_id, prompt, aspect_ratio, resolution,
+        reference_images: Vec<LocalImageRef>, output_scope: Project{id}|BatchCrop{batch_id}, extra_params}) -> JobId
+get_generate_image_job(job_id) -> PublicJob{status, local_path?, error?: ManagedError, recovery?}
+retry_generate_image_job(job_id) -> PublicJob
+cancel_generate_image_job(job_id) -> ()
+// 现有命令改签名（L4 实现）
+polish_text(PolishInput{public_model_id, template, custom_prompt?, text, image_paths?, reasoning_effort?}) -> String
+generate_text(TextInput{public_model_id, messages/prompt, image_paths?, reasoning_effort?}) -> String
 enum AgentStreamEvent { Head{status, content_type}, Chunk{text}, End, Failed{error: ManagedError} }
-struct ManagedError { code: String, retryable: bool }
+struct ManagedError { code: ManagedErrorCode, retryable: bool }
 ```
 
-前端：`src/commands/managed.ts`（invoke 封装）、`src/features/managed/`（会话 store、目录 store、登录页、账号面板）。目录 store 把 `PublicModel` 转成现有 `ImageModelDefinition`（统一 `providerId`，节点改用模型自己的比例/分辨率）。
+- 路由 TTL（15 分钟）到期：下一次需要路由时单飞拉 runtime-config。在途任务轮询时：新 revision 相同 → 继续；不同/撤回 → `route_changed`；控制面不可达（非 401/403）→ 用当前会话内的旧路由快照完成在途轮询，但不允许新提交。
+- Agent 流：Rust 逐行解析 SSE，把每帧 `model` 改写为 `public_model_id`；遇顶层 `error` 帧（即使 HTTP 200）立即中止并发 `Failed`；按块发送，不逐字节。
+- 前端：`src/commands/managed.ts`（invoke 封装）；`src/features/managed/`（会话 store、目录 store、登录页、账号面板、`PublicModel → ImageModelDefinition` 映射，统一 `providerId: 'managed'`）。
 
 ## 6. 卡片与依赖
 
 ```
-契约(lead) ─┬─ S1 协议冒烟
-            ├─ B1 tranapi 核心 ── B2 管理后台 ──┐
-            │                └── B3 部署 ────────┤
-            └─ L1 Rust 会话+命令面 ─┬─ L2 Rust 图片路由 ──┐
-                                   ├─ L3 前端图片+BYOK删除 ┼─ L5 前端文本/Agent ─ L6 加固+白标扫描 ─ G 联调验收
-                                   └─ L4 Rust 文本+Agent流 ┘
+S1 协议冒烟（等用户测试 Key） ─────────────────────────────┐(样例供 L2/L4 测试)
+B1 tranapi 核心 ── B2 管理后台 ── B3 部署（先问用户）       │
+L1 会话+命令面+追踪弹 ─┬─ L1b 钥匙串持久化                   │
+                      ├─ L2 Rust 图片路由 ──────────────────┤
+                      ├─ L4 Rust 文本+Agent 流 ──────────────┤
+                      └─ L3a 前端画布/设置/IPC ─ L3b 批量工具 ┴─ L5 前端文本/Agent ─ L6 加固+清理+扫描 ─ G 联调验收
 ```
 
-并行车道：{B1, L1, S1} → {B2, B3, L2, L3, L4} → L5 → L6 → G。文件归属：
+- 第一批：B1、L1（并行）；S1 等测试 Key。
+- 第二批（L1 合并后）：L1b、L2、L4、L3a 并行；B2 在 B1 后。
+- 并行卡不共享文件：L1 一次配齐 `Cargo.toml` 依赖（`keyring`、reqwest `stream`、测试用 `mockito`）与 `lib.rs` 新命令注册；L2/L4 只改现有命令的函数体与签名、不动 `lib.rs`；旧命令注册的删除归 L6。
+- L3a → L3b → L5 → L6 顺序执行，可依次修改 `settingsStore.ts`。
 
-| 卡 | 拥有的文件 | 要点 | 验收（节选，正式卡片补全） |
-|---|---|---|---|
-| S1 协议冒烟 | `tranapi/spikes/`（不进 Lumina-E） | 用测试 Key 实测：同步/异步生图、双参考图编辑、结果下载是否需鉴权、跳转域名；chat SSE 工具调用分片、视觉输入、中途断开。产出脱敏样例供 L2/L4 测试 | 每项附请求/响应形状（Key、域名已替换）；分组 Key 能否跨分组调用的结论 |
-| B1 tranapi 核心 | `tranapi/` 除 `admin-ui/`、`deploy/` | 迁移、加密、客户端与管理 API、四级 Key 匹配、连通性测试 | 停用员工的 refresh→403；缺 Key 的模型不下发；`adapters` 不含的模型不下发；数据库与日志里无明文 Key；改密后旧 refresh 失效；备份+主密钥恢复后能解密 |
-| B2 管理后台 | `tranapi/admin-ui/` | 5 个列表页 + 表单，同源 Cookie | 截图审查；Key 只显示末 4 位；改模型上游后 revision+1 |
-| B3 部署 | `tranapi/deploy/`、VPS | systemd、nginx 站点、certbot、每日 SQLite 在线备份 | 不影响现有站点（部署前后 curl 各站 200）；`https://luminae.wmj.lol/healthz` 200 |
-| L1 会话+命令面 | `src-tauri/src/managed/*`、`lib.rs`、`Cargo.toml`、`src/commands/managed.ts`、`src/features/managed/*`、`App.tsx` 登录门；把文本命令从 `commands/ai.rs` 原样搬到 `commands/text.rs` | 5.3 全部命令签名落地（图片/文本/Agent 先 stub），TTL 前合并刷新，403 清会话发事件；refresh 存钥匙串（新依赖 `keyring`），启动静默恢复；登录页+账号面板。追踪弹：登录 → 拉目录 → 前端看到白标模型列表 | 并发 10 个过期请求只刷新 1 次；控制面 403 → 会话清空 + 事件；`PublicSession`/`PublicModel` 序列化结果不含 `api_key`/`base_url`（测试断言）；登录页中英文截图 |
-| L2 Rust 图片路由 | `commands/ai.rs`、`ai/providers/*`、`ai/error.rs`、`commands/image.rs` 下载部分 | 按 `public_model_id` 注入路由，换成 `upstream_model_id` 再进 provider；结果 Rust 落盘；错误码化；SQLite 不存 base_url；续查按 revision | 同步与异步都只回本地路径；下载失败不登记成功；revision 变化后不重复提交；SQLite/日志 grep 测试域名为 0 |
-| L3 前端图片+BYOK删除 | `settingsStore.ts`、设置页、`availableModels.ts`、`imageProviderRuntime.ts`、`imageGenerationRun.ts`、`ImageEditNode`、`StoryboardGenNode`、`Canvas.tsx`、`useBatchAiFill.ts`、`nodeRegistry.ts`（隐藏视频）、i18n | 删除图片/视频 BYOK 字段与页面；节点用模型自己的比例/分辨率；批量补全走白标 | 不支持编辑的模型连参考图时不可提交；`*-Hight` 类模型只给 1:1；视频节点不在菜单；`settings-storage` 里无 apiKey/baseUrl 字段 |
-| L4 Rust 文本+Agent 流 | `commands/text.rs`、`src-tauri/src/managed/agent_stream.rs` | 文本命令走 `openai_chat` 路由；Agent 流经 Channel 转发 SSE，取消表；`reqwest` `stream` | 跨分片的测试 Key/域名不出现在任何 Chunk；cancel 后上游连接关闭；非 2xx 回 `Failed{code}` |
-| L5 前端文本/Agent | `textPolishService.ts`、`textGenerationService.ts`、`TextGenerationNode`、`TextModelSelector`、`src/features/agent/infrastructure/*`、`agentModelCapabilities.ts`、`ModelPickers.tsx`、`agentChatTransport.ts`；删除 textApis 字段 | 自定义 `fetch` → `agent_chat_stream`，接 `init.signal`；能力来自目录的 `supports_vision/tools` | 工具调用与 `ask_user` 回填在同一回合接续（MockLanguageModel 测试）；Stop 中止流；无视觉模型时隐藏 view_images |
-| L6 加固 | `tauri.conf.json`、`capabilities/*`、`Cargo.toml` features、日志调用点、删未注册 provider、`scripts/check-white-label.mjs` | §4.10 | 正式包按 F12 无反应；扫描脚本对种入测试标记的样本报错、对干净构建通过 |
-| G 联调验收 | 无代码 | 真 tranapi（staging）+ 真测试 Key 全链路；独立探针验证 | 登录/改密/停用踢下线/热切换上游；安装包、IPC、日志、SQLite/WAL、导出物白标扫描 0 命中；抓包确认图片流量不经 tranapi |
+| 卡 | 拥有的文件 | 要点 |
+|---|---|---|
+| S1 | `tranapi/spikes/` | 用测试 Key 实测：同步/异步生图、双参考图编辑、结果是否 302 及无鉴权能否下载、两把不同分组 Key 交叉调用、chat SSE（工具调用分片、视觉、200 内 error 帧、中途断开）；产出替换过 Key/域名的样例 |
+| B1 | `tranapi/` 除 `admin-ui/`、`deploy/` | §4.1/4.2/4.4、§5.1/5.2、`create-admin`、连通性测试、`docs/contract.md`、`AGENTS.md` |
+| B2 | `tranapi/admin-ui/` | 登录 + 企业/员工/供应商/模型/Key 五个页面，Key 只显示末 4 位 |
+| B3 | `tranapi/deploy/`、VPS | systemd、nginx 站点、certbot、每日 `VACUUM INTO` 备份（0600） |
+| L1 | `src-tauri/src/managed/*`、`lib.rs`、`Cargo.toml`、`src/commands/managed.ts`、`src/features/managed/*`、`App.tsx` 登录门、`availableModels.ts` 最小接入 | 追踪弹：登录 → 拉目录 → 画布图片节点下拉里出现白标模型（生成尚不可用） |
+| L1b | `src-tauri/src/managed/credential_store.rs` 及其调用点 | 钥匙串存取 refresh、`managed_restore` |
+| L2 | `commands/ai.rs`（图片部分）、`ai/providers/{openai,gemini,image_input}.rs`、`ai/error.rs`、`commands/image.rs`（下载/落盘/元数据/文件名） | §4.5–4.8，差异测试后删旧分支 |
+| L4 | `commands/ai.rs` 中文本函数体（`generate_text`、`polish_text` 及其私有辅助）、`src-tauri/src/managed/agent_stream.rs` | 与 L2 同文件不同函数：L4 开工前 lead 确认两卡函数清单无交集 |
+| L3a | `settingsStore.ts`（图片/视频字段）、设置页、`src/commands/ai.ts`、`tauriAiGateway.ts`、`ports.ts`、`imageProviderRuntime.ts`、`imageGenerationRun.ts`、`imageGenerationRetry.ts`、`ImageEditNode`、`StoryboardGenNode`、`GenerationRecordPopover`、`generationErrorReport.ts`、`Canvas.tsx`、`nodeRegistry.ts`、`ModelPickers.tsx`/`agentThreadActions.ts` 中读图片配置的部分、i18n | 节点用模型自身选项；生成记录只写白标名；音视频节点 menu/connectMenu/creatable 全关 |
+| L3b | `src/features/batch-image-crop/**` | 批量补全走白标，`output_scope=BatchCrop`，`supports_edit` 精确放行 |
+| L5 | `settingsStore.ts`（文本字段）、`textPolishService.ts`、`textGenerationService.ts`、`TextGenerationNode`、`TextModelSelector`、`src/features/agent/**` 中模型/传输部分 | 自定义 fetch → `agent_chat_stream`；删除 `agentModelProbe.ts`、`agentModelCapabilities.ts`（能力来自目录） |
+| L6 | `tauri.conf.json`、`capabilities/*`、`Cargo.toml` features、`lib.rs` 旧注册、旧 provider/TOS/更新检查源码、日志目录与日志调用点、`scripts/check-white-label.mjs` | §4.9–4.10 |
+| G | 无代码 | 真 tranapi staging + 测试 Key 全链路；Sol 独立探针 |
 
-## 7. 风险与对策
+### 验收要点（正式卡片逐条展开为“输入 → 期望 → 证据”）
 
-- zntcode 分组 Key 能否跨分组：S1 先答；不行则模型 `group_code` 与 Key 分组必须一致（后台校验）。
-- Agent SSE 经 Channel 的吞吐与取消：L4 按块（非逐字节）发送，cancel 通过 request_id 表；S1 提供真实分片样例。
-- 节点改用模型级选项可能影响旧分镜流程：L3 覆盖 `StoryboardGenNode` 测试。
-- `commands/ai.rs` 2795 行：L1 先搬出文本命令，L2 只动图片部分，避免与 L4 冲突。
-- 控制面宕机：已登录员工在 access/route 过期前照常生图；过期后提示“服务暂不可用”，不清本地项目。
+- **S1**：两把不同分组 Key 交叉调用的真实状态码；302 无鉴权下载是否成功；200 内 error 帧是否出现。
+- **B1**：停用员工/停用企业/过期企业持**未过期 access** 调 runtime-config → 403；`adapters` 不含的、缺 Key 的模型不下发；改供应商地址或换/吊销 Key 后受影响模型 `route.revision` 变化，改展示名不变；吊销后同槽可重绑；改密后旧 refresh 401；DB 与日志 grep 明文 Key 为 0；备份 + 主密钥恢复后能解密。
+- **B2**：截图；保存模型不丢 `options`/`request_profile`；Key 只显示末 4 位。
+- **B3**：部署前后其它站点 curl 状态不变；`/healthz` 200；并发写入下备份 `PRAGMA integrity_check=ok`，文件 0600。
+- **L1**：10 个并发过期请求只 refresh 一次；refresh 途中登出，返回后不恢复会话；控制面 403 → 清会话 + 事件；`password_change_required` 不登出且阻止进项目页；`PublicSession`/`PublicModel` 序列化不含 `api_key`/`base_url`/`upstream_model_id`/`request_profile`（测试断言）；登录页中英文截图；图片节点下拉出现 mock 目录里的白标模型。
+- **L1b**：重启后静默恢复；refresh 401 → 钥匙串条目被删；登出 → 删。
+- **L2**：差异测试覆盖现有全部 zntcode 模型；同步/异步都只回本地路径；种入带 `tEXt`/EXIF 标记的图，落盘与导出均已剥离，文件名无上游标识；跨 origin 302 不带 `x-api-key`/`x-goog-api-key`/extra 头（mockito 两个 origin）；下载失败不记成功；`BatchCrop` 产物在 `upsert_project_record` 后仍在；revision 变化后续查以 `route_changed` 结束且不重复提交；SQLite/日志 grep 哨兵 Key 与域名为 0。
+- **L3a**：不支持编辑的模型连参考图时不可提交；仅 1:1 的模型只给 1:1；`getConnectMenuNodeTypes` 与 agent creatable 表无音视频节点；`settings-storage` 无 apiKey/baseUrl；生成记录与复制报告只含白标名。
+- **L3b**：`supports_edit=false` 的模型被拦截；补全只改目标区；结果在项目保存后不丢。
+- **L4**：mock SSE 含上游 `model` 与 200 内 error 帧 → Chunk 内 `model` 已改写、错误转 `Failed{code}`；cancel 后上游连接关闭；跨分片的哨兵 Key/域名不出现在任何 Chunk；非 2xx → `Failed`。
+- **L5**：用真实 `createOpenAICompatible({fetch})` 接模拟 Channel（含跨分片中文 UTF-8 与 abort）跑通工具循环与 `ask_user` 回填；Stop 中止流；`supports_vision=false` 时隐藏 `view_images`；`agent_messages.metadata_json` 无上游模型名。
+- **L6**：正式包 F12 无反应；`invoke('list_models')`、`invoke('set_api_key')` 报未知命令；打包产物导入图片、生图预览无 CSP 报错；白标扫描对种入标记的样本报错、对干净构建（二进制 `strings`、`dist/`）通过。
+- **G**：登录/改密/停用踢下线/热切换上游；注入上游 4xx/502 并复制错误报告；强杀后续查（含切路由）；对 `*.db*`、日志、导出图（`exiftool`/`strings`）扫描 0 命中；抓包确认图片流量不经 tranapi。
 
-## 8. 用户需要做的事（一次性清单）
+## 7. 风险
+
+- zntcode 分组 Key 能否跨分组：S1 答；不能则后台保存模型时校验 `group_code` 与 Key 分组匹配。
+- request_profile 推导不完整：差异测试兜底；未覆盖的旧模型名分支不得删除，必须先补画像。
+- Agent 流吞吐/取消：按块发送 + request_id 取消表；S1 提供真实分片样例。
+- L2 与 L4 同在 `commands/ai.rs`：按函数清单划界，lead 在派 L4 前核对。
+- 控制面宕机：在途任务用旧路由快照完成；新提交提示 `control_plane_unavailable`，不清本地项目。
+
+## 8. 用户一次性清单
 
 1. `luminae.wmj.lol` 加 A 记录 → `124.156.230.164`（B3 前）。
-2. 在 zntcode 后台给测试建一把小额度 Key（S1 与 G 用），放在本机环境变量，不发进聊天、不进仓库。
+2. zntcode 测试用小额度 Key，放本机环境变量，把变量名告诉 lead（S1 与 G 用）。
 
 ## 9. 已定
 
-会话持久化按 §4.3；目标系统 Windows + macOS；tranapi 私有仓库 `mailwmj/tranapi` 已建（2026-11-27）。
+见 `docs/agents/decisions.md`（2026-11-27）。
