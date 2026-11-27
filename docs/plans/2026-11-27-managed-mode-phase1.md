@@ -149,7 +149,8 @@ L1 会话+命令面+追踪弹 ─┬─ L1b 钥匙串持久化                  
 - 第二批（L1 合并后）：L1b、L2、L4、L3a 并行；B2 在 B1 后。
 - L1 额外做两件预备工作：把文本命令及其私有辅助、测试原样搬到 `commands/text.rs`（纯搬移）；注册已有但未注册的 `cancel_generate_image_job`。此后 L2 只改 `commands/ai.rs`，L4 只改 `commands/text.rs`。
 - 并行卡不共享文件：L1 配齐 `Cargo.toml` 依赖（reqwest `stream`、测试用 `mockito`；L1b 自己加加密依赖，同批其它卡不动 `Cargo.toml`）与 `lib.rs` 新命令注册；L2/L4 只改现有命令的函数体与签名、不动 `lib.rs`；旧命令注册的删除归 L6。
-- L3a → L3b → L5 → L6 顺序执行，可依次修改 `settingsStore.ts`。
+- L3a → L5 → L6 顺序执行，可依次修改 `settingsStore.ts`。L3b 已并入 L3a（删除图片 BYOK 字段会同时打断批量工具编译，必须同卡完成）。
+- 视频（2026-11-27 执行时定）：只隐藏节点与设置入口，视频代码与 `videoApis` 字段暂留（无 UI 可填），二期再做托管化；L6 清除其中的预设上游地址。
 
 | 卡 | 拥有的文件 | 要点 |
 |---|---|---|
