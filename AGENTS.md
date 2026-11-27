@@ -341,6 +341,10 @@ See `docs/agents/triage-labels.md`.
 This is a single-context repository. Read the root `CONTEXT.md` and relevant
 `docs/adr/` files when they exist. See `docs/agents/domain.md`.
 
+### 任务卡
+
+lead 以任务卡派工，派工配置见 `docs/agents/DISPATCH.md`，项目教训见 `docs/agents/lesson.md`，用户决策见 `docs/agents/decisions.md`。卡片的范围、验收和停止条件优先于本文件的一般约定。完成整张卡再回复；最后回复和报告按卡片 `[交付]` 执行。
+
 ---
 
 如与用户明确要求冲突，以用户要求优先；如与运行时安全冲突，以安全优先。

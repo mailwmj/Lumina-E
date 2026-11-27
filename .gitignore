@@ -72,3 +72,4 @@ rustup-init.exe
 
 # Superpowers skill workflow (local-only progress files)
 .superpowers/
+.reports/
