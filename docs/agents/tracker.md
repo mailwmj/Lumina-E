@@ -2,9 +2,11 @@
 
 ## 进行中（2026-11-27）
 
-- L1 会话层、S1 协议冒烟、B2 管理后台。
+- L1 会话层、B2 管理后台、B1.1 加固。
 
 ## 最近完成
+
+- S1 协议冒烟 → tranapi `main` `46cdba4`（报告 `spikes/protocol-report.md`；测试 Key 无文本模型，SSE 样例缺，L4 用 OpenAI 规范自造样例；响应头 `x-zntcode-node` 不得转发/记录）。
 
 - B1 tranapi 核心 → tranapi `main` `9614abf`（审 Carbon APPROVE、探针 Sol，均在 37be625）。
 
