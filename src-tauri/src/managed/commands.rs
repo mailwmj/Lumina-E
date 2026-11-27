@@ -1,0 +1,170 @@
+use crate::managed::state::ManagedState;
+use crate::managed::types::{
+    AgentStreamEvent, ManagedError, ManagedErrorCode, PublicModel, PublicSession,
+};
+use tauri::ipc::Channel;
+use tauri::State;
+
+#[tauri::command]
+pub async fn managed_login(
+    state: State<'_, ManagedState>,
+    username: String,
+    password: String,
+) -> Result<PublicSession, ManagedError> {
+    state.login(&username, &password).await
+}
+
+#[tauri::command]
+pub async fn managed_restore(
+    state: State<'_, ManagedState>,
+) -> Result<Option<PublicSession>, ManagedError> {
+    state.restore().await
+}
+
+#[tauri::command]
+pub async fn managed_session(
+    state: State<'_, ManagedState>,
+) -> Result<Option<PublicSession>, ManagedError> {
+    Ok(state.session())
+}
+
+#[tauri::command]
+pub async fn managed_logout(state: State<'_, ManagedState>) -> Result<(), ManagedError> {
+    state.logout().await
+}
+
+#[tauri::command]
+pub async fn managed_change_password(
+    state: State<'_, ManagedState>,
+    current_password: String,
+    new_password: String,
+) -> Result<PublicSession, ManagedError> {
+    state
+        .change_password(&current_password, &new_password)
+        .await
+}
+
+#[tauri::command]
+pub async fn managed_catalog(
+    state: State<'_, ManagedState>,
+) -> Result<Vec<PublicModel>, ManagedError> {
+    state.catalog().await
+}
+
+#[tauri::command]
+pub async fn agent_chat_stream(
+    request_id: String,
+    public_model_id: String,
+    body_json: String,
+    on_event: Channel<AgentStreamEvent>,
+) -> Result<(), ManagedError> {
+    let _ = (&request_id, &public_model_id, &body_json);
+    let _ = on_event.send(AgentStreamEvent::Failed {
+        error: ManagedError::non_retryable(ManagedErrorCode::UpstreamError),
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn agent_chat_cancel(request_id: String) -> Result<(), ManagedError> {
+    let _ = request_id;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::managed::types::Adapter;
+
+    #[tokio::test]
+    async fn restore_returns_none_and_missing_or_withdrawn_models_return_expected_errors() {
+        let mut server = mockito::Server::new_async().await;
+        let _login = server
+            .mock("POST", "/api/v1/client/auth/login")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                serde_json::json!({
+                    "access_token": "access-1",
+                    "access_expires_at": "2099-01-01T00:00:00Z",
+                    "refresh_token": "refresh-1",
+                    "refresh_expires_at": "2099-01-01T00:00:00Z",
+                    "account": {
+                        "user_id": "u-1",
+                        "username": "alice",
+                        "display_name": "Alice",
+                        "enterprise_name": "Acme",
+                        "must_change_password": false
+                    }
+                })
+                .to_string(),
+            )
+            .create_async()
+            .await;
+
+        let config_path = format!(
+            "/api/v1/client/runtime-config?adapters={}",
+            Adapter::query_value()
+        );
+        let _cfg_with_model = server
+            .mock("GET", config_path.as_str())
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                serde_json::json!({
+                    "config_version": 1,
+                    "ttl_seconds": 0,
+                    "models": [{
+                        "public_model_id": "studio-image-1",
+                        "display_name": "Studio Image",
+                        "capability": "image",
+                        "sort_order": 1,
+                        "route": {
+                            "revision": "rev-1",
+                            "adapter_type": "openai_image",
+                            "base_url": "https://upstream.invalid/v1",
+                            "auth_type": "bearer",
+                            "api_key": "test-key-SENTINEL-c3d4",
+                            "upstream_model_id": "upstream-model-SENTINEL-2",
+                            "extra_headers": {},
+                            "request_profile": {}
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let _cfg_empty = server
+            .mock("GET", config_path.as_str())
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                serde_json::json!({
+                    "config_version": 2,
+                    "ttl_seconds": 900,
+                    "models": []
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let state = ManagedState::with_base_url(server.url());
+        assert!(state.restore().await.expect("restore ok").is_none());
+
+        state.login("alice", "pass").await.expect("login ok");
+        let missing = state.route("nonexistent-model").await.unwrap_err();
+        assert_eq!(missing.code, ManagedErrorCode::ModelUnavailable);
+
+        // Next call refreshes config to empty models -> model withdrawn -> route_changed
+        let withdrawn = state
+            .route_for_poll("studio-image-1", "rev-1")
+            .await
+            .unwrap_err();
+        assert_eq!(withdrawn.code, ManagedErrorCode::RouteChanged);
+    }
+}
