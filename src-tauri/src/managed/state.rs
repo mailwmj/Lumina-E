@@ -58,7 +58,7 @@ impl Session {
 
 pub struct ManagedState {
     session: RwLock<Option<Session>>,
-    epoch: AtomicU64,
+    epoch: Arc<AtomicU64>,
     refresh_gate: tokio::sync::Mutex<()>,
     client: ControlPlaneClient,
     session_changed_sink: RwLock<Option<SessionChangedSink>>,
@@ -72,7 +72,7 @@ impl ManagedState {
     pub fn with_base_url(base_url: String) -> Self {
         Self {
             session: RwLock::new(None),
-            epoch: AtomicU64::new(0),
+            epoch: Arc::new(AtomicU64::new(0)),
             refresh_gate: tokio::sync::Mutex::new(()),
             client: ControlPlaneClient::new(base_url),
             session_changed_sink: RwLock::new(None),
@@ -135,6 +135,10 @@ impl ManagedState {
     /// Current session epoch. Incremented on every login, logout, forced clear, or password change.
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
+    }
+
+    pub fn epoch_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.epoch)
     }
 
     pub fn session(&self) -> Option<PublicSession> {

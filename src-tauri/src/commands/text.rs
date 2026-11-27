@@ -10,7 +10,7 @@ use crate::ai::error::{map_reqwest_error, map_upstream_http_error};
 use crate::ai::providers::image_input::load_local_reference_image;
 use crate::ai::build_route_headers;
 use crate::managed::agent_stream::{
-    map_in_body_upstream_error, resolve_chat_completions_url, TextRequestProfile,
+    map_in_body_upstream_error, resolve_chat_completions_url, RouteRedactor, TextRequestProfile,
 };
 use crate::managed::{Adapter, ManagedError, ManagedErrorCode, ManagedState, Route};
 
@@ -495,13 +495,16 @@ async fn execute_chat_completion(
         err
     })?;
 
+    let redactor = RouteRedactor::from_route(route);
+    let sanitized = redactor.redact_complete(&extracted);
+
     info!(
         request_id = request_id,
         stage = "done",
         status = status_u16,
         "managed text request completed"
     );
-    Ok(extracted)
+    Ok(sanitized)
 }
 
 pub(crate) async fn generate_text_with_state(
@@ -1217,6 +1220,241 @@ mod tests {
         let _ = std::fs::remove_file(&png_path);
         assert_no_sentinels(&output_bytes, "text command outputs and errors");
         assert_no_sentinels(&capture.snapshot(), "text command tracing logs");
+    }
+
+    // Fix #1 (text returns): polish_text and generate_text redact route api_key and base_url host (case-insensitive)
+    #[tokio::test]
+    async fn text_commands_redact_route_api_key_and_base_url_host_in_returned_text() {
+        let mut cp_server = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let upstream_port = url::Url::parse(&upstream.url()).unwrap().port().unwrap();
+        let host_base = format!("http://localhost:{upstream_port}/v1");
+
+        let reply_with_secrets = format!(
+            "result key={} lower={} host=LoCaLhOsT host2=localhost",
+            SENTINEL_KEY.to_ascii_uppercase(),
+            SENTINEL_KEY
+        );
+
+        let m_polish = upstream
+            .mock("POST", "/v1/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "id": "tp",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": SENTINEL_UPSTREAM_MODEL,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": reply_with_secrets}}]
+                })
+                .to_string(),
+            )
+            .expect(2)
+            .create_async()
+            .await;
+
+        let state = setup_managed_state(
+            &mut cp_server,
+            json!([{
+                "public_model_id": "studio-text-redact",
+                "display_name": "Studio Text",
+                "capability": "text",
+                "sort_order": 1,
+                "route": {
+                    "revision": "rev-redact",
+                    "adapter_type": "openai_chat",
+                    "base_url": host_base,
+                    "auth_type": "bearer",
+                    "api_key": SENTINEL_KEY,
+                    "upstream_model_id": SENTINEL_UPSTREAM_MODEL,
+                    "extra_headers": {},
+                    "request_profile": {}
+                }
+            }]),
+        )
+        .await;
+
+        let p = polish_text_with_state(
+            &state,
+            PolishTextRequest {
+                public_model_id: "studio-text-redact".to_string(),
+                text: "cat".to_string(),
+                image_paths: None,
+                custom_prompt: None,
+                video_duration: None,
+                video_resolution: None,
+                video_aspect_ratio: None,
+                video_shot_type: None,
+                video_shot_size: None,
+                video_angle: None,
+                video_camera_movement: None,
+                video_camera_speed: None,
+                is_video_frame: None,
+                prompt_type: Some("image".to_string()),
+                reasoning_effort: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(p, "result key=*** lower=*** host=*** host2=***");
+
+        let g = generate_text_with_state(
+            &state,
+            GenerateTextRequest {
+                public_model_id: "studio-text-redact".to_string(),
+                text: "cat".to_string(),
+                image_paths: None,
+                reasoning_effort: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(g, "result key=*** lower=*** host=*** host2=***");
+        m_polish.assert_async().await;
+    }
+
+    // Fix #8 (Carbon): full Matcher::Json matrix for polish_text across 3 reasoning_param profiles x 0/1/2 reference images
+    #[tokio::test]
+    async fn polish_text_full_json_matrix_across_reasoning_profiles_and_reference_image_counts() {
+        let mut cp_server = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+
+        let (png1_path, png1_bytes) = write_temp_png(10, 20, 30);
+        let (png2_path, png2_bytes) = write_temp_png(40, 50, 60);
+        let data_url1 = format!("data:image/png;base64,{}", STANDARD.encode(&png1_bytes));
+        let data_url2 = format!("data:image/png;base64,{}", STANDARD.encode(&png2_bytes));
+
+        let profiles = [
+            ("polish-effort", "reasoning_effort"),
+            ("polish-thinking", "thinking"),
+            ("polish-none", "none"),
+        ];
+
+        let state = setup_managed_state(
+            &mut cp_server,
+            Value::Array(
+                profiles
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, (id, rp))| {
+                        json!({
+                            "public_model_id": id,
+                            "display_name": id,
+                            "capability": "text",
+                            "sort_order": idx + 1,
+                            "route": {
+                                "revision": format!("rev-m-{idx}"),
+                                "adapter_type": "openai_chat",
+                                "base_url": format!("{}/{id}/v1", upstream.url()),
+                                "auth_type": "bearer",
+                                "api_key": SENTINEL_KEY,
+                                "upstream_model_id": SENTINEL_UPSTREAM_MODEL,
+                                "extra_headers": {},
+                                "request_profile": { "reasoning_param": rp }
+                            }
+                        })
+                    })
+                    .collect(),
+            ),
+        )
+        .await;
+
+        for (id, rp) in profiles {
+            for img_count in [0usize, 1, 2] {
+                let (image_paths, user_content) = match img_count {
+                    0 => (None, json!("请润色这个提示词：原始文本")),
+                    1 => (
+                        Some(vec![png1_path.to_string_lossy().into_owned()]),
+                        json!([
+                            { "type": "image_url", "image_url": { "url": data_url1 } },
+                            { "type": "text", "text": "请根据参考图片润色这个提示词：原始文本\n\n参考图片已提供。" }
+                        ]),
+                    ),
+                    2 => (
+                        Some(vec![
+                            png1_path.to_string_lossy().into_owned(),
+                            png2_path.to_string_lossy().into_owned(),
+                        ]),
+                        json!([
+                            { "type": "image_url", "image_url": { "url": data_url1 } },
+                            { "type": "image_url", "image_url": { "url": data_url2 } },
+                            { "type": "text", "text": "请根据参考图片润色这个提示词：原始文本\n\n参考图片已提供。" }
+                        ]),
+                    ),
+                    _ => unreachable!(),
+                };
+
+                let mut expected_body = json!({
+                    "model": SENTINEL_UPSTREAM_MODEL,
+                    "stream": false,
+                    "messages": [
+                        { "role": "system", "content": BACKUP_TEXT_POLISH_TEMPLATE },
+                        { "role": "user", "content": user_content }
+                    ]
+                });
+                match rp {
+                    "reasoning_effort" => {
+                        expected_body["reasoning_effort"] = json!("high");
+                    }
+                    "thinking" => {
+                        expected_body["reasoning_effort"] = json!("high");
+                        expected_body["thinking"] = json!({ "type": "enabled" });
+                    }
+                    "none" => {}
+                    _ => unreachable!(),
+                }
+
+                let path = format!("/{id}/v1/chat/completions");
+                let mock = upstream
+                    .mock("POST", path.as_str())
+                    .match_body(mockito::Matcher::Json(expected_body))
+                    .with_status(200)
+                    .with_header("content-type", "application/json")
+                    .with_body(
+                        json!({
+                            "id": format!("m-{id}-{img_count}"),
+                            "object": "chat.completion",
+                            "created": 1,
+                            "model": SENTINEL_UPSTREAM_MODEL,
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": format!("ok-{rp}-{img_count}")}}]
+                        })
+                        .to_string(),
+                    )
+                    .expect(1)
+                    .create_async()
+                    .await;
+
+                let out = polish_text_with_state(
+                    &state,
+                    PolishTextRequest {
+                        public_model_id: id.to_string(),
+                        text: "原始文本".to_string(),
+                        image_paths,
+                        custom_prompt: None,
+                        video_duration: None,
+                        video_resolution: None,
+                        video_aspect_ratio: None,
+                        video_shot_type: None,
+                        video_shot_size: None,
+                        video_angle: None,
+                        video_camera_movement: None,
+                        video_camera_speed: None,
+                        is_video_frame: None,
+                        prompt_type: Some("image".to_string()),
+                        reasoning_effort: Some("high".to_string()),
+                    },
+                )
+                .await
+                .unwrap();
+
+                mock.assert_async().await;
+                assert_eq!(out, format!("ok-{rp}-{img_count}"));
+            }
+        }
+
+        let _ = std::fs::remove_file(&png1_path);
+        let _ = std::fs::remove_file(&png2_path);
     }
 
     fn regex_escape_literal(s: &str) -> String {

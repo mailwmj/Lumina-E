@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 use tokio::task::AbortHandle;
 use tracing::instrument::WithSubscriber;
 use tracing::{info, warn};
-use url::Url;
+use url::{Host, Url};
 
 use crate::ai::error::{map_reqwest_error, map_upstream_http_error};
 use crate::ai::{build_route_headers, resolve_route_path};
@@ -24,6 +24,23 @@ const MAX_SSE_LINE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SSE_PENDING_DATA_BYTES: usize = 4 * 1024 * 1024;
 
 const ALLOWED_TOP_LEVEL_FIELDS: [&str; 5] = ["id", "object", "created", "choices", "usage"];
+
+const ALLOWED_OUTBOUND_FIELDS: [&str; 14] = [
+    "messages",
+    "tools",
+    "tool_choice",
+    "stream",
+    "temperature",
+    "top_p",
+    "max_tokens",
+    "max_completion_tokens",
+    "stop",
+    "response_format",
+    "seed",
+    "n",
+    "presence_penalty",
+    "frequency_penalty",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +72,9 @@ impl TextRequestProfile {
     }
 
     pub fn apply_to_chat_body(&self, body: &mut Map<String, Value>) {
+        // Non-standard top-level `reasoning` is stripped in all profile modes.
+        body.remove("reasoning");
+
         match self.reasoning_param {
             ReasoningParam::ReasoningEffort => {
                 body.remove("thinking");
@@ -82,7 +102,376 @@ impl TextRequestProfile {
             ReasoningParam::None => {
                 body.remove("reasoning_effort");
                 body.remove("thinking");
-                body.remove("reasoning");
+            }
+        }
+    }
+}
+
+/// Redacts route-level sensitive values (`api_key` and `base_url` host, case-insensitive)
+/// to `***` across single-shot and cross-frame streaming text.
+#[derive(Debug, Clone, Default)]
+pub struct RouteRedactor {
+    /// Non-empty ASCII-lowercased needles, deduplicated and sorted longest-first.
+    needles: Vec<String>,
+}
+
+impl RouteRedactor {
+    pub fn from_route(route: &Route) -> Self {
+        let mut needles = Vec::new();
+        let api_key = route.api_key.expose();
+        if !api_key.is_empty() {
+            needles.push(api_key.to_ascii_lowercase());
+        }
+        match route.base_url.host() {
+            Some(Host::Domain(domain)) => {
+                let trimmed = domain.trim();
+                if !trimmed.is_empty() {
+                    needles.push(trimmed.to_ascii_lowercase());
+                }
+            }
+            Some(Host::Ipv4(ip)) if !ip.is_loopback() => {
+                needles.push(ip.to_string());
+            }
+            Some(Host::Ipv6(ip)) if !ip.is_loopback() => {
+                needles.push(ip.to_string());
+                needles.push(format!("[{ip}]"));
+            }
+            _ => {}
+        }
+        needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        needles.dedup();
+        Self { needles }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.needles.is_empty()
+    }
+
+    fn redact_with_last_mark(&self, input: &str) -> (String, usize) {
+        if self.needles.is_empty() || input.is_empty() {
+            return (input.to_string(), 0);
+        }
+
+        let lower = input.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
+        let mut out = String::with_capacity(input.len());
+        let mut i = 0usize;
+        let mut last_replacement_end = 0usize;
+
+        while i < bytes.len() {
+            let mut matched_len = 0usize;
+            for needle in &self.needles {
+                if bytes[i..].starts_with(needle.as_bytes()) {
+                    matched_len = needle.len();
+                    break;
+                }
+            }
+            if matched_len > 0 {
+                out.push_str("***");
+                last_replacement_end = out.len();
+                i += matched_len;
+            } else {
+                let ch = input[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+
+        (out, last_replacement_end)
+    }
+
+    pub fn redact_complete(&self, input: &str) -> String {
+        self.redact_with_last_mark(input).0
+    }
+
+    fn longest_prefix_overlap(&self, tail: &str) -> usize {
+        if tail.is_empty() || self.needles.is_empty() {
+            return 0;
+        }
+        let lower = tail.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
+        let max_len = self
+            .needles
+            .iter()
+            .map(|n| n.len().saturating_sub(1))
+            .max()
+            .unwrap_or(0)
+            .min(bytes.len());
+
+        for len in (1..=max_len).rev() {
+            let start = bytes.len() - len;
+            if !tail.is_char_boundary(start) {
+                continue;
+            }
+            let suffix = &bytes[start..];
+            if self
+                .needles
+                .iter()
+                .any(|needle| needle.len() > len && needle.as_bytes().starts_with(suffix))
+            {
+                return len;
+            }
+        }
+        0
+    }
+
+    pub fn redact_json_strings(&self, value: &mut Value) {
+        if self.needles.is_empty() {
+            return;
+        }
+        match value {
+            Value::String(s) => {
+                *s = self.redact_complete(s);
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.redact_json_strings(item);
+                }
+            }
+            Value::Object(map) => {
+                for val in map.values_mut() {
+                    self.redact_json_strings(val);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum StreamDeltaField {
+    Content,
+    ReasoningContent,
+    ToolCallArguments,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct StreamFieldKey {
+    choice_index: u64,
+    field: StreamDeltaField,
+    tool_call_index: Option<u64>,
+}
+
+struct StreamingChoiceRedactor {
+    redactor: RouteRedactor,
+    buffers: BTreeMap<StreamFieldKey, String>,
+}
+
+impl StreamingChoiceRedactor {
+    fn new(redactor: RouteRedactor) -> Self {
+        Self {
+            redactor,
+            buffers: BTreeMap::new(),
+        }
+    }
+
+    fn push_field(&mut self, key: StreamFieldKey, fragment: &str) -> String {
+        if self.redactor.is_empty() {
+            return fragment.to_string();
+        }
+        let mut combined = self.buffers.remove(&key).unwrap_or_default();
+        combined.push_str(fragment);
+        let (replaced, last_mark_end) = self.redactor.redact_with_last_mark(&combined);
+        let holdback = self
+            .redactor
+            .longest_prefix_overlap(&replaced[last_mark_end..]);
+        let split = replaced.len() - holdback;
+        if holdback > 0 {
+            self.buffers.insert(key, replaced[split..].to_string());
+        }
+        replaced[..split].to_string()
+    }
+
+    fn redact_sse_choices(&mut self, sanitized: &mut Value) {
+        if self.redactor.is_empty() {
+            return;
+        }
+        let Some(choices) = sanitized.get_mut("choices").and_then(Value::as_array_mut) else {
+            return;
+        };
+
+        for (pos, choice) in choices.iter_mut().enumerate() {
+            let Some(choice_obj) = choice.as_object_mut() else {
+                continue;
+            };
+            let choice_index = choice_obj
+                .get("index")
+                .and_then(Value::as_u64)
+                .unwrap_or(pos as u64);
+            let is_finished = choice_obj
+                .get("finish_reason")
+                .is_some_and(|v| !v.is_null());
+
+            if let Some(delta_obj) = choice_obj.get_mut("delta").and_then(Value::as_object_mut) {
+                if let Some(Value::String(s)) = delta_obj.get_mut("content") {
+                    let key = StreamFieldKey {
+                        choice_index,
+                        field: StreamDeltaField::Content,
+                        tool_call_index: None,
+                    };
+                    *s = self.push_field(key, s);
+                }
+                if let Some(Value::String(s)) = delta_obj.get_mut("reasoning_content") {
+                    let key = StreamFieldKey {
+                        choice_index,
+                        field: StreamDeltaField::ReasoningContent,
+                        tool_call_index: None,
+                    };
+                    *s = self.push_field(key, s);
+                }
+                if let Some(Value::Array(tool_calls)) = delta_obj.get_mut("tool_calls") {
+                    for (tc_pos, tc) in tool_calls.iter_mut().enumerate() {
+                        let Some(tc_obj) = tc.as_object_mut() else {
+                            continue;
+                        };
+                        let tc_index = tc_obj
+                            .get("index")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(tc_pos as u64);
+                        if let Some(func_obj) =
+                            tc_obj.get_mut("function").and_then(Value::as_object_mut)
+                        {
+                            if let Some(Value::String(args)) = func_obj.get_mut("arguments") {
+                                let key = StreamFieldKey {
+                                    choice_index,
+                                    field: StreamDeltaField::ToolCallArguments,
+                                    tool_call_index: Some(tc_index),
+                                };
+                                *args = self.push_field(key, args);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if is_finished {
+                self.flush_choice_into(choice_index, choice_obj);
+            }
+        }
+    }
+
+    fn flush_choice_into(&mut self, choice_index: u64, choice_obj: &mut Map<String, Value>) {
+        let keys: Vec<StreamFieldKey> = self
+            .buffers
+            .keys()
+            .copied()
+            .filter(|k| k.choice_index == choice_index)
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let delta_val = choice_obj
+            .entry("delta".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Some(delta_obj) = delta_val.as_object_mut() else {
+            return;
+        };
+
+        for key in keys {
+            let Some(tail) = self.buffers.remove(&key) else {
+                continue;
+            };
+            if tail.is_empty() {
+                continue;
+            }
+            let clean_tail = self.redactor.redact_complete(&tail);
+            append_flushed_tail_to_delta(delta_obj, key, &clean_tail);
+        }
+    }
+
+    fn flush_remaining_as_frame(&mut self, public_model_id: &str) -> Option<Value> {
+        if self.buffers.is_empty() {
+            return None;
+        }
+        let remaining = std::mem::take(&mut self.buffers);
+        let mut by_choice: BTreeMap<u64, Map<String, Value>> = BTreeMap::new();
+        for (key, tail) in remaining {
+            if tail.is_empty() {
+                continue;
+            }
+            let clean_tail = self.redactor.redact_complete(&tail);
+            let delta_obj = by_choice.entry(key.choice_index).or_default();
+            append_flushed_tail_to_delta(delta_obj, key, &clean_tail);
+        }
+        if by_choice.is_empty() {
+            return None;
+        }
+
+        let choices: Vec<Value> = by_choice
+            .into_iter()
+            .map(|(choice_index, delta_obj)| {
+                json!({
+                    "index": choice_index,
+                    "delta": Value::Object(delta_obj),
+                    "finish_reason": Value::Null
+                })
+            })
+            .collect();
+        Some(json!({
+            "object": "chat.completion.chunk",
+            "model": public_model_id,
+            "choices": choices
+        }))
+    }
+
+    fn clear(&mut self) {
+        self.buffers.clear();
+    }
+}
+
+fn append_flushed_tail_to_delta(
+    delta_obj: &mut Map<String, Value>,
+    key: StreamFieldKey,
+    tail: &str,
+) {
+    match key.field {
+        StreamDeltaField::Content => match delta_obj.get_mut("content") {
+            Some(Value::String(existing)) => existing.push_str(tail),
+            _ => {
+                delta_obj.insert("content".to_string(), Value::String(tail.to_string()));
+            }
+        },
+        StreamDeltaField::ReasoningContent => match delta_obj.get_mut("reasoning_content") {
+            Some(Value::String(existing)) => existing.push_str(tail),
+            _ => {
+                delta_obj.insert(
+                    "reasoning_content".to_string(),
+                    Value::String(tail.to_string()),
+                );
+            }
+        },
+        StreamDeltaField::ToolCallArguments => {
+            let tc_index = key.tool_call_index.unwrap_or(0);
+            let calls_val = delta_obj
+                .entry("tool_calls".to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(calls) = calls_val.as_array_mut() {
+                if let Some(existing_tc) = calls.iter_mut().find(|tc| {
+                    tc.get("index")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|idx| idx == tc_index)
+                }) {
+                    if let Some(func_obj) = existing_tc
+                        .as_object_mut()
+                        .and_then(|o| o.get_mut("function"))
+                        .and_then(Value::as_object_mut)
+                    {
+                        match func_obj.get_mut("arguments") {
+                            Some(Value::String(existing)) => existing.push_str(tail),
+                            _ => {
+                                func_obj.insert(
+                                    "arguments".to_string(),
+                                    Value::String(tail.to_string()),
+                                );
+                            }
+                        }
+                        return;
+                    }
+                }
+                calls.push(json!({
+                    "index": tc_index,
+                    "function": { "arguments": tail }
+                }));
             }
         }
     }
@@ -149,6 +538,16 @@ fn is_event_stream(content_type: Option<&str>) -> bool {
         .is_some_and(|mime| mime.eq_ignore_ascii_case("text/event-stream"))
 }
 
+fn is_json_content_type(content_type: Option<&str>) -> bool {
+    content_type
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        .is_some_and(|mime| {
+            let lower = mime.to_ascii_lowercase();
+            lower == "application/json" || lower.ends_with("+json")
+        })
+}
+
 struct SseStepOutcome {
     output_batch: String,
     done: bool,
@@ -158,19 +557,21 @@ struct SseStepOutcome {
 struct SseProcessor {
     public_model_id: String,
     raw_buf: Vec<u8>,
-    pending_data: Vec<String>,
-    pending_data_bytes: usize,
-    current_event_is_error: bool,
+    event_data_lines: Vec<String>,
+    event_data_bytes: usize,
+    event_is_error: bool,
+    choice_redactor: StreamingChoiceRedactor,
 }
 
 impl SseProcessor {
-    fn new(public_model_id: String) -> Self {
+    fn new(public_model_id: String, redactor: RouteRedactor) -> Self {
         Self {
             public_model_id,
             raw_buf: Vec::new(),
-            pending_data: Vec::new(),
-            pending_data_bytes: 0,
-            current_event_is_error: false,
+            event_data_lines: Vec::new(),
+            event_data_bytes: 0,
+            event_is_error: false,
+            choice_redactor: StreamingChoiceRedactor::new(redactor),
         }
     }
 
@@ -182,6 +583,7 @@ impl SseProcessor {
         };
 
         if self.raw_buf.len().saturating_add(bytes.len()) > MAX_SSE_LINE_BUFFER_BYTES {
+            self.choice_redactor.clear();
             outcome.error = Some(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
             return outcome;
         }
@@ -198,6 +600,7 @@ impl SseProcessor {
             start = nl_pos + 1;
 
             let Ok(line) = std::str::from_utf8(line_bytes) else {
+                self.choice_redactor.clear();
                 outcome.error = Some(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
                 self.raw_buf.clear();
                 return outcome;
@@ -237,6 +640,7 @@ impl SseProcessor {
                     }
                 }
                 Err(_) => {
+                    self.choice_redactor.clear();
                     outcome.error =
                         Some(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
                     return outcome;
@@ -244,19 +648,20 @@ impl SseProcessor {
             }
         }
 
-        if !self.pending_data.is_empty() {
-            self.flush_pending_data(&mut outcome);
+        if !self.event_data_lines.is_empty() || self.event_is_error {
+            self.dispatch_event(&mut outcome);
+            if outcome.done || outcome.error.is_some() {
+                return outcome;
+            }
         }
 
+        self.emit_remaining_redactor_tails(&mut outcome);
         outcome
     }
 
     fn process_line(&mut self, line: &str, outcome: &mut SseStepOutcome) {
         if line.is_empty() {
-            if !self.pending_data.is_empty() {
-                self.flush_pending_data(outcome);
-            }
-            self.current_event_is_error = false;
+            self.dispatch_event(outcome);
             return;
         }
 
@@ -265,67 +670,99 @@ impl SseProcessor {
         }
 
         if let Some(event_name) = line.strip_prefix("event:") {
-            self.current_event_is_error = event_name.trim().eq_ignore_ascii_case("error");
+            self.event_is_error = event_name.trim().eq_ignore_ascii_case("error");
             return;
         }
 
         if let Some(raw_data) = line.strip_prefix("data:") {
-            let payload = raw_data.strip_prefix(' ').unwrap_or(raw_data).trim();
-            if payload.is_empty() {
-                return;
-            }
-
-            if self.pending_data.is_empty() {
-                if payload == "[DONE]" {
-                    outcome.output_batch.push_str("data: [DONE]\n\n");
-                    outcome.done = true;
-                    return;
-                }
-
-                if let Ok(parsed) = serde_json::from_str::<Value>(payload) {
-                    self.handle_parsed_frame(parsed, outcome);
-                    return;
-                }
-            }
-
-            if self.pending_data_bytes.saturating_add(payload.len()) > MAX_SSE_PENDING_DATA_BYTES {
+            let value = raw_data.strip_prefix(' ').unwrap_or(raw_data);
+            if self.event_data_bytes.saturating_add(value.len()) > MAX_SSE_PENDING_DATA_BYTES {
+                self.choice_redactor.clear();
+                self.event_data_lines.clear();
+                self.event_data_bytes = 0;
+                self.event_is_error = false;
                 outcome.error = Some(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
                 return;
             }
-            self.pending_data_bytes += payload.len();
-            self.pending_data.push(payload.to_string());
+            self.event_data_bytes += value.len();
+            self.event_data_lines.push(value.to_string());
         }
     }
 
-    fn flush_pending_data(&mut self, outcome: &mut SseStepOutcome) {
-        let joined = self.pending_data.join("\n");
-        self.pending_data.clear();
-        self.pending_data_bytes = 0;
+    fn dispatch_event(&mut self, outcome: &mut SseStepOutcome) {
+        let data_lines = std::mem::take(&mut self.event_data_lines);
+        self.event_data_bytes = 0;
+        let is_error = std::mem::replace(&mut self.event_is_error, false);
 
+        let joined = data_lines.join("\n");
         let trimmed = joined.trim();
         if trimmed.is_empty() {
+            if is_error {
+                self.choice_redactor.clear();
+                outcome.error = Some(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
+            }
             return;
         }
+
         if trimmed == "[DONE]" {
+            if is_error {
+                self.choice_redactor.clear();
+                outcome.error = Some(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
+                return;
+            }
+            self.emit_remaining_redactor_tails(outcome);
+            if outcome.error.is_some() {
+                return;
+            }
             outcome.output_batch.push_str("data: [DONE]\n\n");
             outcome.done = true;
             return;
         }
-        match serde_json::from_str::<Value>(trimmed) {
-            Ok(parsed) => self.handle_parsed_frame(parsed, outcome),
+
+        let parsed = match serde_json::from_str::<Value>(trimmed) {
+            Ok(value) => value,
             Err(_) => {
+                self.choice_redactor.clear();
                 outcome.error = Some(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
+                return;
+            }
+        };
+
+        if is_error {
+            self.choice_redactor.clear();
+            outcome.error = Some(map_in_body_upstream_error(&parsed));
+            return;
+        }
+
+        match sanitize_chat_completion_value(parsed, &self.public_model_id) {
+            Ok(mut sanitized) => {
+                self.choice_redactor.redact_sse_choices(&mut sanitized);
+                match serde_json::to_string(&sanitized) {
+                    Ok(serialized) => {
+                        outcome.output_batch.push_str("data: ");
+                        outcome.output_batch.push_str(&serialized);
+                        outcome.output_batch.push_str("\n\n");
+                    }
+                    Err(_) => {
+                        self.choice_redactor.clear();
+                        outcome.error =
+                            Some(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
+                    }
+                }
+            }
+            Err(err) => {
+                self.choice_redactor.clear();
+                outcome.error = Some(err);
             }
         }
     }
 
-    fn handle_parsed_frame(&mut self, parsed: Value, outcome: &mut SseStepOutcome) {
-        if self.current_event_is_error {
-            outcome.error = Some(map_in_body_upstream_error(&parsed));
-            return;
-        }
-        match sanitize_chat_completion_value(parsed, &self.public_model_id) {
-            Ok(sanitized) => match serde_json::to_string(&sanitized) {
+    fn emit_remaining_redactor_tails(&mut self, outcome: &mut SseStepOutcome) {
+        if let Some(flush_frame) = self
+            .choice_redactor
+            .flush_remaining_as_frame(&self.public_model_id)
+        {
+            match serde_json::to_string(&flush_frame) {
                 Ok(serialized) => {
                     outcome.output_batch.push_str("data: ");
                     outcome.output_batch.push_str(&serialized);
@@ -335,9 +772,6 @@ impl SseProcessor {
                     outcome.error =
                         Some(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
                 }
-            },
-            Err(err) => {
-                outcome.error = Some(err);
             }
         }
     }
@@ -350,10 +784,12 @@ struct EmitterInner {
 
 struct StreamEmitter {
     inner: Mutex<EmitterInner>,
+    epoch_handle: Arc<AtomicU64>,
+    start_epoch: u64,
 }
 
 impl StreamEmitter {
-    fn new<F>(sink: F) -> Self
+    fn new<F>(sink: F, epoch_handle: Arc<AtomicU64>, start_epoch: u64) -> Self
     where
         F: FnMut(AgentStreamEvent) -> bool + Send + 'static,
     {
@@ -362,12 +798,25 @@ impl StreamEmitter {
                 sink: Box::new(sink),
                 closed: false,
             }),
+            epoch_handle,
+            start_epoch,
         }
+    }
+
+    fn epoch_changed(&self) -> bool {
+        self.epoch_handle.load(Ordering::SeqCst) != self.start_epoch
     }
 
     fn emit_non_terminal(&self, event: AgentStreamEvent) -> bool {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.closed {
+            return false;
+        }
+        if self.epoch_changed() {
+            guard.closed = true;
+            let _ = (guard.sink)(AgentStreamEvent::Failed {
+                error: ManagedError::non_retryable(ManagedErrorCode::AuthExpired),
+            });
             return false;
         }
         if !(guard.sink)(event) {
@@ -383,15 +832,41 @@ impl StreamEmitter {
             return false;
         }
         guard.closed = true;
+        let final_event = if matches!(event, AgentStreamEvent::End) && self.epoch_changed() {
+            AgentStreamEvent::Failed {
+                error: ManagedError::non_retryable(ManagedErrorCode::AuthExpired),
+            }
+        } else {
+            event
+        };
+        let _ = (guard.sink)(final_event);
+        true
+    }
+
+    fn emit_terminal_unconditional(&self, event: AgentStreamEvent) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.closed {
+            return false;
+        }
+        guard.closed = true;
         let _ = (guard.sink)(event);
         true
     }
 }
 
+enum StreamState {
+    Resolving {
+        emitter: Arc<StreamEmitter>,
+    },
+    Running {
+        abort_handle: AbortHandle,
+        emitter: Arc<StreamEmitter>,
+    },
+}
+
 struct ActiveStream {
     token: u64,
-    abort_handle: AbortHandle,
-    emitter: Arc<StreamEmitter>,
+    state: StreamState,
 }
 
 static NEXT_STREAM_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -404,9 +879,22 @@ fn active_streams() -> &'static Mutex<HashMap<String, ActiveStream>> {
 struct ActiveStreamGuard {
     request_id: String,
     token: u64,
+    armed: bool,
 }
 
 impl ActiveStreamGuard {
+    fn new(request_id: String, token: u64) -> Self {
+        Self {
+            request_id,
+            token,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
     fn remove_now(&self) {
         let mut guard = active_streams().lock().unwrap_or_else(|e| e.into_inner());
         if guard
@@ -420,7 +908,9 @@ impl ActiveStreamGuard {
 
 impl Drop for ActiveStreamGuard {
     fn drop(&mut self) {
-        self.remove_now();
+        if self.armed {
+            self.remove_now();
+        }
     }
 }
 
@@ -433,22 +923,59 @@ fn build_streaming_client() -> Result<reqwest::Client, ManagedError> {
         .map_err(|_| ManagedError::retryable(ManagedErrorCode::UpstreamError))
 }
 
-fn prepare_upstream_body(body_json: &str, route: &Route) -> Result<Value, ManagedError> {
+fn parse_request_body_object(body_json: &str) -> Result<Map<String, Value>, ManagedError> {
     let parsed: Value = serde_json::from_str(body_json)
         .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::InvalidInput))?;
-    let Value::Object(mut obj) = parsed else {
-        return Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
-    };
+    match parsed {
+        Value::Object(obj) => Ok(obj),
+        _ => Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput)),
+    }
+}
 
-    obj.insert(
+fn prepare_upstream_body(mut incoming: Map<String, Value>, route: &Route) -> Value {
+    let mut outbound = Map::with_capacity(ALLOWED_OUTBOUND_FIELDS.len() + 3);
+    outbound.insert(
         "model".to_string(),
         Value::String(route.upstream_model_id.clone()),
     );
+
+    for key in ALLOWED_OUTBOUND_FIELDS {
+        if let Some(value) = incoming.remove(key) {
+            outbound.insert(key.to_string(), value);
+        }
+    }
+
+    if let Some(Value::Object(mut opts)) = incoming.remove("stream_options") {
+        if let Some(include_usage) = opts.remove("include_usage") {
+            let mut filtered = Map::with_capacity(1);
+            filtered.insert("include_usage".to_string(), include_usage);
+            outbound.insert("stream_options".to_string(), Value::Object(filtered));
+        }
+    }
+
+    if let Some(effort) = incoming.remove("reasoning_effort") {
+        outbound.insert("reasoning_effort".to_string(), effort);
+    }
+
     let profile = TextRequestProfile::from_route_value(&route.request_profile);
-    profile.apply_to_chat_body(&mut obj);
-    Ok(Value::Object(obj))
+    profile.apply_to_chat_body(&mut outbound);
+    Value::Object(outbound)
 }
 
+fn abort_on_epoch_change(request_id: &str, guard: &ActiveStreamGuard, emitter: &StreamEmitter) {
+    warn!(
+        request_id = request_id,
+        stage = "session_epoch",
+        code = ManagedErrorCode::AuthExpired.as_str(),
+        "agent chat stream aborted due to session epoch change"
+    );
+    guard.remove_now();
+    emitter.emit_terminal_unconditional(AgentStreamEvent::Failed {
+        error: ManagedError::non_retryable(ManagedErrorCode::AuthExpired),
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_stream_task(
     request_id: String,
     token: u64,
@@ -456,12 +983,17 @@ async fn run_stream_task(
     endpoint: Url,
     headers: reqwest::header::HeaderMap,
     request_body: Value,
+    redactor: RouteRedactor,
+    epoch_handle: Arc<AtomicU64>,
+    start_epoch: u64,
     emitter: Arc<StreamEmitter>,
 ) {
-    let guard = ActiveStreamGuard {
-        request_id: request_id.clone(),
-        token,
-    };
+    let guard = ActiveStreamGuard::new(request_id.clone(), token);
+
+    if epoch_handle.load(Ordering::SeqCst) != start_epoch {
+        abort_on_epoch_change(&request_id, &guard, &emitter);
+        return;
+    }
 
     info!(
         request_id = request_id.as_str(),
@@ -493,6 +1025,10 @@ async fn run_stream_task(
     {
         Ok(resp) => resp,
         Err(err) => {
+            if epoch_handle.load(Ordering::SeqCst) != start_epoch {
+                abort_on_epoch_change(&request_id, &guard, &emitter);
+                return;
+            }
             let mapped = map_reqwest_error(&err);
             warn!(
                 request_id = request_id.as_str(),
@@ -506,6 +1042,12 @@ async fn run_stream_task(
         }
     };
 
+    if epoch_handle.load(Ordering::SeqCst) != start_epoch {
+        drop(response);
+        abort_on_epoch_change(&request_id, &guard, &emitter);
+        return;
+    }
+
     let status = response.status();
     let status_u16 = status.as_u16();
     let raw_content_type = response
@@ -516,6 +1058,10 @@ async fn run_stream_task(
 
     if !status.is_success() {
         let raw_body = response.text().await.ok();
+        if epoch_handle.load(Ordering::SeqCst) != start_epoch {
+            abort_on_epoch_change(&request_id, &guard, &emitter);
+            return;
+        }
         let parsed_body = raw_body
             .as_deref()
             .and_then(|text| serde_json::from_str::<Value>(text).ok());
@@ -543,19 +1089,28 @@ async fn run_stream_task(
             status: status_u16,
             content_type: "text/event-stream; charset=utf-8".to_string(),
         }) {
+            drop(response);
+            guard.remove_now();
             return;
         }
 
-        let mut processor = SseProcessor::new(public_model_id);
+        let mut processor = SseProcessor::new(public_model_id, redactor);
         loop {
             match response.chunk().await {
                 Ok(Some(bytes)) => {
+                    if epoch_handle.load(Ordering::SeqCst) != start_epoch {
+                        drop(response);
+                        abort_on_epoch_change(&request_id, &guard, &emitter);
+                        return;
+                    }
                     let step = processor.push_bytes(&bytes);
                     if !step.output_batch.is_empty()
                         && !emitter.emit_non_terminal(AgentStreamEvent::Chunk {
                             text: step.output_batch,
                         })
                     {
+                        drop(response);
+                        guard.remove_now();
                         return;
                     }
                     if let Some(err) = step.error {
@@ -585,12 +1140,17 @@ async fn run_stream_task(
                     }
                 }
                 Ok(None) => {
+                    if epoch_handle.load(Ordering::SeqCst) != start_epoch {
+                        abort_on_epoch_change(&request_id, &guard, &emitter);
+                        return;
+                    }
                     let tail = processor.finish();
                     if !tail.output_batch.is_empty()
                         && !emitter.emit_non_terminal(AgentStreamEvent::Chunk {
                             text: tail.output_batch,
                         })
                     {
+                        guard.remove_now();
                         return;
                     }
                     if let Some(err) = tail.error {
@@ -616,6 +1176,11 @@ async fn run_stream_task(
                     return;
                 }
                 Err(err) => {
+                    if epoch_handle.load(Ordering::SeqCst) != start_epoch {
+                        drop(response);
+                        abort_on_epoch_change(&request_id, &guard, &emitter);
+                        return;
+                    }
                     let mapped = map_reqwest_error(&err);
                     warn!(
                         request_id = request_id.as_str(),
@@ -632,9 +1197,32 @@ async fn run_stream_task(
             }
         }
     } else {
+        // Emit Head immediately on declared JSON responses without waiting for the body.
+        let declared_json = is_json_content_type(raw_content_type.as_deref());
+        if declared_json {
+            info!(
+                request_id = request_id.as_str(),
+                stage = "head",
+                status = status_u16,
+                "agent chat non-stream head received"
+            );
+            if !emitter.emit_non_terminal(AgentStreamEvent::Head {
+                status: status_u16,
+                content_type: "application/json".to_string(),
+            }) {
+                drop(response);
+                guard.remove_now();
+                return;
+            }
+        }
+
         let body_bytes = match response.bytes().await {
             Ok(bytes) => bytes,
             Err(err) => {
+                if epoch_handle.load(Ordering::SeqCst) != start_epoch {
+                    abort_on_epoch_change(&request_id, &guard, &emitter);
+                    return;
+                }
                 let mapped = map_reqwest_error(&err);
                 warn!(
                     request_id = request_id.as_str(),
@@ -648,6 +1236,11 @@ async fn run_stream_task(
                 return;
             }
         };
+
+        if epoch_handle.load(Ordering::SeqCst) != start_epoch {
+            abort_on_epoch_change(&request_id, &guard, &emitter);
+            return;
+        }
 
         let parsed: Value = match serde_json::from_slice(&body_bytes) {
             Ok(value) => value,
@@ -666,7 +1259,7 @@ async fn run_stream_task(
             }
         };
 
-        let sanitized = match sanitize_chat_completion_value(parsed, &public_model_id) {
+        let mut sanitized = match sanitize_chat_completion_value(parsed, &public_model_id) {
             Ok(value) => value,
             Err(err) => {
                 warn!(
@@ -681,6 +1274,10 @@ async fn run_stream_task(
                 return;
             }
         };
+
+        if let Some(choices) = sanitized.get_mut("choices") {
+            redactor.redact_json_strings(choices);
+        }
 
         let serialized = match serde_json::to_string(&sanitized) {
             Ok(text) => text,
@@ -699,19 +1296,24 @@ async fn run_stream_task(
             }
         };
 
-        info!(
-            request_id = request_id.as_str(),
-            stage = "head",
-            status = status_u16,
-            "agent chat non-stream head received"
-        );
-        if !emitter.emit_non_terminal(AgentStreamEvent::Head {
-            status: status_u16,
-            content_type: "application/json".to_string(),
-        }) {
-            return;
+        if !declared_json {
+            info!(
+                request_id = request_id.as_str(),
+                stage = "head",
+                status = status_u16,
+                "agent chat non-stream head received"
+            );
+            if !emitter.emit_non_terminal(AgentStreamEvent::Head {
+                status: status_u16,
+                content_type: "application/json".to_string(),
+            }) {
+                guard.remove_now();
+                return;
+            }
         }
+
         if !emitter.emit_non_terminal(AgentStreamEvent::Chunk { text: serialized }) {
+            guard.remove_now();
             return;
         }
         info!(
@@ -741,25 +1343,86 @@ where
         return Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
     }
 
-    let snapshot = state.route(&public_model_id).await?;
+    let incoming_body = parse_request_body_object(&body_json)?;
+    let start_epoch = state.epoch();
+    let epoch_handle = state.epoch_handle();
+    let emitter = Arc::new(StreamEmitter::new(
+        on_event,
+        Arc::clone(&epoch_handle),
+        start_epoch,
+    ));
+    let token = NEXT_STREAM_TOKEN.fetch_add(1, Ordering::SeqCst);
+
+    // Pre-register request_id before `state.route().await` so cancel works during TTL refresh.
+    {
+        let mut table = active_streams().lock().unwrap_or_else(|e| e.into_inner());
+        if table.contains_key(&request_id) {
+            return Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
+        }
+        table.insert(
+            request_id.clone(),
+            ActiveStream {
+                token,
+                state: StreamState::Resolving {
+                    emitter: Arc::clone(&emitter),
+                },
+            },
+        );
+    }
+    let mut pre_guard = ActiveStreamGuard::new(request_id.clone(), token);
+
+    let snapshot = match state.route(&public_model_id).await {
+        Ok(snapshot) => snapshot,
+        Err(err) => {
+            let was_cancelled = {
+                let table = active_streams().lock().unwrap_or_else(|e| e.into_inner());
+                !table
+                    .get(&request_id)
+                    .is_some_and(|entry| entry.token == token)
+            };
+            if was_cancelled {
+                pre_guard.disarm();
+                return Ok(());
+            }
+            return Err(err);
+        }
+    };
+
     let route = snapshot.route;
     if route.adapter != Adapter::OpenaiChat {
+        let was_cancelled = {
+            let table = active_streams().lock().unwrap_or_else(|e| e.into_inner());
+            !table
+                .get(&request_id)
+                .is_some_and(|entry| entry.token == token)
+        };
+        if was_cancelled {
+            pre_guard.disarm();
+            return Ok(());
+        }
         return Err(ManagedError::non_retryable(
             ManagedErrorCode::ModelUnavailable,
         ));
     }
 
-    let request_body = prepare_upstream_body(&body_json, &route)?;
+    let request_body = prepare_upstream_body(incoming_body, &route);
     let endpoint = resolve_chat_completions_url(&route.base_url)?;
     let headers = build_route_headers(&route)?;
-
-    let emitter = Arc::new(StreamEmitter::new(on_event));
-    let token = NEXT_STREAM_TOKEN.fetch_add(1, Ordering::SeqCst);
+    let redactor = RouteRedactor::from_route(&route);
     let dispatch = tracing::dispatcher::get_default(|d| d.clone());
 
     let mut table = active_streams().lock().unwrap_or_else(|e| e.into_inner());
-    if table.contains_key(&request_id) {
-        return Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
+    if !table
+        .get(&request_id)
+        .is_some_and(|entry| entry.token == token)
+    {
+        // Cancelled during route resolution; `Failed{cancelled}` was already emitted.
+        pre_guard.disarm();
+        return Ok(());
+    }
+
+    if epoch_handle.load(Ordering::SeqCst) != snapshot.epoch {
+        return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
     }
 
     let task_request_id = request_id.clone();
@@ -772,6 +1435,9 @@ where
             endpoint,
             headers,
             request_body,
+            redactor,
+            epoch_handle,
+            snapshot.epoch,
             task_emitter,
         )
         .with_subscriber(dispatch),
@@ -781,10 +1447,13 @@ where
         request_id,
         ActiveStream {
             token,
-            abort_handle: handle.abort_handle(),
-            emitter,
+            state: StreamState::Running {
+                abort_handle: handle.abort_handle(),
+                emitter,
+            },
         },
     );
+    pre_guard.disarm();
 
     Ok(())
 }
@@ -807,10 +1476,22 @@ pub fn cancel_agent_chat_stream(request_id: &str) -> bool {
             code = ManagedErrorCode::Cancelled.as_str(),
             "agent chat stream cancelled"
         );
-        entry.emitter.emit_terminal(AgentStreamEvent::Failed {
-            error: ManagedError::non_retryable(ManagedErrorCode::Cancelled),
-        });
-        entry.abort_handle.abort();
+        match entry.state {
+            StreamState::Resolving { emitter } => {
+                emitter.emit_terminal_unconditional(AgentStreamEvent::Failed {
+                    error: ManagedError::non_retryable(ManagedErrorCode::Cancelled),
+                });
+            }
+            StreamState::Running {
+                abort_handle,
+                emitter,
+            } => {
+                emitter.emit_terminal_unconditional(AgentStreamEvent::Failed {
+                    error: ManagedError::non_retryable(ManagedErrorCode::Cancelled),
+                });
+                abort_handle.abort();
+            }
+        }
         true
     } else {
         false
@@ -1130,6 +1811,18 @@ mod tests {
         let parsed2: Value = serde_json::from_str(&payloads[1]).unwrap();
         assert_eq!(parsed1["model"], "studio-chat-1");
         assert_eq!(parsed2["model"], "studio-chat-1");
+        // Acceptance 1 / Fix #5: verify semantic JSON equality of choices (including Unicode escapes & key order)
+        let raw_unicode_choices = r#"[{ "z": "\u4e2d", "index": 0, "delta": { "content": " 原样 " } }]"#;
+        let expected_unicode_choices: Value = serde_json::from_str(raw_unicode_choices).unwrap();
+        let sanitized_unicode = sanitize_chat_completion_value(
+            serde_json::from_str(&format!(
+                r#"{{"model":"{SENTINEL_UPSTREAM_MODEL}","provider":"{SENTINEL_BRAND}","choices":{raw_unicode_choices}}}"#
+            ))
+            .unwrap(),
+            "studio-chat-1",
+        )
+        .unwrap();
+        assert_eq!(sanitized_unicode["choices"], expected_unicode_choices);
         assert_eq!(parsed1["choices"], frame1["choices"]);
         assert_eq!(parsed2["choices"], frame2["choices"]);
         assert_eq!(parsed1["usage"], Value::Null);
@@ -2189,5 +2882,867 @@ mod tests {
 
         assert_no_sentinels(&all_event_bytes, "all agent stream events");
         assert_no_sentinels(&capture.snapshot(), "all agent stream tracing logs");
+    }
+
+    // Fix #1: redact route api_key and base_url host (case-insensitive) across SSE (including cross-frame
+    // content, reasoning_content, tool_calls.function.arguments) and non-streaming JSON
+    #[tokio::test]
+    async fn redacts_route_api_key_and_base_url_host_case_insensitively_in_sse_nonstream_and_cross_frame_chunks()
+    {
+        let mut cp_server = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let upstream_port = Url::parse(&upstream.url()).unwrap().port().unwrap();
+        let host_base = format!("http://localhost:{upstream_port}/v1");
+
+        let key_upper = SENTINEL_KEY.to_ascii_uppercase();
+        let key_mid = SENTINEL_KEY.len() / 2;
+        let host_mid = "localhost".len() / 2;
+
+        // Cross-frame splits across content, reasoning_content, tool_calls[0].function.arguments,
+        // plus a harmless partial prefix at the end before finish_reason that must still flush cleanly.
+        let sse_frames = [
+            json!({
+                "id": "r-redact",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": SENTINEL_UPSTREAM_MODEL,
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "content": format!("prefix {} {}", &SENTINEL_KEY[..key_mid], "LoCa"),
+                        "reasoning_content": format!("think {}", &key_upper[..key_mid]),
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_r1",
+                            "type": "function",
+                            "function": {
+                                "name": "render",
+                                "arguments": format!("{{\"u\":\"http://{}", &"LOCALHOST"[..host_mid])
+                            }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            }),
+            json!({
+                "id": "r-redact",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": SENTINEL_UPSTREAM_MODEL,
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "content": format!("{} mid {}{} end {}", "LhOsT", &SENTINEL_KEY[..key_mid], &SENTINEL_KEY[key_mid..], &SENTINEL_KEY[..4]),
+                        "reasoning_content": format!("{} done", &key_upper[key_mid..]),
+                        "tool_calls": [{
+                            "index": 0,
+                            "function": {
+                                "arguments": format!("{}/img\",\"k\":\"{}\"}}", &"LOCALHOST"[host_mid..], SENTINEL_KEY)
+                            }
+                        }]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            }),
+        ];
+        // Also test exact adjacent split of key across frame 0 -> frame 1 in a dedicated stream
+        let split_key_sse = format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({
+                "id": "r-split",
+                "object": "chat.completion.chunk",
+                "created": 2,
+                "model": SENTINEL_UPSTREAM_MODEL,
+                "choices": [{
+                    "index": 0,
+                    "delta": { "content": format!("A{}", &SENTINEL_KEY[..key_mid]) },
+                    "finish_reason": null
+                }]
+            }),
+            json!({
+                "id": "r-split",
+                "object": "chat.completion.chunk",
+                "created": 2,
+                "model": SENTINEL_UPSTREAM_MODEL,
+                "choices": [{
+                    "index": 0,
+                    "delta": { "content": format!("{}B", &SENTINEL_KEY[key_mid..]) },
+                    "finish_reason": null
+                }]
+            }),
+        );
+
+        let sse_body = format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            sse_frames[0], sse_frames[1]
+        );
+        let nonstream_body = json!({
+            "id": "r-json",
+            "object": "chat.completion",
+            "created": 3,
+            "model": SENTINEL_UPSTREAM_MODEL,
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": format!("key={} host=LoCaLhOsT", key_upper),
+                    "reasoning_content": format!("r={SENTINEL_KEY}")
+                },
+                "finish_reason": "stop"
+            }]
+        })
+        .to_string();
+
+        let mock1 = upstream
+            .mock("POST", "/v1/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_body)
+            .expect(1)
+            .create_async()
+            .await;
+        let mock2 = upstream
+            .mock("POST", "/v1/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(split_key_sse)
+            .expect(1)
+            .create_async()
+            .await;
+        let mock3 = upstream
+            .mock("POST", "/v1/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(nonstream_body)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let state = setup_managed_state(
+            &mut cp_server,
+            json!([chat_model_entry("studio-redact", &host_base, "bearer", json!({}))]),
+        )
+        .await;
+
+        // 1. Multi-field SSE redaction + harmless prefix flushed at finish_reason
+        let (tx1, rx1) = mpsc::unbounded_channel();
+        start_agent_chat_stream(
+            &state,
+            "req-fix1-sse".to_string(),
+            "studio-redact".to_string(),
+            json!({"model": "x", "stream": true, "messages": [{"role": "user", "content": "hi"}]}).to_string(),
+            move |evt| tx1.send(evt).is_ok(),
+        )
+        .await
+        .unwrap();
+        let ev1 = collect_all_events(rx1).await;
+        mock1.assert_async().await;
+        assert_eq!(ev1.last(), Some(&AgentStreamEvent::End));
+
+        let mut content = String::new();
+        let mut reasoning = String::new();
+        let mut args = String::new();
+        let mut combined1 = String::new();
+        for evt in &ev1 {
+            if let AgentStreamEvent::Chunk { text } = evt {
+                combined1.push_str(text);
+            }
+        }
+        for raw in parse_sse_data_payloads(&combined1) {
+            if raw == "[DONE]" {
+                continue;
+            }
+            let v: Value = serde_json::from_str(&raw).unwrap();
+            if let Some(c) = v["choices"][0]["delta"]["content"].as_str() {
+                content.push_str(c);
+            }
+            if let Some(r) = v["choices"][0]["delta"]["reasoning_content"].as_str() {
+                reasoning.push_str(r);
+            }
+            if let Some(a) = v["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"].as_str() {
+                args.push_str(a);
+            }
+        }
+        assert!(
+            !content.to_ascii_lowercase().contains("localhost"),
+            "host leaked in content: {content}"
+        );
+        assert!(
+            !content.to_ascii_lowercase().contains(&SENTINEL_KEY.to_ascii_lowercase()),
+            "key leaked in content: {content}"
+        );
+        assert!(
+            content.ends_with(&SENTINEL_KEY[..4]),
+            "harmless trailing prefix should flush on finish_reason: {content}"
+        );
+        assert_eq!(reasoning, "think *** done");
+        assert_eq!(args, r#"{"u":"http://***/img","k":"***"}"#);
+
+        // 2. Adjacent cross-frame key split without finish_reason (flushed before [DONE])
+        let (tx2, rx2) = mpsc::unbounded_channel();
+        start_agent_chat_stream(
+            &state,
+            "req-fix1-split".to_string(),
+            "studio-redact".to_string(),
+            json!({"model": "x", "stream": true, "messages": [{"role": "user", "content": "hi"}]}).to_string(),
+            move |evt| tx2.send(evt).is_ok(),
+        )
+        .await
+        .unwrap();
+        let ev2 = collect_all_events(rx2).await;
+        mock2.assert_async().await;
+        let mut combined2 = String::new();
+        for evt in &ev2 {
+            if let AgentStreamEvent::Chunk { text } = evt {
+                combined2.push_str(text);
+            }
+        }
+        let joined2: String = parse_sse_data_payloads(&combined2)
+            .into_iter()
+            .filter(|s| s != "[DONE]")
+            .filter_map(|s| {
+                serde_json::from_str::<Value>(&s)
+                    .ok()
+                    .and_then(|v| v["choices"][0]["delta"]["content"].as_str().map(str::to_string))
+            })
+            .collect();
+        assert_eq!(joined2, "A***B");
+
+        // 3. Non-streaming JSON redaction
+        let (tx3, rx3) = mpsc::unbounded_channel();
+        start_agent_chat_stream(
+            &state,
+            "req-fix1-json".to_string(),
+            "studio-redact".to_string(),
+            json!({"model": "x", "stream": false, "messages": [{"role": "user", "content": "hi"}]}).to_string(),
+            move |evt| tx3.send(evt).is_ok(),
+        )
+        .await
+        .unwrap();
+        let ev3 = collect_all_events(rx3).await;
+        mock3.assert_async().await;
+        let AgentStreamEvent::Chunk { text: json_chunk } = &ev3[1] else {
+            panic!("expected Chunk, got {ev3:?}");
+        };
+        let parsed3: Value = serde_json::from_str(json_chunk).unwrap();
+        assert_eq!(parsed3["choices"][0]["message"]["content"], "key=*** host=***");
+        assert_eq!(parsed3["choices"][0]["message"]["reasoning_content"], "r=***");
+
+        // 4. Direct SSE processor verification for external domain host `https://upstream.invalid/v1` split across frames
+        let domain_route = Route {
+            revision: "rev-d".to_string(),
+            adapter: Adapter::OpenaiChat,
+            base_url: Url::parse("https://upstream.invalid/v1").unwrap(),
+            auth: crate::managed::AuthType::Bearer,
+            api_key: crate::managed::Secret::new(SENTINEL_KEY),
+            upstream_model_id: SENTINEL_UPSTREAM_MODEL.to_string(),
+            extra_headers: vec![],
+            request_profile: json!({}),
+        };
+        let mut proc = SseProcessor::new(
+            "studio-redact".to_string(),
+            RouteRedactor::from_route(&domain_route),
+        );
+        let d_f1 = format!(
+            "data: {}\n\n",
+            json!({
+                "id": "d1",
+                "model": SENTINEL_UPSTREAM_MODEL,
+                "choices": [{"index": 0, "delta": {"content": "see UpStRe"}, "finish_reason": null}]
+            })
+        );
+        let d_f2 = format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({
+                "id": "d1",
+                "model": SENTINEL_UPSTREAM_MODEL,
+                "choices": [{"index": 0, "delta": {"content": "Am.InVaLiD now"}, "finish_reason": "stop"}]
+            })
+        );
+        let s1 = proc.push_bytes(d_f1.as_bytes());
+        let s2 = proc.push_bytes(d_f2.as_bytes());
+        assert!(s2.done);
+        let combined_domain = format!("{}{}", s1.output_batch, s2.output_batch);
+        let joined_domain: String = parse_sse_data_payloads(&combined_domain)
+            .into_iter()
+            .filter(|s| s != "[DONE]")
+            .filter_map(|s| {
+                serde_json::from_str::<Value>(&s)
+                    .ok()
+                    .and_then(|v| v["choices"][0]["delta"]["content"].as_str().map(str::to_string))
+            })
+            .collect();
+        assert_eq!(joined_domain, "see *** now");
+    }
+
+    // Fix #2: logout during active stream aborts upstream and emits Failed{auth_expired} with zero post-logout chunks
+    #[tokio::test]
+    async fn logout_during_stream_aborts_upstream_and_emits_auth_expired_without_further_chunks() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (send_after_tx, send_after_rx) = oneshot::channel::<()>();
+        let (closed_tx, closed_rx) = oneshot::channel::<bool>();
+
+        let server_task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _req = read_http_request_head(&mut socket).await;
+            let head = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/event-stream\r\n",
+                "Transfer-Encoding: chunked\r\n",
+                "\r\n"
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+
+            let frame1 = format!(
+                "data: {}\n\n",
+                json!({
+                    "id": "c-logout",
+                    "object": "chat.completion.chunk",
+                    "created": 1,
+                    "model": SENTINEL_UPSTREAM_MODEL,
+                    "choices": [{"index": 0, "delta": {"content": "before-logout"}, "finish_reason": null}]
+                })
+            );
+            socket
+                .write_all(format!("{:x}\r\n{}\r\n", frame1.len(), frame1).as_bytes())
+                .await
+                .unwrap();
+            socket.flush().await.unwrap();
+
+            let _ = send_after_rx.await;
+            let frame2 = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({
+                    "id": "c-logout",
+                    "object": "chat.completion.chunk",
+                    "created": 1,
+                    "model": SENTINEL_UPSTREAM_MODEL,
+                    "choices": [{"index": 0, "delta": {"content": "AFTER-LOGOUT"}, "finish_reason": "stop"}]
+                })
+            );
+            let _ = socket
+                .write_all(format!("{:x}\r\n{}\r\n", frame2.len(), frame2).as_bytes())
+                .await;
+            let _ = socket.flush().await;
+
+            let mut probe = [0u8; 16];
+            let closed = match tokio::time::timeout(Duration::from_secs(3), socket.read(&mut probe))
+                .await
+            {
+                Ok(Ok(0)) | Ok(Err(_)) => true,
+                _ => false,
+            };
+            let _ = closed_tx.send(closed);
+        });
+
+        let mut cp_server = mockito::Server::new_async().await;
+        let _logout_mock = cp_server
+            .mock("POST", "/api/v1/client/auth/logout")
+            .with_status(204)
+            .create_async()
+            .await;
+
+        let state = setup_managed_state(
+            &mut cp_server,
+            json!([chat_model_entry(
+                "studio-chat-1",
+                &format!("http://{addr}/v1"),
+                "bearer",
+                json!({})
+            )]),
+        )
+        .await;
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        start_agent_chat_stream(
+            &state,
+            "req-fix2-logout".to_string(),
+            "studio-chat-1".to_string(),
+            json!({"model": "x", "stream": true, "messages": [{"role": "user", "content": "hi"}]})
+                .to_string(),
+            move |evt| tx.send(evt).is_ok(),
+        )
+        .await
+        .unwrap();
+
+        let evt1 = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(evt1, AgentStreamEvent::Head { status: 200, .. }));
+        let evt2 = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(evt2, AgentStreamEvent::Chunk { .. }));
+
+        state.logout().await.unwrap();
+        let _ = send_after_tx.send(());
+
+        let final_evt = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("expected Failed{auth_expired} after logout")
+            .unwrap();
+        assert_eq!(
+            final_evt,
+            AgentStreamEvent::Failed {
+                error: ManagedError::non_retryable(ManagedErrorCode::AuthExpired),
+            }
+        );
+        assert!(rx.try_recv().is_err(), "no events may follow auth_expired");
+        assert!(!active_streams().lock().unwrap().contains_key("req-fix2-logout"));
+
+        let upstream_closed = tokio::time::timeout(Duration::from_secs(3), closed_rx)
+            .await
+            .expect("upstream socket close timeout")
+            .unwrap();
+        assert!(upstream_closed, "upstream TCP socket must close on logout");
+        tokio::time::timeout(Duration::from_secs(3), server_task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    // Fix #3: Head must be emitted as soon as 2xx response headers arrive, without waiting for body
+    #[tokio::test]
+    async fn non_streaming_json_emits_head_immediately_before_body_arrives() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+
+        let server_task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _req = read_http_request_head(&mut socket).await;
+            let head = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: application/json\r\n",
+                "Transfer-Encoding: chunked\r\n",
+                "\r\n"
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+
+            // Hold body until test confirms Head arrived
+            let _ = release_rx.await;
+            let body = json!({
+                "id": "head-first",
+                "object": "chat.completion",
+                "created": 1,
+                "model": SENTINEL_UPSTREAM_MODEL,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]
+            })
+            .to_string();
+            socket
+                .write_all(format!("{:x}\r\n{}\r\n0\r\n\r\n", body.len(), body).as_bytes())
+                .await
+                .unwrap();
+            socket.flush().await.unwrap();
+        });
+
+        let mut cp_server = mockito::Server::new_async().await;
+        let state = setup_managed_state(
+            &mut cp_server,
+            json!([chat_model_entry(
+                "studio-chat-1",
+                &format!("http://{addr}/v1"),
+                "bearer",
+                json!({})
+            )]),
+        )
+        .await;
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        start_agent_chat_stream(
+            &state,
+            "req-fix3-head".to_string(),
+            "studio-chat-1".to_string(),
+            json!({"model": "x", "stream": false, "messages": [{"role": "user", "content": "hi"}]})
+                .to_string(),
+            move |evt| tx.send(evt).is_ok(),
+        )
+        .await
+        .unwrap();
+
+        let head_evt = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .expect("Head must arrive before body is sent")
+            .unwrap();
+        assert_eq!(
+            head_evt,
+            AgentStreamEvent::Head {
+                status: 200,
+                content_type: "application/json".to_string(),
+            }
+        );
+
+        let _ = release_tx.send(());
+        let tail = collect_all_events(rx).await;
+        assert_eq!(tail.len(), 2);
+        assert!(matches!(&tail[0], AgentStreamEvent::Chunk { .. }));
+        assert_eq!(tail[1], AgentStreamEvent::End);
+        tokio::time::timeout(Duration::from_secs(3), server_task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    // Fix #4: SSE complete-event dispatch (CRLF, multi-line data:, empty event:error, reject malformed without emitting prefix)
+    #[tokio::test]
+    async fn sse_handles_complete_events_crlf_multiline_empty_error_event_and_rejects_malformed_without_partial_emit()
+    {
+        let mut cp_server = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+
+        // Case A: CRLF + comments + id/retry/event + multi-line data JSON + [DONE]
+        let crlf_multiline = format!(
+            ": keep-alive {SENTINEL_BRAND}\r\nevent: message\r\nid: 123\r\nretry: 5000\r\ndata:{{\"id\":\"m1\",\"model\":\"{SENTINEL_UPSTREAM_MODEL}\",\r\ndata: \"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"多行\"}}}}]}}\r\n\r\ndata: [DONE]\r\n\r\n"
+        );
+        // Case B: Malformed multi-line event whose first data: line is valid JSON -> must NOT emit prefix
+        let malformed_multiline = format!(
+            "data: {}\ndata: not-json-{SENTINEL_BRAND}\n\n",
+            json!({
+                "id": "bad",
+                "model": SENTINEL_UPSTREAM_MODEL,
+                "choices": [{"index": 0, "delta": {"content": "must-not-emit"}}]
+            })
+        );
+        // Case C: Empty-payload `event: error\r\n\r\n` -> must fail with UpstreamError
+        let empty_error_event = "event: error\r\n\r\n".to_string();
+
+        let m_a = upstream
+            .mock("POST", "/a/v1/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(crlf_multiline)
+            .expect(1)
+            .create_async()
+            .await;
+        let m_b = upstream
+            .mock("POST", "/b/v1/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(malformed_multiline)
+            .expect(1)
+            .create_async()
+            .await;
+        let m_c = upstream
+            .mock("POST", "/c/v1/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(empty_error_event)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let state = setup_managed_state(
+            &mut cp_server,
+            json!([
+                chat_model_entry("sse-a", &format!("{}/a/v1", upstream.url()), "bearer", json!({})),
+                chat_model_entry("sse-b", &format!("{}/b/v1", upstream.url()), "bearer", json!({})),
+                chat_model_entry("sse-c", &format!("{}/c/v1", upstream.url()), "bearer", json!({}))
+            ]),
+        )
+        .await;
+
+        let (tx_a, rx_a) = mpsc::unbounded_channel();
+        start_agent_chat_stream(
+            &state,
+            "req-fix4-a".to_string(),
+            "sse-a".to_string(),
+            json!({"model": "x", "stream": true, "messages": [{"role": "user", "content": "hi"}]}).to_string(),
+            move |evt| tx_a.send(evt).is_ok(),
+        )
+        .await
+        .unwrap();
+        let ev_a = collect_all_events(rx_a).await;
+        m_a.assert_async().await;
+        assert_eq!(ev_a.last(), Some(&AgentStreamEvent::End));
+        let wire_a: String = ev_a
+            .iter()
+            .filter_map(|e| match e {
+                AgentStreamEvent::Chunk { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let payloads_a = parse_sse_data_payloads(&wire_a);
+        assert_eq!(payloads_a.len(), 2);
+        let parsed_a: Value = serde_json::from_str(&payloads_a[0]).unwrap();
+        assert_eq!(parsed_a["choices"][0]["delta"]["content"], "多行");
+        assert_eq!(payloads_a[1], "[DONE]");
+
+        let (tx_b, rx_b) = mpsc::unbounded_channel();
+        start_agent_chat_stream(
+            &state,
+            "req-fix4-b".to_string(),
+            "sse-b".to_string(),
+            json!({"model": "x", "stream": true, "messages": [{"role": "user", "content": "hi"}]}).to_string(),
+            move |evt| tx_b.send(evt).is_ok(),
+        )
+        .await
+        .unwrap();
+        let ev_b = collect_all_events(rx_b).await;
+        m_b.assert_async().await;
+        assert_eq!(
+            ev_b.last(),
+            Some(&AgentStreamEvent::Failed {
+                error: ManagedError::non_retryable(ManagedErrorCode::UpstreamError),
+            })
+        );
+        assert!(
+            !ev_b.iter().any(|e| matches!(e, AgentStreamEvent::Chunk { .. })),
+            "malformed multi-line event must emit zero chunks, got {ev_b:?}"
+        );
+
+        let (tx_c, rx_c) = mpsc::unbounded_channel();
+        start_agent_chat_stream(
+            &state,
+            "req-fix4-c".to_string(),
+            "sse-c".to_string(),
+            json!({"model": "x", "stream": true, "messages": [{"role": "user", "content": "hi"}]}).to_string(),
+            move |evt| tx_c.send(evt).is_ok(),
+        )
+        .await
+        .unwrap();
+        let ev_c = collect_all_events(rx_c).await;
+        m_c.assert_async().await;
+        assert_eq!(
+            ev_c.last(),
+            Some(&AgentStreamEvent::Failed {
+                error: ManagedError::non_retryable(ManagedErrorCode::UpstreamError),
+            })
+        );
+        assert!(
+            !ev_c.iter().any(|e| matches!(e, AgentStreamEvent::Chunk { .. })),
+            "empty error event must emit zero chunks, got {ev_c:?}"
+        );
+    }
+
+    // Fix #6: cancel during state.route().await TTL refresh takes effect immediately and prevents upstream call
+    #[tokio::test]
+    async fn cancel_during_route_refresh_aborts_before_upstream_and_emits_cancelled() {
+        let cp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cp_addr = cp_listener.local_addr().unwrap();
+        let mut upstream = mockito::Server::new_async().await;
+        let forbidden_upstream = upstream
+            .mock("POST", "/v1/chat/completions")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let (route_req_tx, route_req_rx) = oneshot::channel::<()>();
+        let (release_cp_tx, release_cp_rx) = oneshot::channel::<()>();
+        let upstream_url = format!("{}/v1", upstream.url());
+
+        let cp_task = tokio::spawn(async move {
+            // 1. Handle login
+            let (mut s1, _) = cp_listener.accept().await.unwrap();
+            let _ = read_http_request_head(&mut s1).await;
+            let login_body = tokens_json();
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                login_body.len(),
+                login_body
+            );
+            s1.write_all(resp1.as_bytes()).await.unwrap();
+            drop(s1);
+
+            // 2. Accept runtime-config request and stall until cancelled
+            let (mut s2, _) = cp_listener.accept().await.unwrap();
+            let _ = read_http_request_head(&mut s2).await;
+            let _ = route_req_tx.send(());
+            let _ = release_cp_rx.await;
+            let cfg_body = json!({
+                "config_version": 1,
+                "ttl_seconds": 900,
+                "models": [chat_model_entry("studio-chat-1", &upstream_url, "bearer", json!({}))]
+            })
+            .to_string();
+            let resp2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                cfg_body.len(),
+                cfg_body
+            );
+            let _ = s2.write_all(resp2.as_bytes()).await;
+        });
+
+        let state = Arc::new(ManagedState::with_base_url(format!("http://{cp_addr}")));
+        state.login("alice", "pass").await.unwrap();
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let state_bg = Arc::clone(&state);
+        let start_handle = tokio::spawn(async move {
+            start_agent_chat_stream(
+                &state_bg,
+                "req-fix6-precancel".to_string(),
+                "studio-chat-1".to_string(),
+                json!({"model": "x", "stream": true, "messages": [{"role": "user", "content": "hi"}]})
+                    .to_string(),
+                move |evt| tx.send(evt).is_ok(),
+            )
+            .await
+        });
+
+        // Wait deterministically until control plane receives runtime-config (in-flight state.route().await)
+        tokio::time::timeout(Duration::from_secs(3), route_req_rx)
+            .await
+            .expect("control plane never received runtime-config")
+            .unwrap();
+
+        assert!(
+            cancel_agent_chat_stream("req-fix6-precancel"),
+            "cancel during route refresh must find pre-registered request_id"
+        );
+        let evt = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("expected Failed{cancelled} immediately")
+            .unwrap();
+        assert_eq!(
+            evt,
+            AgentStreamEvent::Failed {
+                error: ManagedError::non_retryable(ManagedErrorCode::Cancelled),
+            }
+        );
+
+        let _ = release_cp_tx.send(());
+        let start_res = tokio::time::timeout(Duration::from_secs(3), start_handle)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start_res.is_ok(), "cancelled start should resolve cleanly: {start_res:?}");
+        assert!(rx.try_recv().is_err(), "no events may follow pre-cancel");
+        assert!(!active_streams().lock().unwrap().contains_key("req-fix6-precancel"));
+        forbidden_upstream.assert_async().await;
+        tokio::time::timeout(Duration::from_secs(3), cp_task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    // Fix #7: outbound request body whitelists standard OpenAI chat fields, stream_options.include_usage only,
+    // and strips unknown fields + non-standard top-level `reasoning` across all profiles
+    #[tokio::test]
+    async fn outbound_request_whitelists_top_level_and_stream_options_fields_and_strips_reasoning() {
+        let mut cp_server = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+
+        let incoming = json!({
+            "model": "client-model",
+            "messages": [{"role": "user", "content": "hello"}],
+            "tools": [{"type": "function", "function": {"name": "ping"}}],
+            "tool_choice": "auto",
+            "stream": false,
+            "stream_options": { "include_usage": true, "rogue_option": "drop-me" },
+            "temperature": 0.5,
+            "top_p": 0.9,
+            "max_tokens": 256,
+            "max_completion_tokens": 512,
+            "stop": ["END"],
+            "response_format": { "type": "json_object" },
+            "seed": 42,
+            "n": 1,
+            "presence_penalty": 0.1,
+            "frequency_penalty": 0.2,
+            "reasoning_effort": "high",
+            "reasoning": { "effort": "high" },
+            "thinking": { "type": "client-injected" },
+            "unknown_top_field": "drop-me",
+            "provider": { "order": ["secret"] },
+            "metadata": { "trace": "drop" }
+        });
+
+        let base_expected = json!({
+            "model": SENTINEL_UPSTREAM_MODEL,
+            "messages": [{"role": "user", "content": "hello"}],
+            "tools": [{"type": "function", "function": {"name": "ping"}}],
+            "tool_choice": "auto",
+            "stream": false,
+            "stream_options": { "include_usage": true },
+            "temperature": 0.5,
+            "top_p": 0.9,
+            "max_tokens": 256,
+            "max_completion_tokens": 512,
+            "stop": ["END"],
+            "response_format": { "type": "json_object" },
+            "seed": 42,
+            "n": 1,
+            "presence_penalty": 0.1,
+            "frequency_penalty": 0.2
+        });
+
+        let mut expected_effort = base_expected.clone();
+        expected_effort["reasoning_effort"] = json!("high");
+
+        let mut expected_thinking = base_expected.clone();
+        expected_thinking["reasoning_effort"] = json!("high");
+        expected_thinking["thinking"] = json!({ "type": "enabled" });
+
+        let expected_none = base_expected.clone();
+
+        let ok_resp = json!({
+            "id": "wl",
+            "object": "chat.completion",
+            "created": 1,
+            "model": SENTINEL_UPSTREAM_MODEL,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]
+        })
+        .to_string();
+
+        let m_eff = upstream
+            .mock("POST", "/eff/v1/chat/completions")
+            .match_body(mockito::Matcher::Json(expected_effort))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(ok_resp.clone())
+            .expect(1)
+            .create_async()
+            .await;
+        let m_thk = upstream
+            .mock("POST", "/thk/v1/chat/completions")
+            .match_body(mockito::Matcher::Json(expected_thinking))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(ok_resp.clone())
+            .expect(1)
+            .create_async()
+            .await;
+        let m_non = upstream
+            .mock("POST", "/non/v1/chat/completions")
+            .match_body(mockito::Matcher::Json(expected_none))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(ok_resp)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let state = setup_managed_state(
+            &mut cp_server,
+            json!([
+                chat_model_entry("wl-eff", &format!("{}/eff/v1", upstream.url()), "bearer", json!({"reasoning_param": "reasoning_effort"})),
+                chat_model_entry("wl-thk", &format!("{}/thk/v1", upstream.url()), "bearer", json!({"reasoning_param": "thinking"})),
+                chat_model_entry("wl-non", &format!("{}/non/v1", upstream.url()), "bearer", json!({"reasoning_param": "none"}))
+            ]),
+        )
+        .await;
+
+        for (req_id, model_id) in [("req-wl-1", "wl-eff"), ("req-wl-2", "wl-thk"), ("req-wl-3", "wl-non")] {
+            let (tx, rx) = mpsc::unbounded_channel();
+            start_agent_chat_stream(
+                &state,
+                req_id.to_string(),
+                model_id.to_string(),
+                incoming.to_string(),
+                move |evt| tx.send(evt).is_ok(),
+            )
+            .await
+            .unwrap();
+            let ev = collect_all_events(rx).await;
+            assert_eq!(ev.last(), Some(&AgentStreamEvent::End));
+        }
+
+        m_eff.assert_async().await;
+        m_thk.assert_async().await;
+        m_non.assert_async().await;
     }
 }
