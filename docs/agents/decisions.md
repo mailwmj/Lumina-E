@@ -11,3 +11,4 @@
 - 模型分工：方案由 lead 写；实现（Rust、逻辑、界面）用 Neon xhigh；评审用 Carbon；最多并行 5 个 agent。
 - （晚些）同意部署 tranapi 到东京 VPS；Lumina-E 打包用 GitHub Actions（现有 `.github/workflows/build.yml`）。
 - 文本上游：DeepSeek 兼容端点（OpenAI chat completions，base_url 需带 `/v1`），模型 `deepseek-flash`；Key 只存本机 `worktrees/tranapi/S1/.env.spike`（0600，gitignore）与 tranapi 后台。
+- （lead，2026-11-27）L2 两轮评审后仍有 4 项小阻塞（任务元数据仍含域名、ICC 描述带品牌、GIF 循环被删、重登时在途轮询被判不可重试）：开第三轮窄修，由 lead 用验证者的复现脚本核对，不再开完整评审。生成图一律按 sRGB 处理，删除 ICC。
