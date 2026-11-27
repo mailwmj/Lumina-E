@@ -23,36 +23,39 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const FRONTEND_READY_TIMEOUT_MS: u64 = 3_500;
+pub(crate) const LOG_FILE_NAME: &str = "lumina.log";
+pub(crate) const DEFAULT_LOG_FILTER: &str = "info";
 
-pub(crate) fn resolve_log_dir() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-
-    #[cfg(target_os = "macos")]
-    if let Ok(home) = std::env::var("HOME") {
-        candidates.push(PathBuf::from(home).join("Library/Logs/storyboard-copilot"));
-    }
-
-    candidates.push(std::env::temp_dir().join("storyboard-copilot/logs"));
-
-    if let Ok(current_dir) = std::env::current_dir() {
-        candidates.push(current_dir.join("logs"));
-    }
-
-    for directory in candidates {
-        if std::fs::create_dir_all(&directory).is_ok() {
-            return Some(directory);
-        }
-    }
-
-    None
+pub(crate) fn resolve_log_filter(rust_log_env: Option<&str>) -> String {
+    rust_log_env
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| DEFAULT_LOG_FILTER.to_string())
 }
 
-fn setup_logging() {
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "info,lumina_lib=debug".into());
+pub(crate) fn resolve_log_dir_from_app_log_dir(app_log_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let directory = app_log_dir?;
+    if std::fs::create_dir_all(&directory).is_ok() {
+        Some(directory)
+    } else {
+        None
+    }
+}
 
-    if let Some(log_dir) = resolve_log_dir() {
-        let file_appender = tracing_appender::rolling::daily(log_dir, "storyboard.log");
+pub(crate) fn resolve_log_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    resolve_log_dir_from_app_log_dir(app.path().app_log_dir().ok())
+}
+
+fn setup_logging(app: &tauri::AppHandle) {
+    let rust_log_env = std::env::var("RUST_LOG").ok();
+    let filter_spec = resolve_log_filter(rust_log_env.as_deref());
+    let env_filter = tracing_subscriber::EnvFilter::try_new(&filter_spec)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
+
+    let log_dir = resolve_log_dir(app);
+    if let Some(ref directory) = log_dir {
+        let file_appender = tracing_appender::rolling::daily(directory, LOG_FILE_NAME);
         let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
         std::mem::forget(_guard);
 
@@ -67,10 +70,10 @@ fn setup_logging() {
             .init();
     }
 
-    info!("Lumina (流光) starting...");
+    info!("Lumina starting...");
 
-    if let Some(log_dir) = resolve_log_dir() {
-        commands::cleanup::cleanup_old_logs(&log_dir);
+    if let Some(directory) = log_dir {
+        commands::cleanup::cleanup_old_logs(&directory);
     }
 }
 
@@ -95,8 +98,6 @@ fn frontend_ready(app: tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    setup_logging();
-
     tauri::Builder::default()
         .on_page_load(|window, _payload| {
             if window.label() != MAIN_WINDOW_LABEL {
@@ -107,6 +108,8 @@ pub fn run() {
             show_main_window(&window.app_handle());
         })
         .setup(|app| {
+            setup_logging(app.handle());
+
             let window_config = app
                 .config()
                 .app
@@ -259,4 +262,40 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod logging_tests {
+    use super::*;
+    use tracing_subscriber::filter::LevelFilter;
+    use uuid::Uuid;
+
+    #[test]
+    fn resolves_log_dir_exclusively_from_app_log_dir() {
+        let base = std::env::temp_dir().join(format!("lumina-log-dir-test-{}", Uuid::new_v4()));
+        let expected = base.join("lol.wmj.luminae").join("logs");
+        assert!(!expected.exists());
+
+        let resolved = resolve_log_dir_from_app_log_dir(Some(expected.clone()))
+            .expect("should create and return app_log_dir");
+        assert_eq!(resolved, expected);
+        assert!(resolved.is_dir());
+
+        // When app_log_dir is unavailable, must not fall back to legacy hardcoded paths.
+        assert_eq!(resolve_log_dir_from_app_log_dir(None), None);
+        assert_eq!(LOG_FILE_NAME, "lumina.log");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn default_log_level_is_info_without_debug_override() {
+        assert_eq!(resolve_log_filter(None), "info");
+        assert_eq!(resolve_log_filter(Some("   ")), "info");
+        assert_eq!(resolve_log_filter(Some("warn,lumina_lib=info")), "warn,lumina_lib=info");
+
+        let filter = tracing_subscriber::EnvFilter::try_new(resolve_log_filter(None))
+            .expect("default filter should parse");
+        assert_eq!(filter.max_level_hint(), Some(LevelFilter::INFO));
+    }
 }

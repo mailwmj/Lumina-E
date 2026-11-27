@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::ai::{build_route_headers, resolve_route_path};
 use crate::managed::{ManagedError, ManagedErrorCode, Route};
 
-const STORYBOARD_METADATA_PNG_TEXT_KEY: &str = "StoryboardCopilotMetadata";
+const STORYBOARD_METADATA_PNG_TEXT_KEY: &str = "LuminaCanvasMetadata";
 const DEFAULT_NODE_PREVIEW_MAX_DIMENSION: u32 = 1_024;
 const PREVIEW_SOURCE_MAX_BYTES: usize = 4 * 1_024 * 1_024;
 const PREVIEW_SOURCE_MAX_LONG_EDGE: u32 = 2_048;
@@ -2439,7 +2439,7 @@ async fn resolve_source_bytes(source: &str) -> Result<(Vec<u8>, String), String>
     if source.starts_with("http://") || source.starts_with("https://") {
         let response = reqwest::get(source)
             .await
-            .map_err(|e| format!("Failed to download remote image: {}", e))?;
+            .map_err(|_| "Failed to download remote image".to_string())?;
 
         if !response.status().is_success() {
             return Err(format!(
@@ -2883,10 +2883,7 @@ pub async fn save_video_source_to_path(
     video_url: String,
     target_path: String,
 ) -> Result<String, String> {
-    info!(
-        "Downloading video from {} to {}",
-        video_url, target_path
-    );
+    info!("Saving video source to: {}", target_path);
 
     let bytes = if video_url.starts_with("data:") {
         tauri::async_runtime::spawn_blocking(move || {
@@ -2961,14 +2958,14 @@ pub async fn save_video_source_to_path(
             // HTTP/HTTPS URL - fetch via network
             let response = reqwest::get(&video_url)
                 .await
-                .map_err(|e| format!("HTTP GET {}: {}", video_url, e))?;
+                .map_err(|_| "Failed to download video".to_string())?;
             if !response.status().is_success() {
-                return Err(format!("HTTP {}: {}", response.status(), video_url));
+                return Err(format!("Video download failed with HTTP {}", response.status()));
             }
             response
                 .bytes()
                 .await
-                .map_err(|e| format!("Read response body: {}", e))?
+                .map_err(|_| "Failed to read video response body".to_string())?
                 .to_vec()
         }
     };
@@ -3010,14 +3007,14 @@ pub async fn auto_save_video_to_project(
     } else {
         let response = reqwest::get(&video_url)
             .await
-            .map_err(|e| format!("HTTP GET {}: {}", video_url, e))?;
+            .map_err(|_| "Failed to download video".to_string())?;
         if !response.status().is_success() {
-            return Err(format!("HTTP {}: {}", response.status(), video_url));
+            return Err(format!("Video download failed with HTTP {}", response.status()));
         }
         response
             .bytes()
             .await
-            .map_err(|e| format!("Read response body: {}", e))?
+            .map_err(|_| "Failed to read video response body".to_string())?
             .to_vec()
     };
 
@@ -3148,7 +3145,7 @@ pub async fn convert_image_to_data_url(source: String) -> Result<String, String>
 /// Open a URL in Microsoft Edge browser on Windows
 #[tauri::command]
 pub async fn open_in_edge(url: String) -> Result<(), String> {
-    info!("[open_in_edge] Opening URL: {}", url);
+    info!("[open_in_edge] Opening external URL");
 
     // Validate URL
     if !url.starts_with("http://") && !url.starts_with("https://") {
@@ -4042,5 +4039,31 @@ mod tests {
             hop1_same.assert_async().await;
             hop2_same.assert_async().await;
         }
+    }
+
+    #[test]
+    fn storyboard_png_metadata_uses_neutral_lumina_canvas_key_for_read_and_write() {
+        let img = DynamicImage::new_rgba8(2, 2);
+        let metadata = super::StoryboardImageMetadata {
+            grid_rows: 2,
+            grid_cols: 3,
+            frame_notes: vec!["shot 1".to_string(), "shot 2".to_string()],
+        };
+        let encoded = super::encode_png_with_storyboard_metadata(&img, &metadata).unwrap();
+        let decoder = super::Decoder::new(Cursor::new(&encoded));
+        let reader = decoder.read_info().unwrap();
+        let keywords: Vec<&str> = reader
+            .info()
+            .utf8_text
+            .iter()
+            .map(|chunk| chunk.keyword.as_str())
+            .collect();
+        assert_eq!(keywords, vec!["LuminaCanvasMetadata"]);
+        let decoded = super::read_storyboard_metadata_from_png_bytes(&encoded)
+            .unwrap()
+            .expect("metadata should decode");
+        assert_eq!(decoded.grid_rows, 2);
+        assert_eq!(decoded.grid_cols, 3);
+        assert_eq!(decoded.frame_notes, vec!["shot 1", "shot 2"]);
     }
 }
