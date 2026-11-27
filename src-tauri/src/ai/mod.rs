@@ -4,9 +4,122 @@ pub mod providers;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
+use serde_json::{Map, Value};
 use tracing::info;
+use url::Url;
 
+use crate::managed::{AuthType, ManagedError, ManagedErrorCode, Route};
 use error::AIError;
+
+#[derive(Debug, Clone)]
+pub struct ManagedImageRequest {
+    pub job_id: String,
+    pub prompt: String,
+    pub aspect_ratio: String,
+    pub resolution: String,
+    pub reference_images: Vec<String>,
+    pub extra_params: Option<Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedTaskHandle {
+    pub task_id: String,
+    pub status_path: Option<String>,
+    pub result_path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ManagedTaskSubmission {
+    Queued(ManagedTaskHandle),
+    Succeeded(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum ManagedTaskPollResult {
+    Running,
+    Succeeded(String),
+    Failed(ManagedError),
+}
+
+pub fn build_route_headers(route: &Route) -> Result<HeaderMap, ManagedError> {
+    let mut headers = HeaderMap::new();
+
+    match route.auth {
+        AuthType::Bearer => {
+            let mut val = HeaderValue::from_str(&format!("Bearer {}", route.api_key.expose()))
+                .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::ModelUnavailable))?;
+            val.set_sensitive(true);
+            headers.insert(AUTHORIZATION, val);
+        }
+        AuthType::XApiKey => {
+            let mut val = HeaderValue::from_str(route.api_key.expose())
+                .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::ModelUnavailable))?;
+            val.set_sensitive(true);
+            headers.insert(HeaderName::from_static("x-api-key"), val);
+        }
+        AuthType::XGoogApiKey => {
+            let mut val = HeaderValue::from_str(route.api_key.expose())
+                .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::ModelUnavailable))?;
+            val.set_sensitive(true);
+            headers.insert(HeaderName::from_static("x-goog-api-key"), val);
+        }
+    }
+
+    for (raw_name, secret_val) in &route.extra_headers {
+        let name = HeaderName::from_bytes(raw_name.trim().as_bytes())
+            .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::ModelUnavailable))?;
+        let mut val = HeaderValue::from_str(secret_val.expose())
+            .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::ModelUnavailable))?;
+        val.set_sensitive(true);
+        headers.insert(name, val);
+    }
+
+    Ok(headers)
+}
+
+/// Strip scheme/host/port from an upstream poll/result URL so only path+query
+/// is persisted in SQLite. Rejects cross-origin absolute URLs.
+pub fn strip_origin_if_same(base_url: &Url, raw_url: &str) -> Option<String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let parsed = Url::parse(trimmed).ok()?;
+        if parsed.origin() != base_url.origin() {
+            return None;
+        }
+        let mut path_and_query = parsed.path().to_string();
+        if let Some(query) = parsed.query() {
+            path_and_query.push('?');
+            path_and_query.push_str(query);
+        }
+        return (!path_and_query.is_empty()).then_some(path_and_query);
+    }
+
+    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed).trim();
+    (!without_fragment.is_empty()).then(|| without_fragment.to_string())
+}
+
+/// Resolve an origin-stripped path+query (or relative path) against `route.base_url`.
+pub fn resolve_route_path(base_url: &Url, path_or_rel: &str) -> Result<Url, ManagedError> {
+    let trimmed = path_or_rel.trim();
+    if trimmed.starts_with('/') {
+        base_url
+            .join(trimmed)
+            .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))
+    } else {
+        let joined = format!(
+            "{}/{}",
+            base_url.as_str().trim_end_matches('/'),
+            trimmed.trim_start_matches('/')
+        );
+        Url::parse(&joined)
+            .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))
+    }
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct VideoContentInput {
@@ -184,5 +297,73 @@ impl ProviderRegistry {
 impl Default for ProviderRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod managed_helpers_tests {
+    use super::*;
+    use crate::managed::{Adapter, Secret};
+
+    #[test]
+    fn route_headers_mark_all_auth_and_extra_headers_sensitive() {
+        let sentinel_key = "test-key-SENTINEL-a1b2c3";
+        let sentinel_hdr = "test-hdr-SENTINEL-d4e5f6";
+        for (auth, expected_name, expected_val) in [
+            (AuthType::Bearer, "authorization", format!("Bearer {sentinel_key}")),
+            (AuthType::XApiKey, "x-api-key", sentinel_key.to_string()),
+            (AuthType::XGoogApiKey, "x-goog-api-key", sentinel_key.to_string()),
+        ] {
+            let route = Route {
+                revision: "rev-1".to_string(),
+                adapter: Adapter::OpenaiImageAsync,
+                base_url: Url::parse("https://upstream.invalid/v1").unwrap(),
+                auth,
+                api_key: Secret::new(sentinel_key),
+                upstream_model_id: "upstream-model-a".to_string(),
+                extra_headers: vec![("x-tenant-token".to_string(), Secret::new(sentinel_hdr))],
+                request_profile: serde_json::json!({}),
+            };
+            let headers = build_route_headers(&route).unwrap();
+            let auth_hdr = headers.get(expected_name).unwrap();
+            assert!(auth_hdr.is_sensitive());
+            assert_eq!(auth_hdr.to_str().unwrap(), expected_val);
+
+            let extra = headers.get("x-tenant-token").unwrap();
+            assert!(extra.is_sensitive());
+            assert_eq!(extra.to_str().unwrap(), sentinel_hdr);
+
+            let debug = format!("{:?}", headers);
+            assert!(!debug.contains(sentinel_key));
+            assert!(!debug.contains(sentinel_hdr));
+        }
+    }
+
+    #[test]
+    fn strips_origin_for_same_origin_urls_and_rejects_foreign_origins() {
+        let base = Url::parse("https://upstream.invalid/v1").unwrap();
+        assert_eq!(
+            strip_origin_if_same(&base, "https://upstream.invalid/v1/images/tasks/t-1?view=summary"),
+            Some("/v1/images/tasks/t-1?view=summary".to_string())
+        );
+        assert_eq!(
+            strip_origin_if_same(&base, "/v1/images/t-1"),
+            Some("/v1/images/t-1".to_string())
+        );
+        assert_eq!(
+            strip_origin_if_same(&base, "https://evil.invalid/v1/images/t-1"),
+            None
+        );
+
+        assert_eq!(
+            resolve_route_path(&base, "/v1/images/t-1?view=summary")
+                .unwrap()
+                .as_str(),
+            "https://upstream.invalid/v1/images/t-1?view=summary"
+        );
+        assert_eq!(
+            resolve_route_path(&base, "images/t-1").unwrap().as_str(),
+            "https://upstream.invalid/v1/images/t-1"
+        );
     }
 }
