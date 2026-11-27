@@ -255,4 +255,33 @@ describe('managed auth UI', () => {
     expect(container.querySelector('h1')?.textContent).toBe('登录');
     expect(container.querySelector('[role="alert"]')?.textContent).toBe('登录已过期，请重新登录');
   });
+
+  it('App switches from workspace to ChangePasswordPage on password_change_required event without logging out', async () => {
+    mocks.managedRestore.mockResolvedValueOnce({
+      account: {
+        user_id: 'u-1',
+        username: 'alice',
+        display_name: 'Alice',
+        enterprise_name: 'Acme',
+        must_change_password: false,
+      },
+    });
+    mocks.managedCatalog.mockResolvedValueOnce([]);
+    useProjectStore.setState({ isHydrated: true });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+
+    await vi.waitFor(() =>
+      expect(container.querySelector('[data-testid="project-manager"]')).toBeTruthy()
+    );
+
+    await act(async () => {
+      mocks.sessionChangedListener?.({ reason: 'password_change_required' });
+    });
+
+    expect(useManagedSessionStore.getState().session?.account.must_change_password).toBe(true);
+    expect(container.querySelector('h1')?.textContent).toBe('修改密码');
+  });
 });

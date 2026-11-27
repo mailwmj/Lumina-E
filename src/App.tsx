@@ -259,7 +259,7 @@ function App() {
     );
   }
 
-  if (managedSession.account.must_change_password) {
+  if (managedStatus === 'password_change_required' || managedSession.account.must_change_password) {
     return (
       <ReactFlowProvider>
         <div className="flex h-full w-full flex-col bg-bg-dark">

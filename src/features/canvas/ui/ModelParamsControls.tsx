@@ -4,6 +4,7 @@ import { Check, SlidersHorizontal, Zap } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 import { UI_POPOVER_TRANSITION_MS } from '@/components/ui/motion';
 import { useDialogTransition } from '@/components/ui/useDialogTransition';
+import { MANAGED_PROVIDER_ID } from '@/features/managed/managedModelMapping';
 
 import {
   AUTO_REQUEST_ASPECT_RATIO,
@@ -377,7 +378,7 @@ export const ModelParamsControls = memo(({
           }}
         >
           <span className={modelTextClassName}>{selectedModelName}</span>
-          {showProviderName && (
+          {showProviderName && selectedModel.providerId !== MANAGED_PROVIDER_ID && (
             <span className={providerTextClassName}>{selectedProviderName}</span>
           )}
         </UiChipButton>

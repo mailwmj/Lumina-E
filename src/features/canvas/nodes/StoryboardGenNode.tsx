@@ -29,6 +29,7 @@ import { EXPORT_RESULT_DISPLAY_NAME } from '@/features/canvas/domain/nodeDisplay
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useProjectStore } from '@/stores/projectStore';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import {
   canvasAiGateway,
   graphImageResolver,
@@ -675,6 +676,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     [incomingImageItems]
   );
 
+  const managedModels = useManagedCatalogStore((state) => state.models);
   const imageModels = useMemo(
     () =>
       listConfiguredImageModels({
@@ -682,17 +684,18 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         chaomoImageApi,
         customImageApis,
         lastImageModelSelection,
+        managedModels,
       }),
-    [chaomoImageApi, customImageApis, lastImageModelSelection, openAiImageApi]
+    [chaomoImageApi, customImageApis, lastImageModelSelection, managedModels, openAiImageApi]
   );
 
   const configuredModel = useMemo(
     () =>
       resolveConfiguredImageModel(
-        { openAiImageApi, chaomoImageApi, customImageApis, lastImageModelSelection },
+        { openAiImageApi, chaomoImageApi, customImageApis, lastImageModelSelection, managedModels },
         nodeData.model
       ),
-    [chaomoImageApi, customImageApis, lastImageModelSelection, nodeData.model, openAiImageApi]
+    [chaomoImageApi, customImageApis, lastImageModelSelection, managedModels, nodeData.model, openAiImageApi]
   );
   const hasConfiguredModel = configuredModel !== null;
   const selectedModel = configuredModel ?? UNCONFIGURED_IMAGE_MODEL;

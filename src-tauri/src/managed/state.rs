@@ -1,5 +1,5 @@
 use crate::managed::control_plane::{
-    resolve_control_plane_base_url, AuthedCallError, ControlPlaneClient,
+    resolve_control_plane_base_url, AuthedCallError, ControlPlaneClient, LogoutOutcome,
 };
 use crate::managed::secret::Secret;
 use crate::managed::types::{
@@ -116,12 +116,19 @@ impl ManagedState {
     }
 
     fn mark_password_change_required_if_epoch(&self, expected_epoch: u64) {
-        let mut guard = self.session.write().expect("managed session lock poisoned");
-        if self.epoch.load(Ordering::SeqCst) != expected_epoch {
-            return;
-        }
-        if let Some(session) = guard.as_mut() {
-            session.account.must_change_password = true;
+        let updated = {
+            let mut guard = self.session.write().expect("managed session lock poisoned");
+            if self.epoch.load(Ordering::SeqCst) != expected_epoch {
+                false
+            } else if let Some(session) = guard.as_mut() {
+                session.account.must_change_password = true;
+                true
+            } else {
+                false
+            }
+        };
+        if updated {
+            self.emit_session_changed(SessionChangedReason::PasswordChangeRequired);
         }
     }
 
@@ -163,7 +170,11 @@ impl ManagedState {
         };
         if let Some(prev) = previous {
             self.emit_session_changed(SessionChangedReason::Logout);
-            self.client.logout(&prev.access).await;
+            if self.client.logout(&prev.access).await == LogoutOutcome::AccessUnauthorized {
+                if let Ok(tokens) = self.client.refresh(&prev.refresh).await {
+                    let _ = self.client.logout(&tokens.access_token).await;
+                }
+            }
         }
         Ok(())
     }
@@ -198,7 +209,13 @@ impl ManagedState {
         {
             Ok(tokens) => Ok(tokens),
             Err(AuthedCallError::AccessUnauthorized) if !already_refreshed => {
+                if self.epoch.load(Ordering::SeqCst) != start_epoch {
+                    return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                }
                 let refreshed_access = self.single_flight_refresh_tokens(start_epoch, &access).await?;
+                if self.epoch.load(Ordering::SeqCst) != start_epoch {
+                    return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                }
                 match self
                     .client
                     .change_password(&refreshed_access, current_password, new_password)
@@ -224,12 +241,15 @@ impl ManagedState {
                 let public = PublicSession {
                     account: tokens.account.clone(),
                 };
-                let mut guard = self.session.write().expect("managed session lock poisoned");
-                if self.epoch.load(Ordering::SeqCst) != start_epoch {
-                    return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                {
+                    let mut guard = self.session.write().expect("managed session lock poisoned");
+                    if self.epoch.load(Ordering::SeqCst) != start_epoch {
+                        return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                    }
+                    self.epoch.fetch_add(1, Ordering::SeqCst);
+                    *guard = Some(Session::from_tokens(tokens));
                 }
-                self.epoch.fetch_add(1, Ordering::SeqCst);
-                *guard = Some(Session::from_tokens(tokens));
+                self.emit_session_changed(SessionChangedReason::PasswordChanged);
                 Ok(public)
             }
             Err(err) => {
@@ -247,8 +267,23 @@ impl ManagedState {
     }
 
     pub async fn catalog(&self) -> Result<Vec<PublicModel>, ManagedError> {
-        self.ensure_fresh_routes().await?;
+        let start_epoch = {
+            let guard = self.session.read().expect("managed session lock poisoned");
+            let Some(session) = guard.as_ref() else {
+                return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+            };
+            let epoch = self.epoch();
+            if session.routes_are_fresh(Instant::now()) {
+                return Ok(session.models.clone());
+            }
+            epoch
+        };
+
+        self.ensure_fresh_routes(start_epoch).await?;
         let guard = self.session.read().expect("managed session lock poisoned");
+        if self.epoch.load(Ordering::SeqCst) != start_epoch {
+            return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+        }
         let Some(session) = guard.as_ref() else {
             return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
         };
@@ -259,12 +294,35 @@ impl ManagedState {
     /// Refreshes runtime-config single-flight when the 15-minute route TTL has expired.
     /// Returns `model_unavailable` if the model is absent from the active catalog.
     pub async fn route(&self, public_model_id: &str) -> Result<RouteSnapshot, ManagedError> {
-        self.ensure_fresh_routes().await?;
+        let start_epoch = {
+            let guard = self.session.read().expect("managed session lock poisoned");
+            let Some(session) = guard.as_ref() else {
+                return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+            };
+            let epoch = self.epoch();
+            if session.routes_are_fresh(Instant::now()) {
+                return session
+                    .routes
+                    .get(public_model_id)
+                    .cloned()
+                    .map(|route| RouteSnapshot {
+                        route,
+                        public_model_id: public_model_id.to_string(),
+                        epoch,
+                    })
+                    .ok_or_else(|| ManagedError::non_retryable(ManagedErrorCode::ModelUnavailable));
+            }
+            epoch
+        };
+
+        self.ensure_fresh_routes(start_epoch).await?;
         let guard = self.session.read().expect("managed session lock poisoned");
+        if self.epoch.load(Ordering::SeqCst) != start_epoch {
+            return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+        }
         let Some(session) = guard.as_ref() else {
             return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
         };
-        let epoch = self.epoch();
         session
             .routes
             .get(public_model_id)
@@ -272,7 +330,7 @@ impl ManagedState {
             .map(|route| RouteSnapshot {
                 route,
                 public_model_id: public_model_id.to_string(),
-                epoch,
+                epoch: start_epoch,
             })
             .ok_or_else(|| ManagedError::non_retryable(ManagedErrorCode::ModelUnavailable))
     }
@@ -287,18 +345,39 @@ impl ManagedState {
         public_model_id: &str,
         expected_revision: &str,
     ) -> Result<RouteSnapshot, ManagedError> {
-        match self.ensure_fresh_routes().await {
-            Ok(()) => {
-                let guard = self.session.read().expect("managed session lock poisoned");
-                let Some(session) = guard.as_ref() else {
-                    return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
-                };
-                let epoch = self.epoch();
-                match session.routes.get(public_model_id) {
+        let start_epoch = {
+            let guard = self.session.read().expect("managed session lock poisoned");
+            let Some(session) = guard.as_ref() else {
+                return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+            };
+            let epoch = self.epoch();
+            if session.routes_are_fresh(Instant::now()) {
+                return match session.routes.get(public_model_id) {
                     Some(route) if route.revision == expected_revision => Ok(RouteSnapshot {
                         route: route.clone(),
                         public_model_id: public_model_id.to_string(),
                         epoch,
+                    }),
+                    _ => Err(ManagedError::non_retryable(ManagedErrorCode::RouteChanged)),
+                };
+            }
+            epoch
+        };
+
+        match self.ensure_fresh_routes(start_epoch).await {
+            Ok(()) => {
+                let guard = self.session.read().expect("managed session lock poisoned");
+                if self.epoch.load(Ordering::SeqCst) != start_epoch {
+                    return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                }
+                let Some(session) = guard.as_ref() else {
+                    return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                };
+                match session.routes.get(public_model_id) {
+                    Some(route) if route.revision == expected_revision => Ok(RouteSnapshot {
+                        route: route.clone(),
+                        public_model_id: public_model_id.to_string(),
+                        epoch: start_epoch,
                     }),
                     _ => Err(ManagedError::non_retryable(ManagedErrorCode::RouteChanged)),
                 }
@@ -312,6 +391,9 @@ impl ManagedState {
                 ) =>
             {
                 let guard = self.session.read().expect("managed session lock poisoned");
+                if self.epoch.load(Ordering::SeqCst) != start_epoch {
+                    return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                }
                 let Some(session) = guard.as_ref() else {
                     return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
                 };
@@ -320,12 +402,11 @@ impl ManagedState {
                         ManagedErrorCode::ControlPlaneUnavailable,
                     ));
                 }
-                let epoch = self.epoch();
                 match session.routes.get(public_model_id) {
                     Some(route) if route.revision == expected_revision => Ok(RouteSnapshot {
                         route: route.clone(),
                         public_model_id: public_model_id.to_string(),
-                        epoch,
+                        epoch: start_epoch,
                     }),
                     Some(_) => Err(ManagedError::non_retryable(ManagedErrorCode::RouteChanged)),
                     None => Err(ManagedError::retryable(
@@ -342,6 +423,9 @@ impl ManagedState {
         start_epoch: u64,
         stale_access: &Secret,
     ) -> Result<Secret, ManagedError> {
+        if self.epoch.load(Ordering::SeqCst) != start_epoch {
+            return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+        }
         let _gate = self.refresh_gate.lock().await;
         let refresh_token = {
             let guard = self.session.read().expect("managed session lock poisoned");
@@ -365,6 +449,9 @@ impl ManagedState {
         start_epoch: u64,
         refresh_token: &Secret,
     ) -> Result<Secret, ManagedError> {
+        if self.epoch.load(Ordering::SeqCst) != start_epoch {
+            return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+        }
         match self.client.refresh(refresh_token).await {
             Ok(tokens) => {
                 let new_access = tokens.access_token.clone();
@@ -399,20 +486,13 @@ impl ManagedState {
         }
     }
 
-    async fn ensure_fresh_routes(&self) -> Result<(), ManagedError> {
-        {
-            let guard = self.session.read().expect("managed session lock poisoned");
-            let Some(session) = guard.as_ref() else {
-                return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
-            };
-            if session.routes_are_fresh(Instant::now()) {
-                return Ok(());
-            }
-        }
-
+    async fn ensure_fresh_routes(&self, start_epoch: u64) -> Result<(), ManagedError> {
         let _gate = self.refresh_gate.lock().await;
-        let (start_epoch, mut access, refresh_token, access_expired) = {
+        let (mut access, refresh_token, access_expired) = {
             let guard = self.session.read().expect("managed session lock poisoned");
+            if self.epoch.load(Ordering::SeqCst) != start_epoch {
+                return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+            }
             let Some(session) = guard.as_ref() else {
                 return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
             };
@@ -420,7 +500,6 @@ impl ManagedState {
                 return Ok(());
             }
             (
-                self.epoch(),
                 session.access.clone(),
                 session.refresh.clone(),
                 session.access_is_expired(),
@@ -433,10 +512,20 @@ impl ManagedState {
             already_refreshed = true;
         }
 
+        if self.epoch.load(Ordering::SeqCst) != start_epoch {
+            return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+        }
+
         let config = match self.client.runtime_config(&access).await {
             Ok(cfg) => Ok(cfg),
             Err(AuthedCallError::AccessUnauthorized) if !already_refreshed => {
+                if self.epoch.load(Ordering::SeqCst) != start_epoch {
+                    return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                }
                 let new_access = self.perform_refresh_locked(start_epoch, &refresh_token).await?;
+                if self.epoch.load(Ordering::SeqCst) != start_epoch {
+                    return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                }
                 match self.client.runtime_config(&new_access).await {
                     Ok(cfg) => Ok(cfg),
                     Err(AuthedCallError::AccessUnauthorized) => {
@@ -516,7 +605,9 @@ impl Default for ManagedState {
 mod tests {
     use super::*;
     use crate::managed::types::Adapter;
-    use std::sync::Mutex;
+    use std::future::{poll_fn, Future};
+    use std::sync::{mpsc, Mutex};
+    use std::task::Poll;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::sync::{oneshot, Barrier};
@@ -908,7 +999,12 @@ mod tests {
 
         let session = state.session().expect("session must be preserved");
         assert!(session.account.must_change_password);
-        assert!(events.lock().unwrap().is_empty());
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![SessionChangedEvent {
+                reason: SessionChangedReason::PasswordChangeRequired
+            }]
+        );
     }
 
     #[tokio::test]
@@ -1136,5 +1232,276 @@ mod tests {
         assert_eq!(catalog.len(), 1);
         assert_eq!(catalog[0].public_model_id, "studio-image-1");
         config_mock.assert_async().await;
+    }
+
+    struct BlockingMock {
+        entered: mpsc::Receiver<()>,
+        release: mpsc::Sender<()>,
+    }
+
+    impl BlockingMock {
+        fn wrap(mock: mockito::Mock, status: usize, body: String) -> (mockito::Mock, Self) {
+            let (entered_tx, entered) = mpsc::channel();
+            let (release, release_rx) = mpsc::channel();
+            let release_rx = Mutex::new(release_rx);
+            let mock = mock
+                .with_status(status)
+                .with_header("content-type", "application/json")
+                .with_chunked_body(move |writer| {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                    writer.write_all(body.as_bytes())
+                });
+            (mock, Self { entered, release })
+        }
+
+        async fn wait_entered(&self) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    match self.entered.try_recv() {
+                        Ok(()) => return,
+                        Err(mpsc::TryRecvError::Empty) => tokio::task::yield_now().await,
+                        Err(err) => panic!("blocking mock closed: {err}"),
+                    }
+                }
+            })
+            .await
+            .expect("request did not reach blocking mock");
+        }
+
+        fn release(self) {
+            self.release.send(()).expect("release blocking mock");
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_route_fails_with_auth_expired_after_account_switch() {
+        let mut server = mockito::Server::new_async().await;
+        let _login_a = server
+            .mock("POST", "/api/v1/client/auth/login")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({ "username": "alice" })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(tokens_json("a-access", "2020-01-01T00:00:00Z", "a-refresh", false))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let _login_b = server
+            .mock("POST", "/api/v1/client/auth/login")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({ "username": "bob" })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                serde_json::json!({
+                    "access_token": "b-access",
+                    "access_expires_at": "2099-01-01T00:00:00Z",
+                    "refresh_token": "b-refresh",
+                    "refresh_expires_at": "2099-01-01T00:00:00Z",
+                    "account": {
+                        "user_id": "u-b",
+                        "username": "bob",
+                        "display_name": "Bob",
+                        "enterprise_name": "Acme",
+                        "must_change_password": false
+                    }
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let (refresh_a_mock, pending) = BlockingMock::wrap(
+            server.mock("POST", "/api/v1/client/auth/refresh"),
+            200,
+            tokens_json("a2-access", "2099-01-01T00:00:00Z", "a2-refresh", false),
+        );
+        let refresh_a_mock = refresh_a_mock.expect(1).create_async().await;
+
+        let config_path = format!("/api/v1/client/runtime-config?adapters={}", Adapter::query_value());
+        let config_b_mock = server
+            .mock("GET", config_path.as_str())
+            .match_header("authorization", "Bearer b-access")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(runtime_config_json(
+                900,
+                serde_json::json!([sample_model_json("studio-image-1", "B-only")]),
+            ))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let state = ManagedState::with_base_url(server.url());
+        state.login("alice", "pass").await.expect("login A");
+
+        let (first_a, queued_a) = tokio::join!(state.route("studio-image-1"), async {
+            pending.wait_entered().await;
+            let mut queued = std::pin::pin!(state.route("studio-image-1"));
+            poll_fn(|cx| {
+                assert!(queued.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            state.login("bob", "pass").await.expect("login B");
+            pending.release();
+            queued.await
+        });
+
+        assert_eq!(first_a.unwrap_err().code, ManagedErrorCode::AuthExpired);
+        assert_eq!(queued_a.unwrap_err().code, ManagedErrorCode::AuthExpired);
+        assert_eq!(state.session().unwrap().account.username, "bob");
+        assert_eq!(state.route("studio-image-1").await.unwrap().route.revision, "B-only");
+        refresh_a_mock.assert_async().await;
+        config_b_mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn late_runtime_config_401_after_logout_does_not_trigger_refresh() {
+        let mut server = mockito::Server::new_async().await;
+        let _login = server
+            .mock("POST", "/api/v1/client/auth/login")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(tokens_json("a-access", "2099-01-01T00:00:00Z", "a-refresh", false))
+            .create_async()
+            .await;
+
+        let config_path = format!("/api/v1/client/runtime-config?adapters={}", Adapter::query_value());
+        let (config_mock, pending) = BlockingMock::wrap(
+            server.mock("GET", config_path.as_str()),
+            401,
+            r#"{"error":{"code":"access_expired","message":"expired"}}"#.to_string(),
+        );
+        let config_mock = config_mock.expect(1).create_async().await;
+        let logout_mock = server
+            .mock("POST", "/api/v1/client/auth/logout")
+            .with_status(204)
+            .expect(1)
+            .create_async()
+            .await;
+        let refresh_mock = server
+            .mock("POST", "/api/v1/client/auth/refresh")
+            .with_status(401)
+            .expect(0)
+            .create_async()
+            .await;
+
+        let state = ManagedState::with_base_url(server.url());
+        let events = record_events(&state);
+        state.login("alice", "pass").await.expect("login ok");
+
+        let (late_catalog, ()) = tokio::join!(state.catalog(), async {
+            pending.wait_entered().await;
+            state.logout().await.expect("logout ok");
+            pending.release();
+        });
+
+        assert_eq!(late_catalog.unwrap_err().code, ManagedErrorCode::AuthExpired);
+        assert!(state.session().is_none());
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![SessionChangedEvent {
+                reason: SessionChangedReason::Logout
+            }]
+        );
+        config_mock.assert_async().await;
+        logout_mock.assert_async().await;
+        refresh_mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn logout_replays_once_via_refresh_when_access_returns_401() {
+        let mut server = mockito::Server::new_async().await;
+        let _login = server
+            .mock("POST", "/api/v1/client/auth/login")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(tokens_json("a-access", "2099-01-01T00:00:00Z", "a-refresh", false))
+            .create_async()
+            .await;
+
+        let logout_old = server
+            .mock("POST", "/api/v1/client/auth/logout")
+            .match_header("authorization", "Bearer a-access")
+            .with_status(401)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"error":{"code":"access_expired","message":"expired"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let refresh_mock = server
+            .mock("POST", "/api/v1/client/auth/refresh")
+            .match_body(mockito::Matcher::Json(serde_json::json!({ "refresh_token": "a-refresh" })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(tokens_json("a2-access", "2099-01-01T00:00:00Z", "a2-refresh", false))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let logout_new = server
+            .mock("POST", "/api/v1/client/auth/logout")
+            .match_header("authorization", "Bearer a2-access")
+            .with_status(204)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let state = ManagedState::with_base_url(server.url());
+        let events = record_events(&state);
+        state.login("alice", "pass").await.expect("login ok");
+        state.logout().await.expect("logout ok");
+
+        assert!(state.session().is_none());
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![SessionChangedEvent {
+                reason: SessionChangedReason::Logout
+            }]
+        );
+        logout_old.assert_async().await;
+        refresh_mock.assert_async().await;
+        logout_new.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn change_password_emits_password_changed_session_event() {
+        let mut server = mockito::Server::new_async().await;
+        let _login = server
+            .mock("POST", "/api/v1/client/auth/login")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(tokens_json("access-old", "2099-01-01T00:00:00Z", "refresh-old", false))
+            .create_async()
+            .await;
+
+        let change_mock = server
+            .mock("POST", "/api/v1/client/auth/change-password")
+            .match_header("authorization", "Bearer access-old")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(tokens_json("access-new", "2099-01-01T00:00:00Z", "refresh-new", false))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let state = ManagedState::with_base_url(server.url());
+        let events = record_events(&state);
+        state.login("alice", "old-pass").await.expect("login ok");
+        state
+            .change_password("old-pass", "NewPass123!")
+            .await
+            .expect("change password ok");
+
+        change_mock.assert_async().await;
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![SessionChangedEvent {
+                reason: SessionChangedReason::PasswordChanged
+            }]
+        );
     }
 }

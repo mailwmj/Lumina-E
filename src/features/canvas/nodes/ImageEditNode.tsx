@@ -71,6 +71,7 @@ import { ModelParamsControls } from '@/features/canvas/ui/ModelParamsControls';
 import { UiButton, UiTooltip } from '@/components/ui';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { polishText } from '@/features/canvas/infrastructure/textPolishService';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
 import { createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
@@ -143,6 +144,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
 
   const workflowInputs = resolveInputs(workflowNodes, edges);
 
+  const managedModels = useManagedCatalogStore((state) => state.models);
   const imageModels = useMemo(
     () =>
       listConfiguredImageModels({
@@ -150,17 +152,18 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
         chaomoImageApi,
         customImageApis,
         lastImageModelSelection,
+        managedModels,
       }),
-    [chaomoImageApi, customImageApis, lastImageModelSelection, openAiImageApi]
+    [chaomoImageApi, customImageApis, lastImageModelSelection, managedModels, openAiImageApi]
   );
 
   const configuredModel = useMemo(
     () =>
       resolveConfiguredImageModel(
-        { openAiImageApi, chaomoImageApi, customImageApis, lastImageModelSelection },
+        { openAiImageApi, chaomoImageApi, customImageApis, lastImageModelSelection, managedModels },
         data.model
       ),
-    [chaomoImageApi, customImageApis, data.model, lastImageModelSelection, openAiImageApi]
+    [chaomoImageApi, customImageApis, data.model, lastImageModelSelection, managedModels, openAiImageApi]
   );
   const hasConfiguredModel = configuredModel !== null;
   const selectedModel = configuredModel ?? UNCONFIGURED_IMAGE_MODEL;

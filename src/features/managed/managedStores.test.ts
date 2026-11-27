@@ -100,4 +100,89 @@ describe('managedSessionStore and managedCatalogStore', () => {
     expect(mocks.managedCatalog).toHaveBeenCalledOnce();
     expect(useManagedCatalogStore.getState().models).toHaveLength(2);
   });
+
+  it('discards a late catalog response from account A after switching to account B', async () => {
+    const sessionA: PublicSession = {
+      account: { ...sampleSession.account, user_id: 'u-a', username: 'A', display_name: 'A' },
+    };
+    const sessionB: PublicSession = {
+      account: { ...sampleSession.account, user_id: 'u-b', username: 'B', display_name: 'B' },
+    };
+    const bModels: PublicModel[] = [
+      {
+        public_model_id: 'B-only',
+        display_name: 'B Model',
+        capability: 'image',
+        sort_order: 1,
+      },
+    ];
+
+    let releaseA!: (models: PublicModel[]) => void;
+    const pendingA = new Promise<PublicModel[]>((resolve) => {
+      releaseA = resolve;
+    });
+
+    mocks.managedLogin.mockImplementation(async (username: string) =>
+      username === 'A' ? sessionA : sessionB
+    );
+    let callIndex = 0;
+    mocks.managedCatalog.mockImplementation(() => (callIndex++ === 0 ? pendingA : Promise.resolve(bModels)));
+
+    const loginA = useManagedSessionStore.getState().login('A', 'pass');
+    await vi.waitFor(() => expect(callIndex).toBe(1));
+
+    useManagedSessionStore.getState().handleSessionChanged({ reason: 'logout' });
+    await useManagedSessionStore.getState().login('B', 'pass');
+    expect(useManagedCatalogStore.getState().models.map((m) => m.public_model_id)).toEqual(['B-only']);
+
+    releaseA(sampleModels);
+    await loginA;
+
+    expect(useManagedSessionStore.getState().session?.account.username).toBe('B');
+    expect(useManagedCatalogStore.getState().models.map((m) => m.public_model_id)).toEqual(['B-only']);
+  });
+
+  it('never enters transient authenticated status when catalog returns password_change_required during login or restore', async () => {
+    const observedStatuses: string[] = [];
+    const unsubscribe = useManagedSessionStore.subscribe((state) => {
+      observedStatuses.push(state.status);
+    });
+
+    const mustChangeSession: PublicSession = {
+      account: { ...sampleSession.account, must_change_password: true },
+    };
+
+    mocks.managedLogin.mockResolvedValueOnce(sampleSession);
+    mocks.managedCatalog.mockRejectedValueOnce({
+      code: 'password_change_required',
+      retryable: false,
+    });
+    mocks.managedSession.mockResolvedValueOnce(mustChangeSession);
+
+    await useManagedSessionStore.getState().login('alice', 'pass');
+
+    expect(observedStatuses).not.toContain('authenticated');
+    expect(useManagedSessionStore.getState().status).toBe('password_change_required');
+    expect(useManagedSessionStore.getState().session?.account.must_change_password).toBe(true);
+
+    // Same check for restore()
+    observedStatuses.length = 0;
+    useManagedSessionStore.getState().reset();
+    observedStatuses.length = 0;
+
+    mocks.managedRestore.mockResolvedValueOnce(sampleSession);
+    mocks.managedCatalog.mockRejectedValueOnce({
+      code: 'password_change_required',
+      retryable: false,
+    });
+    mocks.managedSession.mockResolvedValueOnce(mustChangeSession);
+
+    await useManagedSessionStore.getState().restore();
+
+    expect(observedStatuses).not.toContain('authenticated');
+    expect(useManagedSessionStore.getState().status).toBe('password_change_required');
+    expect(useManagedSessionStore.getState().session?.account.must_change_password).toBe(true);
+
+    unsubscribe();
+  });
 });

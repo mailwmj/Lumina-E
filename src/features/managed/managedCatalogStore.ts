@@ -11,7 +11,7 @@ interface ManagedCatalogState {
   loading: boolean;
   error: ManagedError | null;
   setModels: (models: PublicModel[]) => void;
-  load: () => Promise<PublicModel[]>;
+  load: (isCurrent?: () => boolean) => Promise<PublicModel[]>;
   clear: () => void;
 }
 
@@ -26,18 +26,30 @@ const SESSION_CLEARING_CODES = new Set([
   'enterprise_expired',
 ]);
 
-export const useManagedCatalogStore = create<ManagedCatalogState>((set) => ({
+let catalogVersion = 0;
+
+export const useManagedCatalogStore = create<ManagedCatalogState>((set, get) => ({
   models: [],
   loading: false,
   error: null,
-  setModels: (models) => set({ models: sortModels(models), error: null }),
-  load: async () => {
+  setModels: (models) => {
+    catalogVersion += 1;
+    set({ models: sortModels(models), loading: false, error: null });
+  },
+  load: async (isCurrent) => {
+    const requestVersion = ++catalogVersion;
     set({ loading: true, error: null });
     try {
       const models = sortModels(await managedCatalog());
+      if (requestVersion !== catalogVersion || (isCurrent && !isCurrent())) {
+        return get().models;
+      }
       set({ models, loading: false, error: null });
       return models;
     } catch (rawError) {
+      if (requestVersion !== catalogVersion || (isCurrent && !isCurrent())) {
+        return get().models;
+      }
       const managedError = extractManagedError(rawError);
       set((state) => ({
         models:
@@ -48,5 +60,8 @@ export const useManagedCatalogStore = create<ManagedCatalogState>((set) => ({
       throw rawError;
     }
   },
-  clear: () => set({ models: [], loading: false, error: null }),
+  clear: () => {
+    catalogVersion += 1;
+    set({ models: [], loading: false, error: null });
+  },
 }));

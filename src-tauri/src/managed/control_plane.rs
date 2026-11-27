@@ -61,6 +61,12 @@ pub(crate) enum AuthedCallError {
     Managed(ManagedError),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogoutOutcome {
+    Completed,
+    AccessUnauthorized,
+}
+
 #[derive(Clone)]
 pub(crate) struct ControlPlaneClient {
     http: reqwest::Client,
@@ -328,10 +334,10 @@ impl ControlPlaneClient {
         Err(AuthedCallError::Managed(err))
     }
 
-    pub(crate) async fn logout(&self, access_token: &Secret) {
+    pub(crate) async fn logout(&self, access_token: &Secret) -> LogoutOutcome {
         const EVENT: &str = "managed.control_plane.logout";
         let Ok(auth) = bearer_header(access_token) else {
-            return;
+            return LogoutOutcome::Completed;
         };
         match self
             .http
@@ -341,14 +347,27 @@ impl ControlPlaneClient {
             .await
         {
             Ok(response) => {
+                let status = response.status();
+                if status == StatusCode::UNAUTHORIZED {
+                    let _ = read_error_code(response).await;
+                    warn!(
+                        event = EVENT,
+                        status = status.as_u16(),
+                        code = ManagedErrorCode::AuthExpired.as_str(),
+                        "managed logout access unauthorized"
+                    );
+                    return LogoutOutcome::AccessUnauthorized;
+                }
                 info!(
                     event = EVENT,
-                    status = response.status().as_u16(),
+                    status = status.as_u16(),
                     "managed logout request completed"
                 );
+                LogoutOutcome::Completed
             }
             Err(err) => {
                 let _ = map_transport_error(EVENT, &err);
+                LogoutOutcome::Completed
             }
         }
     }
@@ -393,6 +412,7 @@ impl ControlPlaneClient {
         }
 
         if status == StatusCode::UNAUTHORIZED {
+            let _ = read_error_code(response).await;
             warn!(
                 event = EVENT,
                 status = status.as_u16(),

@@ -9,6 +9,7 @@ import { listConfiguredTextModels } from '@/features/canvas/application/textMode
 import { listConfiguredImageModels } from '@/features/canvas/models/availableModels';
 import { IMAGE_GENERATION_RESOLUTION_OPTIONS, resolveImageGenerationResolution } from '@/features/canvas/models/imageGenerationOptions';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 
 const TRIGGER_CLASS = 'h-8 w-full min-w-0 max-w-[125px] rounded-xl border-0 bg-transparent px-2 py-0 text-xs hover:bg-muted focus-visible:ring-2';
 const SEPARATOR = '\u0000';
@@ -34,9 +35,10 @@ export function ModelPickers({ thread, disabled, onChange }: {
   const customImageApis = useSettingsStore((state) => state.customImageApis);
   const capabilities = useAgentSettingsStore((state) => state.modelCapabilities);
   const textModels = useMemo(() => listConfiguredTextModels(textApis), [textApis]);
+  const managedModels = useManagedCatalogStore((state) => state.models);
   const imageModels = useMemo(
-    () => listConfiguredImageModels({ openAiImageApi, chaomoImageApi, customImageApis }),
-    [chaomoImageApi, customImageApis, openAiImageApi],
+    () => listConfiguredImageModels({ openAiImageApi, chaomoImageApi, customImageApis, managedModels }),
+    [chaomoImageApi, customImageApis, managedModels, openAiImageApi],
   );
   const ambiguousModelIds = useMemo(() => {
     const seen = new Set<string>();
