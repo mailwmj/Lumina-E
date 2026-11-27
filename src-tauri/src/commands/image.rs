@@ -59,6 +59,45 @@ impl ImageDerivativePolicy {
 }
 
 const MAX_IMAGE_DOWNLOAD_REDIRECTS: usize = 5;
+const MAX_GENERATED_IMAGE_DOWNLOAD_BYTES: usize = 50 * 1024 * 1024;
+
+pub(crate) fn is_https_to_http_downgrade(from: &Url, to: &Url) -> bool {
+    from.scheme().eq_ignore_ascii_case("https") && !to.scheme().eq_ignore_ascii_case("https")
+}
+
+fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in chunk_type.iter().chain(data.iter()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+fn sanitize_png_iccp_chunk(data: &[u8]) -> Option<Vec<u8>> {
+    let sep = data.iter().position(|&b| b == 0)?;
+    // Must contain: profile name + NUL + compression method byte + compressed profile bytes.
+    if sep + 2 >= data.len() {
+        return None;
+    }
+    let mut sanitized_data = Vec::with_capacity(3 + (data.len() - sep));
+    sanitized_data.extend_from_slice(b"ICC");
+    sanitized_data.extend_from_slice(&data[sep..]);
+    let len = u32::try_from(sanitized_data.len()).ok()?;
+    let crc = png_crc32(b"iCCP", &sanitized_data);
+    let mut chunk = Vec::with_capacity(12 + sanitized_data.len());
+    chunk.extend_from_slice(&len.to_be_bytes());
+    chunk.extend_from_slice(b"iCCP");
+    chunk.extend_from_slice(&sanitized_data);
+    chunk.extend_from_slice(&crc.to_be_bytes());
+    Some(chunk)
+}
 
 fn normalize_generated_image_filename_segment(value: &str, fallback: &str) -> String {
     let mut normalized = String::new();
@@ -183,7 +222,12 @@ pub(crate) fn strip_png_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
             seen_iend = true;
         }
 
-        if is_allowed_png_chunk(chunk_type) {
+        if chunk_type == b"iCCP" {
+            let chunk_data = &bytes[pos + 8..pos + 8 + len];
+            if let Some(sanitized) = sanitize_png_iccp_chunk(chunk_data) {
+                out.extend_from_slice(&sanitized);
+            }
+        } else if is_allowed_png_chunk(chunk_type) {
             out.extend_from_slice(&bytes[pos..chunk_end]);
         }
 
@@ -274,8 +318,16 @@ pub(crate) fn strip_jpeg_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 }
                 break;
             }
+        } else if marker == 0xE2 {
+            // APP2: retain only ICC_PROFILE color chunks, strip all other APP2 payloads (MPF/FPXR/JUMBF).
+            let payload = &bytes[pos + 2..seg_end];
+            if payload.starts_with(b"ICC_PROFILE\0") && payload.len() >= 14 {
+                out.extend_from_slice(&[0xFF, marker]);
+                out.extend_from_slice(&bytes[pos..seg_end]);
+            }
+            pos = seg_end;
         } else if (0xE1..=0xEF).contains(&marker) || marker == 0xFE {
-            // Strip APP1-APP15 (EXIF, XMP, ICC/FPXR, JUMBF/C2PA, IPTC, Adobe) and COM segments.
+            // Strip APP1, APP3-APP15 (EXIF, XMP, IPTC, Adobe, etc.) and COM segments.
             pos = seg_end;
         } else {
             out.extend_from_slice(&[0xFF, marker]);
@@ -367,16 +419,117 @@ pub(crate) fn strip_webp_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn skip_gif_sub_blocks(bytes: &[u8], start: usize) -> Result<usize, String> {
+    let mut pos = start;
+    loop {
+        if pos >= bytes.len() {
+            return Err("Truncated GIF sub-block".to_string());
+        }
+        let block_len = bytes[pos] as usize;
+        pos += 1;
+        if block_len == 0 {
+            return Ok(pos);
+        }
+        pos = pos
+            .checked_add(block_len)
+            .ok_or_else(|| "GIF sub-block length overflow".to_string())?;
+        if pos > bytes.len() {
+            return Err("Truncated GIF sub-block payload".to_string());
+        }
+    }
+}
+
+pub(crate) fn strip_gif_metadata(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < 13 || (!bytes.starts_with(b"GIF87a") && !bytes.starts_with(b"GIF89a")) {
+        return Err("Invalid GIF signature".to_string());
+    }
+
+    let mut pos = 13usize;
+    let packed = bytes[10];
+    if (packed & 0x80) != 0 {
+        let gct_size = 3usize * (1usize << ((packed & 0x07) as usize + 1));
+        pos = pos
+            .checked_add(gct_size)
+            .ok_or_else(|| "GIF global color table overflow".to_string())?;
+        if pos > bytes.len() {
+            return Err("Truncated GIF global color table".to_string());
+        }
+    }
+
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..pos]);
+
+    let mut seen_image = false;
+    let mut seen_trailer = false;
+
+    while pos < bytes.len() {
+        let introducer = bytes[pos];
+        match introducer {
+            0x3B => {
+                out.push(0x3B);
+                seen_trailer = true;
+                break;
+            }
+            0x2C => {
+                let block_start = pos;
+                if pos + 10 > bytes.len() {
+                    return Err("Truncated GIF image descriptor".to_string());
+                }
+                let local_packed = bytes[pos + 9];
+                pos += 10;
+                if (local_packed & 0x80) != 0 {
+                    let lct_size = 3usize * (1usize << ((local_packed & 0x07) as usize + 1));
+                    pos = pos
+                        .checked_add(lct_size)
+                        .ok_or_else(|| "GIF local color table overflow".to_string())?;
+                    if pos > bytes.len() {
+                        return Err("Truncated GIF local color table".to_string());
+                    }
+                }
+                // LZW minimum code size
+                if pos >= bytes.len() {
+                    return Err("Truncated GIF LZW code size".to_string());
+                }
+                pos += 1;
+                pos = skip_gif_sub_blocks(bytes, pos)?;
+                out.extend_from_slice(&bytes[block_start..pos]);
+                seen_image = true;
+            }
+            0x21 => {
+                let ext_start = pos;
+                if pos + 2 > bytes.len() {
+                    return Err("Truncated GIF extension".to_string());
+                }
+                let label = bytes[pos + 1];
+                pos = skip_gif_sub_blocks(bytes, pos + 2)?;
+                // Preserve Graphic Control Extension (0xF9); strip Comment (0xFE), Application/XMP (0xFF), Plain Text (0x01), etc.
+                if label == 0xF9 {
+                    out.extend_from_slice(&bytes[ext_start..pos]);
+                }
+            }
+            _ => return Err("Malformed GIF block introducer".to_string()),
+        }
+    }
+
+    if !seen_image || !seen_trailer {
+        return Err("Incomplete GIF stream".to_string());
+    }
+
+    Ok(out)
+}
+
 pub(crate) fn strip_image_metadata(bytes: &[u8]) -> Result<(Vec<u8>, &'static str), String> {
     let ext = detect_image_magic(bytes)
         .ok_or_else(|| "Downloaded payload is not a supported image format".to_string())?;
-    let stripped = match ext {
-        "png" => strip_png_metadata(bytes)?,
-        "jpg" => strip_jpeg_metadata(bytes)?,
-        "webp" => strip_webp_metadata(bytes)?,
-        "gif" => bytes.to_vec(),
+    let (stripped, format) = match ext {
+        "png" => (strip_png_metadata(bytes)?, ImageFormat::Png),
+        "jpg" => (strip_jpeg_metadata(bytes)?, ImageFormat::Jpeg),
+        "webp" => (strip_webp_metadata(bytes)?, ImageFormat::WebP),
+        "gif" => (strip_gif_metadata(bytes)?, ImageFormat::Gif),
         _ => return Err("Unsupported image format".to_string()),
     };
+    image::load_from_memory_with_format(&stripped, format)
+        .map_err(|_| "Downloaded image failed decode verification".to_string())?;
     Ok((stripped, ext))
 }
 
@@ -420,23 +573,40 @@ pub(crate) async fn download_generated_image_bytes(
         return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
     }
 
-    if trimmed.starts_with("data:") {
+    if trimmed
+        .get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("data:"))
+    {
         let (bytes, _) = parse_data_url(trimmed)
             .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
+        if bytes.len() > MAX_GENERATED_IMAGE_DOWNLOAD_BYTES {
+            return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+        }
         return Ok(bytes);
     }
 
-    let initial_url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        Url::parse(trimmed)
+    let initial_url = if trimmed.starts_with("//") {
+        route
+            .base_url
+            .join(trimmed)
             .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
+    } else if let Ok(parsed) = Url::parse(trimmed) {
+        if matches!(parsed.scheme(), "http" | "https") {
+            parsed
+        } else {
+            return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+        }
     } else if trimmed.starts_with('/') {
         resolve_route_path(&route.base_url, trimmed)
             .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
     } else {
-        // Accept raw base64 payloads if they decode to a valid image.
+        // Accept raw base64 payloads if they decode to a valid image within size limits.
         let decoded = STANDARD
             .decode(trimmed)
             .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
+        if decoded.len() > MAX_GENERATED_IMAGE_DOWNLOAD_BYTES {
+            return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+        }
         return Ok(decoded);
     };
 
@@ -444,6 +614,7 @@ pub(crate) async fn download_generated_image_bytes(
         return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
     }
 
+    let initial_is_https = initial_url.scheme().eq_ignore_ascii_case("https");
     let api_origin = route.base_url.origin();
     let policy_origin = api_origin.clone();
     let same_origin_client = reqwest::Client::builder()
@@ -455,6 +626,15 @@ pub(crate) async fn download_generated_image_bytes(
             }
             if !matches!(attempt.url().scheme(), "http" | "https") {
                 return attempt.error("unsupported redirect scheme");
+            }
+            if (initial_is_https
+                || attempt
+                    .previous()
+                    .iter()
+                    .any(|prev| prev.scheme().eq_ignore_ascii_case("https")))
+                && !attempt.url().scheme().eq_ignore_ascii_case("https")
+            {
+                return attempt.error("https to http downgrade refused");
             }
             if attempt.url().origin() == policy_origin {
                 attempt.follow()
@@ -476,12 +656,21 @@ pub(crate) async fn download_generated_image_bytes(
             if !matches!(attempt.url().scheme(), "http" | "https") {
                 return attempt.error("unsupported redirect scheme");
             }
+            if (initial_is_https
+                || attempt
+                    .previous()
+                    .iter()
+                    .any(|prev| prev.scheme().eq_ignore_ascii_case("https")))
+                && !attempt.url().scheme().eq_ignore_ascii_case("https")
+            {
+                return attempt.error("https to http downgrade refused");
+            }
             attempt.follow()
         }))
         .build()
         .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
 
-    let response = if initial_url.origin() == api_origin {
+    let mut response = if initial_url.origin() == api_origin {
         let headers = build_route_headers(route)
             .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
         let first_resp = same_origin_client
@@ -509,7 +698,16 @@ pub(crate) async fn download_generated_image_bytes(
                 .url()
                 .join(location)
                 .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
-            if !matches!(next_url.scheme(), "http" | "https") {
+            if !matches!(next_url.scheme(), "http" | "https")
+                || is_https_to_http_downgrade(first_resp.url(), &next_url)
+                || (initial_is_https && !next_url.scheme().eq_ignore_ascii_case("https"))
+            {
+                warn!(
+                    job_id = job_id,
+                    stage = "download",
+                    code = ManagedErrorCode::DownloadFailed.as_str(),
+                    "image redirect refused due to unsupported scheme or https downgrade"
+                );
                 return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
             }
             // Cross-origin hop: issue clean request without any auth or extra headers.
@@ -557,38 +755,63 @@ pub(crate) async fn download_generated_image_bytes(
         return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
     }
 
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|_| {
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_GENERATED_IMAGE_DOWNLOAD_BYTES as u64)
+    {
+        warn!(
+            job_id = job_id,
+            stage = "download",
+            http_status = status.as_u16(),
+            code = ManagedErrorCode::DownloadFailed.as_str(),
+            "image download content-length exceeded 50 MiB limit"
+        );
+        return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+    }
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        warn!(
+            job_id = job_id,
+            stage = "download",
+            http_status = status.as_u16(),
+            code = ManagedErrorCode::DownloadFailed.as_str(),
+            "image download body read failed"
+        );
+        ManagedError::retryable(ManagedErrorCode::DownloadFailed)
+    })? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_GENERATED_IMAGE_DOWNLOAD_BYTES {
             warn!(
                 job_id = job_id,
                 stage = "download",
                 http_status = status.as_u16(),
                 code = ManagedErrorCode::DownloadFailed.as_str(),
-                "image download body read failed"
+                "image download stream exceeded 50 MiB limit"
             );
-            ManagedError::retryable(ManagedErrorCode::DownloadFailed)
-        })?
-        .to_vec();
+            return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
 
     Ok(bytes)
 }
 
-pub(crate) async fn download_and_persist_generated_image(
+pub(crate) struct PreparedGeneratedImage {
+    pub(crate) clean_bytes: Vec<u8>,
+    pub(crate) extension: &'static str,
+}
+
+pub(crate) async fn download_and_prepare_generated_image(
     route: &Route,
     image_source: &str,
-    output_dir: PathBuf,
-    public_model_id: &str,
     job_id: &str,
     timeout: Duration,
-) -> Result<String, ManagedError> {
+) -> Result<PreparedGeneratedImage, ManagedError> {
     let raw_bytes = download_generated_image_bytes(route, image_source, job_id, timeout).await?;
-    let public_model_id = public_model_id.to_string();
     let job_id_owned = job_id.to_string();
 
     tokio::task::spawn_blocking(move || {
-        let (clean_bytes, ext) = strip_image_metadata(&raw_bytes).map_err(|_| {
+        let (clean_bytes, extension) = strip_image_metadata(&raw_bytes).map_err(|_| {
             warn!(
                 job_id = job_id_owned.as_str(),
                 stage = "persist",
@@ -597,12 +820,27 @@ pub(crate) async fn download_and_persist_generated_image(
             );
             ManagedError::retryable(ManagedErrorCode::DownloadFailed)
         })?;
+        Ok(PreparedGeneratedImage {
+            clean_bytes,
+            extension,
+        })
+    })
+    .await
+    .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
+}
 
-        let filename = generate_image_filename(&public_model_id, ext);
+pub(crate) async fn persist_prepared_generated_image(
+    prepared: PreparedGeneratedImage,
+    output_dir: PathBuf,
+    public_model_id: String,
+    job_id: String,
+) -> Result<String, ManagedError> {
+    tokio::task::spawn_blocking(move || {
+        let filename = generate_image_filename(&public_model_id, prepared.extension);
         let output_path = output_dir.join(filename);
-        write_file_atomic(&output_path, &clean_bytes).map_err(|_| {
+        write_file_atomic(&output_path, &prepared.clean_bytes).map_err(|_| {
             warn!(
-                job_id = job_id_owned.as_str(),
+                job_id = job_id.as_str(),
                 stage = "persist",
                 code = ManagedErrorCode::DownloadFailed.as_str(),
                 "atomic write of generated image failed"
@@ -611,7 +849,7 @@ pub(crate) async fn download_and_persist_generated_image(
         })?;
 
         info!(
-            job_id = job_id_owned.as_str(),
+            job_id = job_id.as_str(),
             stage = "persist",
             "generated image persisted"
         );
@@ -619,6 +857,25 @@ pub(crate) async fn download_and_persist_generated_image(
     })
     .await
     .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
+}
+
+#[allow(dead_code)]
+pub(crate) async fn download_and_persist_generated_image(
+    route: &Route,
+    image_source: &str,
+    output_dir: PathBuf,
+    public_model_id: &str,
+    job_id: &str,
+    timeout: Duration,
+) -> Result<String, ManagedError> {
+    let prepared = download_and_prepare_generated_image(route, image_source, job_id, timeout).await?;
+    persist_prepared_generated_image(
+        prepared,
+        output_dir,
+        public_model_id.to_string(),
+        job_id.to_string(),
+    )
+    .await
 }
 
 fn save_generated_image_bytes(
@@ -3380,6 +3637,228 @@ mod tests {
     fn rejects_non_image_magic_bytes() {
         assert!(super::strip_image_metadata(b"<html>error</html>").is_err());
         assert!(super::strip_image_metadata(b"").is_err());
+    }
+
+    fn zlib_store(data: &[u8]) -> Vec<u8> {
+        let len = data.len() as u16;
+        let nlen = !len;
+        let mut s1: u32 = 1;
+        let mut s2: u32 = 0;
+        for &b in data {
+            s1 = (s1 + u32::from(b)) % 65_521;
+            s2 = (s2 + s1) % 65_521;
+        }
+        let adler32 = (s2 << 16) | s1;
+        let mut out = Vec::with_capacity(2 + 5 + data.len() + 4);
+        out.extend_from_slice(&[0x78, 0x01, 0x01]);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&nlen.to_le_bytes());
+        out.extend_from_slice(data);
+        out.extend_from_slice(&adler32.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn s4_v3_v7_sanitizes_png_iccp_name_keeps_jpeg_icc_strips_gif_extensions_and_validates_decode()
+    {
+        // 1. PNG with iCCP containing brand sentinel in profile name
+        let src_rgba =
+            RgbaImage::from_fn(4, 4, |x, y| Rgba([x as u8 * 30, y as u8 * 40, 90, 255]));
+        let mut png_buf = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(src_rgba.clone())
+            .write_to(&mut png_buf, image::ImageFormat::Png)
+            .unwrap();
+        let clean_png = png_buf.into_inner();
+        let mut iccp_data = Vec::new();
+        iccp_data.extend_from_slice(b"SENTINEL-VENDOR-PROFILE\0\x00");
+        iccp_data.extend_from_slice(&zlib_store(b"minimal-icc-payload-bytes"));
+        let mut dirty_png = Vec::new();
+        dirty_png.extend_from_slice(&clean_png[..33]);
+        dirty_png.extend_from_slice(&png_chunk(b"iCCP", &iccp_data));
+        dirty_png.extend_from_slice(&clean_png[33..]);
+
+        let (stripped_png, ext) = super::strip_image_metadata(&dirty_png).unwrap();
+        assert_eq!(ext, "png");
+        assert!(stripped_png.windows(4).any(|w| w == b"iCCP"));
+        assert!(stripped_png.windows(5).any(|w| w == b"ICC\0\x00"));
+        assert!(!stripped_png
+            .windows(b"SENTINEL-VENDOR-PROFILE".len())
+            .any(|w| w == b"SENTINEL-VENDOR-PROFILE"));
+        assert_eq!(
+            image::load_from_memory(&stripped_png).unwrap().to_rgba8(),
+            src_rgba
+        );
+
+        // 2. JPEG with APP2 ICC_PROFILE (must retain) + non-ICC APP2 MPF + EXIF + COM (must strip)
+        let mut jpeg_buf = Vec::new();
+        DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(src_rgba.clone()).to_rgb8())
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+                &mut jpeg_buf,
+                95,
+            ))
+            .unwrap();
+        let expected_rgb = image::load_from_memory(&jpeg_buf).unwrap().to_rgb8();
+        let dirty_jpeg = inject_jpeg_segments(
+            &jpeg_buf,
+            &[
+                (0xE1, b"Exif\0\0SENTINEL-EXIF"),
+                (0xE2, b"ICC_PROFILE\0\x01\x01ICC-COLOR-DATA"),
+                (0xE2, b"MPF\0SENTINEL-NON-ICC-APP2"),
+                (0xFE, b"SENTINEL-COM"),
+            ],
+        );
+        let (stripped_jpeg, jpeg_ext) = super::strip_image_metadata(&dirty_jpeg).unwrap();
+        assert_eq!(jpeg_ext, "jpg");
+        assert!(stripped_jpeg
+            .windows(b"ICC_PROFILE\0".len())
+            .any(|w| w == b"ICC_PROFILE\0"));
+        assert!(stripped_jpeg
+            .windows(b"ICC-COLOR-DATA".len())
+            .any(|w| w == b"ICC-COLOR-DATA"));
+        assert!(!stripped_jpeg
+            .windows(b"SENTINEL".len())
+            .any(|w| w == b"SENTINEL"));
+        assert_eq!(
+            image::load_from_memory(&stripped_jpeg).unwrap().to_rgb8(),
+            expected_rgb
+        );
+
+        // 3. GIF with Comment Extension (0x21 0xFE) and Application Extension (0x21 0xFF XMP/vendor)
+        let mut gif_buf = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(src_rgba.clone())
+            .write_to(&mut gif_buf, image::ImageFormat::Gif)
+            .unwrap();
+        let clean_gif = gif_buf.into_inner();
+        let comment_ext = [
+            b"\x21\xFE".as_slice(),
+            &[18u8],
+            b"SENTINEL-GIF-BRAND",
+            b"\x00",
+        ]
+        .concat();
+        let app_ext = [
+            b"\x21\xFF\x0BXMP DataXMP".as_slice(),
+            &[16u8],
+            b"SENTINEL-GIF-XMP",
+            b"\x00",
+        ]
+        .concat();
+        let dirty_gif = [
+            &clean_gif[..clean_gif.len() - 1],
+            comment_ext.as_slice(),
+            app_ext.as_slice(),
+            &clean_gif[clean_gif.len() - 1..],
+        ]
+        .concat();
+        let (stripped_gif, gif_ext) = super::strip_image_metadata(&dirty_gif).unwrap();
+        assert_eq!(gif_ext, "gif");
+        assert!(!stripped_gif
+            .windows(b"SENTINEL".len())
+            .any(|w| w == b"SENTINEL"));
+        assert!(image::load_from_memory(&stripped_gif).is_ok());
+
+        // 4. V7: structural fake PNG (valid signature + IHDR/IDAT/IEND framing, invalid image stream) must be rejected
+        let structural_fake_png = [
+            b"\x89PNG\r\n\x1a\n".as_slice(),
+            &png_chunk(b"IHDR", &[0]),
+            &png_chunk(b"IDAT", b"not-valid-zlib"),
+            &png_chunk(b"IEND", b""),
+        ]
+        .concat();
+        assert!(
+            super::strip_image_metadata(&structural_fake_png).is_err(),
+            "structural fake PNG must fail decode validation"
+        );
+    }
+
+    #[tokio::test]
+    async fn v6_enforces_50mib_streaming_limit_and_refuses_https_to_http_downgrade() {
+        use crate::managed::{Adapter, AuthType, ManagedErrorCode, Route, Secret};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use url::Url;
+
+        let mut server = mockito::Server::new_async().await;
+        let chunks_sent = Arc::new(AtomicUsize::new(0));
+        let chunks_sent_clone = chunks_sent.clone();
+        let _oversize = server
+            .mock("GET", "/oversize.png")
+            .with_chunked_body(move |w| {
+                let mb = vec![0xAAu8; 1024 * 1024];
+                for _ in 0..64 {
+                    if w.write_all(&mb).is_err() {
+                        break;
+                    }
+                    chunks_sent_clone.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            })
+            .create_async()
+            .await;
+
+        let route = Route {
+            revision: "rev-v6".to_string(),
+            adapter: Adapter::OpenaiImageAsync,
+            base_url: Url::parse(&format!("{}/v1", server.url())).unwrap(),
+            auth: AuthType::Bearer,
+            api_key: Secret::new("test-key-SENTINEL-v6"),
+            upstream_model_id: "upstream-model-v6".to_string(),
+            extra_headers: vec![],
+            request_profile: serde_json::json!({}),
+        };
+
+        let result = super::download_generated_image_bytes(
+            &route,
+            "/oversize.png",
+            "job-oversize",
+            Duration::from_secs(10),
+        )
+        .await;
+        let err = match result {
+            Ok(bytes) => panic!("expected DownloadFailed for oversize stream, got {} bytes", bytes.len()),
+            Err(err) => err,
+        };
+        assert_eq!(err.code, ManagedErrorCode::DownloadFailed);
+        assert!(
+            chunks_sent.load(Ordering::SeqCst) < 64,
+            "download should abort streaming before reading full 64 MiB"
+        );
+
+        // Also test Content-Length > 50 MiB early rejection
+        let _oversize_cl = server
+            .mock("GET", "/oversize-cl.png")
+            .with_status(200)
+            .with_header("content-length", &(51 * 1024 * 1024).to_string())
+            .with_body("tiny")
+            .create_async()
+            .await;
+        let cl_result = super::download_generated_image_bytes(
+            &route,
+            "/oversize-cl.png",
+            "job-oversize-cl",
+            Duration::from_secs(5),
+        )
+        .await;
+        let err_cl = match cl_result {
+            Ok(bytes) => panic!("expected DownloadFailed for oversize Content-Length, got {} bytes", bytes.len()),
+            Err(err) => err,
+        };
+        assert_eq!(err_cl.code, ManagedErrorCode::DownloadFailed);
+
+        // HTTPS -> HTTP downgrade policy check
+        assert!(super::is_https_to_http_downgrade(
+            &Url::parse("https://upstream.invalid/a").unwrap(),
+            &Url::parse("http://cdn.other.invalid/b").unwrap()
+        ));
+        assert!(!super::is_https_to_http_downgrade(
+            &Url::parse("https://upstream.invalid/a").unwrap(),
+            &Url::parse("https://cdn.other.invalid/b").unwrap()
+        ));
+        assert!(!super::is_https_to_http_downgrade(
+            &Url::parse("http://127.0.0.1:8080/a").unwrap(),
+            &Url::parse("http://127.0.0.1:8081/b").unwrap()
+        ));
     }
 
     #[tokio::test]

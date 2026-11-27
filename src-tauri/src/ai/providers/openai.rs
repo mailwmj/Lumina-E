@@ -3,8 +3,10 @@ use reqwest::multipart::{Form, Part};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::Duration;
 use tracing::{info, warn};
+use url::Url;
 
 use super::image_input::{
     load_reference_image, normalize_openai_reference_image_for_transport,
@@ -28,6 +30,7 @@ pub enum ImageSizeMode {
     None,
     StandardBuckets,
     PixelFromRatio,
+    ResolutionTable,
     Tier,
 }
 
@@ -44,6 +47,7 @@ pub enum MultipartImageFieldMode {
     BracketWhenMultiple,
     AlwaysBracket,
     AlwaysSingle,
+    FirstSingleRestBracket,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,11 +124,15 @@ pub struct ImageRequestProfileWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_mode: Option<ImageSizeMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_table: Option<BTreeMap<String, BTreeMap<String, String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_size_tiers: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_ratio: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_format: Option<ResponseFormatMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_format: Option<ResponseFormatMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub async_mode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,9 +147,12 @@ pub struct ImageRequestProfileWire {
 pub struct ImageRequestProfile {
     pub quality: ImageQualityMode,
     pub size_mode: ImageSizeMode,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub size_table: BTreeMap<String, BTreeMap<String, String>>,
     pub allowed_size_tiers: Vec<String>,
     pub send_ratio: bool,
     pub response_format: ResponseFormatMode,
+    pub output_format: ResponseFormatMode,
     pub async_mode: bool,
     pub supports_reference_images: bool,
     pub edit_format: ImageEditFormat,
@@ -155,9 +166,11 @@ impl ImageRequestProfile {
             Adapter::OpenaiImage => Self {
                 quality: ImageQualityMode::FromResolution,
                 size_mode: ImageSizeMode::StandardBuckets,
+                size_table: BTreeMap::new(),
                 allowed_size_tiers: default_tiers,
                 send_ratio: false,
                 response_format: ResponseFormatMode::Omit,
+                output_format: ResponseFormatMode::Omit,
                 async_mode: false,
                 supports_reference_images: true,
                 edit_format: ImageEditFormat::Multipart,
@@ -166,9 +179,11 @@ impl ImageRequestProfile {
             Adapter::OpenaiImageAsync => Self {
                 quality: ImageQualityMode::Fixed("high".to_string()),
                 size_mode: ImageSizeMode::None,
+                size_table: BTreeMap::new(),
                 allowed_size_tiers: default_tiers,
                 send_ratio: true,
                 response_format: ResponseFormatMode::Value("url".to_string()),
+                output_format: ResponseFormatMode::Omit,
                 async_mode: true,
                 supports_reference_images: true,
                 edit_format: ImageEditFormat::Multipart,
@@ -177,9 +192,11 @@ impl ImageRequestProfile {
             Adapter::GeminiImage | Adapter::OpenaiChat => Self {
                 quality: ImageQualityMode::Omit,
                 size_mode: ImageSizeMode::None,
+                size_table: BTreeMap::new(),
                 allowed_size_tiers: default_tiers,
                 send_ratio: false,
                 response_format: ResponseFormatMode::Omit,
+                output_format: ResponseFormatMode::Omit,
                 async_mode: false,
                 supports_reference_images: true,
                 edit_format: ImageEditFormat::Multipart,
@@ -198,6 +215,18 @@ impl ImageRequestProfile {
         if let Some(size_mode) = wire.size_mode {
             profile.size_mode = size_mode;
         }
+        if let Some(size_table) = wire.size_table {
+            profile.size_table = size_table
+                .into_iter()
+                .map(|(res, ratios)| {
+                    let normalized_ratios = ratios
+                        .into_iter()
+                        .map(|(ratio, size)| (ratio.trim().to_ascii_lowercase(), size.trim().to_string()))
+                        .collect();
+                    (res.trim().to_ascii_uppercase(), normalized_ratios)
+                })
+                .collect();
+        }
         if let Some(tiers) = wire.allowed_size_tiers {
             if !tiers.is_empty() {
                 profile.allowed_size_tiers = tiers;
@@ -208,6 +237,9 @@ impl ImageRequestProfile {
         }
         if let Some(response_format) = wire.response_format {
             profile.response_format = response_format;
+        }
+        if let Some(output_format) = wire.output_format {
+            profile.output_format = output_format;
         }
         if let Some(async_mode) = wire.async_mode {
             profile.async_mode = async_mode;
@@ -249,6 +281,21 @@ impl ImageRequestProfile {
             ImageSizeMode::PixelFromRatio => {
                 Some(resolve_pixel_image_size(resolution, aspect_ratio))
             }
+            ImageSizeMode::ResolutionTable => {
+                let normalized_res = resolution.trim().to_ascii_uppercase();
+                if normalized_res.contains('X') {
+                    return Some(resolve_pixel_image_size(resolution, aspect_ratio));
+                }
+                let normalized_ratio = aspect_ratio.trim().to_ascii_lowercase();
+                if let Some(mapped) = self
+                    .size_table
+                    .get(&normalized_res)
+                    .and_then(|ratios| ratios.get(&normalized_ratio))
+                {
+                    return Some(mapped.clone());
+                }
+                Some(resolve_pixel_image_size(resolution, aspect_ratio))
+            }
             ImageSizeMode::Tier => {
                 let normalized = resolution.trim().to_ascii_uppercase();
                 self.allowed_size_tiers
@@ -266,7 +313,14 @@ impl ImageRequestProfile {
         }
     }
 
-    pub fn resolve_multipart_image_field(&self, total_refs: usize) -> &'static str {
+    pub fn resolve_output_format(&self) -> Option<&str> {
+        match &self.output_format {
+            ResponseFormatMode::Omit => None,
+            ResponseFormatMode::Value(value) => Some(value.as_str()),
+        }
+    }
+
+    pub fn resolve_multipart_image_field_at(&self, index: usize, total_refs: usize) -> &'static str {
         match self.multipart_image_field {
             MultipartImageFieldMode::BracketWhenMultiple => {
                 if total_refs > 1 {
@@ -277,7 +331,19 @@ impl ImageRequestProfile {
             }
             MultipartImageFieldMode::AlwaysBracket => "image[]",
             MultipartImageFieldMode::AlwaysSingle => "image",
+            MultipartImageFieldMode::FirstSingleRestBracket => {
+                if index == 0 {
+                    "image"
+                } else {
+                    "image[]"
+                }
+            }
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn resolve_multipart_image_field(&self, total_refs: usize) -> &'static str {
+        self.resolve_multipart_image_field_at(0, total_refs)
     }
 }
 
@@ -346,6 +412,9 @@ pub(crate) fn build_profile_generation_body(
     if let Some(quality) = profile.resolve_quality(resolution) {
         body["quality"] = Value::String(quality);
     }
+    if let Some(output_format) = profile.resolve_output_format() {
+        body["output_format"] = Value::String(output_format.to_string());
+    }
     if let Some(response_format) = profile.resolve_response_format() {
         body["response_format"] = Value::String(response_format.to_string());
     }
@@ -370,6 +439,9 @@ pub(crate) fn build_profile_edit_text_fields(
     if profile.send_ratio {
         fields.push(("ratio".to_string(), aspect_ratio.to_string()));
     }
+    if let Some(output_format) = profile.resolve_output_format() {
+        fields.push(("output_format".to_string(), output_format.to_string()));
+    }
     if let Some(response_format) = profile.resolve_response_format() {
         fields.push(("response_format".to_string(), response_format.to_string()));
     }
@@ -383,6 +455,22 @@ pub(crate) fn build_profile_edit_text_fields(
         fields.push(("quality".to_string(), quality));
     }
     fields
+}
+
+fn is_image_source_string(source: &str) -> bool {
+    let lower = source.to_ascii_lowercase();
+    if lower.starts_with("data:") {
+        return true;
+    }
+    if source.starts_with('/') && !source.starts_with("//") {
+        return true;
+    }
+    if source.starts_with("//") {
+        return true;
+    }
+    Url::parse(source)
+        .ok()
+        .is_some_and(|u| matches!(u.scheme(), "http" | "https"))
 }
 
 fn response_base64_source(base64_data: &str, mime_type: &str) -> Option<String> {
@@ -426,11 +514,7 @@ fn response_image_source_from_value(
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
                 {
-                    if source.starts_with("data:")
-                        || source.starts_with("http://")
-                        || source.starts_with("https://")
-                        || source.starts_with('/')
-                    {
+                    if is_image_source_string(source) {
                         return Some(source.to_string());
                     }
                 }
@@ -457,11 +541,7 @@ fn response_image_source_from_value(
         }
         Value::String(source) => {
             let source = source.trim();
-            (source.starts_with("data:")
-                || source.starts_with("http://")
-                || source.starts_with("https://")
-                || source.starts_with('/'))
-            .then(|| source.to_string())
+            is_image_source_string(source).then(|| source.to_string())
         }
         _ => None,
     }
@@ -569,8 +649,8 @@ async fn build_edit_multipart_form(
     }
 
     let total_refs = request.reference_images.len();
-    let image_field = profile.resolve_multipart_image_field(total_refs);
     for (index, source) in request.reference_images.iter().enumerate() {
+        let image_field = profile.resolve_multipart_image_field_at(index, total_refs);
         let image = load_reference_image(client, source)
             .await
             .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::InvalidInput))?;
@@ -1142,7 +1222,50 @@ mod tests {
         );
         assert!(!p_async_no_ref.supports_reference_images);
 
-        // Archetype 3: Async dialect with tier size (upstream-model-s)
+        // Archetype 3: Async dialect with quality=omit AND references allowed (upstream-model-h)
+        let p_async_omit_ref = ImageRequestProfile::from_route_value(
+            Adapter::OpenaiImageAsync,
+            &json!({
+                "quality": "omit",
+                "size_mode": "none",
+                "send_ratio": true,
+                "response_format": "url",
+                "async_mode": true,
+                "supports_reference_images": true
+            }),
+        );
+        let body = build_profile_generation_body(
+            &p_async_omit_ref,
+            "upstream-model-h",
+            "prompt",
+            "4:3",
+            "4K",
+        );
+        assert_eq!(
+            body,
+            json!({
+                "model": "upstream-model-h",
+                "prompt": "prompt",
+                "n": 1,
+                "ratio": "4:3",
+                "response_format": "url",
+                "async": true
+            })
+        );
+        assert!(p_async_omit_ref.supports_reference_images);
+        assert_eq!(
+            build_profile_edit_text_fields(&p_async_omit_ref, "upstream-model-h", "prompt", "4:3", "4K"),
+            vec![
+                ("model".to_string(), "upstream-model-h".to_string()),
+                ("prompt".to_string(), "prompt".to_string()),
+                ("n".to_string(), "1".to_string()),
+                ("ratio".to_string(), "4:3".to_string()),
+                ("response_format".to_string(), "url".to_string()),
+                ("async".to_string(), "true".to_string()),
+            ]
+        );
+
+        // Archetype 4: Async dialect with tier size (upstream-model-s)
         let p_async_tier = ImageRequestProfile::from_route_value(
             Adapter::OpenaiImageAsync,
             &json!({
@@ -1161,10 +1284,21 @@ mod tests {
             "3:4",
             "512",
         );
-        assert_eq!(body["size"], "512");
-        assert_eq!(body["ratio"], "3:4");
+        assert_eq!(
+            body,
+            json!({
+                "model": "upstream-model-s",
+                "prompt": "prompt",
+                "n": 1,
+                "ratio": "3:4",
+                "size": "512",
+                "quality": "high",
+                "response_format": "url",
+                "async": true
+            })
+        );
 
-        // Archetype 4: Pixel-from-ratio JSON edit profile (upstream-model-q)
+        // Archetype 5: Pixel-from-ratio JSON edit profile (upstream-model-q)
         let p_pixel = ImageRequestProfile::from_route_value(
             Adapter::OpenaiImageAsync,
             &json!({
@@ -1196,7 +1330,83 @@ mod tests {
             })
         );
 
-        // Archetype 5: Standard OpenAI sync profile (upstream-model-r)
+        // Archetype 6: Resolution-table profile with output_format=png and first_single_rest_bracket (upstream-model-t)
+        let resolution_table = json!({
+            "1K": {
+                "1:1": "1024x1024", "3:2": "1536x1024", "2:3": "1024x1536",
+                "4:3": "1536x1152", "3:4": "1152x1536", "5:4": "1520x1216",
+                "4:5": "1216x1520", "16:9": "1536x864", "9:16": "864x1536",
+                "2:1": "1536x768", "1:2": "768x1536", "3:1": "1536x512",
+                "1:3": "512x1536", "7:4": "1664x944", "4:7": "944x1664"
+            },
+            "2K": {
+                "1:1": "2048x2048", "3:2": "2048x1360", "2:3": "1360x2048",
+                "4:3": "2048x1536", "3:4": "1536x2048", "5:4": "2048x1632",
+                "4:5": "1632x2048", "16:9": "2048x1152", "9:16": "1152x2048",
+                "2:1": "2048x1024", "1:2": "1024x2048", "3:1": "2048x688",
+                "1:3": "688x2048", "7:4": "2208x1264", "4:7": "1264x2208"
+            },
+            "4K": {
+                "1:1": "2880x2880", "3:2": "3520x2352", "2:3": "2352x3520",
+                "4:3": "3840x2880", "3:4": "2880x3840", "5:4": "3840x3072",
+                "4:5": "3072x3840", "16:9": "3840x2160", "9:16": "2160x3840",
+                "2:1": "3840x1920", "1:2": "1920x3840", "3:1": "3840x1280",
+                "1:3": "1280x3840", "7:4": "3808x2176", "4:7": "2176x3808"
+            }
+        });
+        let p_table = ImageRequestProfile::from_route_value(
+            Adapter::OpenaiImage,
+            &json!({
+                "quality": "auto",
+                "size_mode": "resolution_table",
+                "size_table": resolution_table,
+                "output_format": "png",
+                "response_format": "b64_json",
+                "multipart_image_field": "first_single_rest_bracket"
+            }),
+        );
+        for (res, ratio, expected_size) in [
+            ("1K", "16:9", "1536x864"),
+            ("2K", "3:2", "2048x1360"),
+            ("4K", "1:1", "2880x2880"),
+            ("4096x1024", "1:2", "4096x1024"),
+            ("other", "1:1", "1024x1024"),
+        ] {
+            let body =
+                build_profile_generation_body(&p_table, "upstream-model-t", "audit", ratio, res);
+            assert_eq!(
+                body,
+                json!({
+                    "model": "upstream-model-t",
+                    "prompt": "audit",
+                    "n": 1,
+                    "size": expected_size,
+                    "quality": "auto",
+                    "output_format": "png",
+                    "response_format": "b64_json"
+                }),
+                "mismatch for resolution_table {res}/{ratio}"
+            );
+            let edit_fields =
+                build_profile_edit_text_fields(&p_table, "upstream-model-t", "audit", ratio, res);
+            assert_eq!(
+                edit_fields,
+                vec![
+                    ("model".to_string(), "upstream-model-t".to_string()),
+                    ("prompt".to_string(), "audit".to_string()),
+                    ("n".to_string(), "1".to_string()),
+                    ("output_format".to_string(), "png".to_string()),
+                    ("response_format".to_string(), "b64_json".to_string()),
+                    ("size".to_string(), expected_size.to_string()),
+                    ("quality".to_string(), "auto".to_string()),
+                ]
+            );
+        }
+        assert_eq!(p_table.resolve_multipart_image_field_at(0, 1), "image");
+        assert_eq!(p_table.resolve_multipart_image_field_at(0, 2), "image");
+        assert_eq!(p_table.resolve_multipart_image_field_at(1, 2), "image[]");
+
+        // Archetype 7: Standard OpenAI sync profile (upstream-model-r)
         let p_sync = ImageRequestProfile::from_route_value(Adapter::OpenaiImage, &json!({}));
         let body = build_profile_generation_body(
             &p_sync,
@@ -1215,6 +1425,9 @@ mod tests {
                 "quality": "medium"
             })
         );
+        assert_eq!(p_sync.resolve_multipart_image_field_at(0, 1), "image");
+        assert_eq!(p_sync.resolve_multipart_image_field_at(0, 2), "image[]");
+        assert_eq!(p_sync.resolve_multipart_image_field_at(1, 2), "image[]");
     }
 
     #[tokio::test]
@@ -1389,5 +1602,514 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, ManagedError::retryable(ManagedErrorCode::UpstreamTimeout));
+    }
+
+    #[test]
+    fn s1_response_image_source_ignores_status_strings_and_handles_case_insensitive_urls() {
+        assert_eq!(
+            response_image_source(&json!({"status": "completed", "result": "completed"})),
+            None
+        );
+        assert_eq!(
+            response_image_source(&json!({"status": "completed", "output": "ok"})),
+            None
+        );
+        assert_eq!(
+            response_image_source(&json!({"data": [{"url": "HTTPS://upstream.invalid/a.png"}]})),
+            Some("HTTPS://upstream.invalid/a.png".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn s1_and_b1_edit_multipart_json_data_uri_result_path_and_cross_origin_poll_rejection() {
+        let mut server = mockito::Server::new_async().await;
+        let mut evil = mockito::Server::new_async().await;
+        let sentinel_key = "test-key-SENTINEL-s1";
+
+        // 1. Multipart edit with 1 ref uses field `image`, 2 refs uses `image[]`
+        let edit_1 = server
+            .mock("POST", "/v1/images/edits")
+            .match_header("authorization", format!("Bearer {sentinel_key}").as_str())
+            .match_body(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::Regex(r#"name="image"; filename="reference-1\.(?:png|jpg)""#.to_string()),
+                mockito::Matcher::Regex(r#"name="model"\r\n\r\nupstream-model-h"#.to_string()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[{"url":"https://upstream.invalid/e1.png"}]}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let route_h = make_route(
+            &format!("{}/v1", server.url()),
+            Adapter::OpenaiImageAsync,
+            AuthType::Bearer,
+            sentinel_key,
+            "upstream-model-h",
+            vec![],
+            json!({ "quality": "omit", "supports_reference_images": true }),
+        );
+        let client = build_upstream_client(Duration::from_secs(10)).unwrap();
+        let one_ref = ManagedImageRequest {
+            job_id: "job-e1".to_string(),
+            prompt: "recolor".to_string(),
+            aspect_ratio: "1:1".to_string(),
+            resolution: "1K".to_string(),
+            reference_images: vec![sample_png_data_url()],
+            extra_params: None,
+        };
+        let r1 = submit_managed_openai_image(&client, &route_h, &one_ref)
+            .await
+            .unwrap();
+        assert!(matches!(r1, ManagedTaskSubmission::Succeeded(_)));
+        edit_1.assert_async().await;
+        edit_1.remove_async().await;
+
+        let edit_2 = server
+            .mock("POST", "/v1/images/edits")
+            .match_body(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::Regex(r#"name="image\[\]"; filename="reference-1\.(?:png|jpg)""#.to_string()),
+                mockito::Matcher::Regex(r#"name="image\[\]"; filename="reference-2\.(?:png|jpg)""#.to_string()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[{"url":"https://upstream.invalid/e2.png"}]}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let two_refs = ManagedImageRequest {
+            reference_images: vec![sample_png_data_url(), sample_png_data_url()],
+            ..one_ref.clone()
+        };
+        let r2 = submit_managed_openai_image(&client, &route_h, &two_refs)
+            .await
+            .unwrap();
+        assert!(matches!(r2, ManagedTaskSubmission::Succeeded(_)));
+        edit_2.assert_async().await;
+        edit_2.remove_async().await;
+
+        // 1b. FirstSingleRestBracket multipart edit sends first as `image`, second as `image[]`, plus output_format=png
+        let edit_mixed = server
+            .mock("POST", "/v1/images/edits")
+            .match_body(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::Regex(r#"name="image"; filename="reference-1\.(?:png|jpg)""#.to_string()),
+                mockito::Matcher::Regex(r#"name="image\[\]"; filename="reference-2\.(?:png|jpg)""#.to_string()),
+                mockito::Matcher::Regex(r#"name="output_format"\r\n\r\npng"#.to_string()),
+                mockito::Matcher::Regex(r#"name="size"\r\n\r\n1536x864"#.to_string()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[{"b64_json":"AQID"}]}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let route_table = make_route(
+            &format!("{}/v1", server.url()),
+            Adapter::OpenaiImage,
+            AuthType::Bearer,
+            sentinel_key,
+            "upstream-model-t",
+            vec![],
+            json!({
+                "quality": "auto",
+                "size_mode": "resolution_table",
+                "size_table": { "1K": { "16:9": "1536x864" } },
+                "output_format": "png",
+                "response_format": "b64_json",
+                "multipart_image_field": "first_single_rest_bracket"
+            }),
+        );
+        let r_mixed = submit_managed_openai_image(
+            &client,
+            &route_table,
+            &ManagedImageRequest {
+                aspect_ratio: "16:9".to_string(),
+                ..two_refs.clone()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(r_mixed, ManagedTaskSubmission::Succeeded(_)));
+        edit_mixed.assert_async().await;
+        edit_mixed.remove_async().await;
+
+        // 2. JsonDataUri edit sends JSON with images[].image_url data URI
+        let edit_json = server
+            .mock("POST", "/v1/images/edits")
+            .match_header("content-type", "application/json")
+            .match_body(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::PartialJson(json!({
+                    "model": "upstream-model-q",
+                    "prompt": "recolor",
+                    "n": 1,
+                    "size": "1024x1024",
+                    "quality": "low",
+                    "response_format": "b64_json",
+                    "async": true
+                })),
+                mockito::Matcher::Regex(r#""image_url":"data:image/(?:png|jpeg);base64,"#.to_string()),
+            ]))
+            .with_status(202)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "task_id": "task-res-1",
+                    "status": "running",
+                    "status_url": format!("HTTPS://{}/v1/images/tasks/task-res-1?view=summary", server.host_with_port()),
+                    "result_url": format!("{}/v1/images/tasks/task-res-1", server.url())
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let route_q = make_route(
+            &format!("{}/v1", server.url()),
+            Adapter::OpenaiImageAsync,
+            AuthType::Bearer,
+            sentinel_key,
+            "upstream-model-q",
+            vec![],
+            json!({
+                "quality": "from_resolution",
+                "size_mode": "pixel_from_ratio",
+                "send_ratio": false,
+                "response_format": "b64_json",
+                "async_mode": true,
+                "edit_format": "json_data_uri"
+            }),
+        );
+        let sub_q = submit_managed_openai_image(&client, &route_q, &one_ref)
+            .await
+            .unwrap();
+        let handle_q = match sub_q {
+            ManagedTaskSubmission::Queued(h) => h,
+            ManagedTaskSubmission::Succeeded(_) => panic!("expected queued"),
+        };
+        // Note: server is http:// while status_url used HTTPS:// (scheme mismatch) -> stripped/rejected!
+        assert_eq!(handle_q.status_path, None);
+        assert_eq!(
+            handle_q.result_path.as_deref(),
+            Some("/v1/images/tasks/task-res-1")
+        );
+        edit_json.assert_async().await;
+
+        // 3. result_path secondary fetch when summary omits data[]
+        let summary_poll = server
+            .mock("GET", "/v1/images/task-res-1")
+            .with_status(200)
+            .with_body(r#"{"id":"task-res-1","status":"completed"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let result_fetch = server
+            .mock("GET", "/v1/images/tasks/task-res-1")
+            .match_header("authorization", format!("Bearer {sentinel_key}").as_str())
+            .with_status(200)
+            .with_body(r#"{"data":[{"url":"https://upstream.invalid/final.png"}]}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let polled = poll_managed_openai_image(&client, &route_q, "job-e1", &handle_q)
+            .await
+            .unwrap();
+        assert!(matches!(
+            polled,
+            ManagedTaskPollResult::Succeeded(url) if url == "https://upstream.invalid/final.png"
+        ));
+        summary_poll.assert_async().await;
+        result_fetch.assert_async().await;
+
+        // 4. B1: forged protocol-relative cross-origin status_path / result_path must NEVER send auth headers to evil host
+        let evil_never_hit = evil
+            .mock("GET", "/steal")
+            .expect(0)
+            .create_async()
+            .await;
+        let evil_proto_rel = format!("//{}/steal", evil.host_with_port());
+        let bad_handle = ManagedTaskHandle {
+            task_id: "t-bad".to_string(),
+            status_path: Some(evil_proto_rel.clone()),
+            result_path: None,
+        };
+        assert!(poll_managed_openai_image(&client, &route_q, "job-evil", &bad_handle)
+            .await
+            .is_err());
+        assert!(fetch_task_result_image(&client, &route_q, "job-evil", &evil_proto_rel)
+            .await
+            .is_err());
+        evil_never_hit.assert_async().await;
+    }
+
+    #[test]
+    fn v1_differential_all_19_registered_archetypes_full_matrix_exact_equality() {
+        // Complete codename differential matrix covering all 19 currently registered upstream
+        // image models across 7 behavioral archetypes (Standard=1, PixelAsync=1, ResolutionTable=1,
+        // AsyncFixedWithQuality=12, AsyncFixedOmitQualityNoEdit=3, AsyncFixedOmitQualityWithEdit=1,
+        // plus UnifiedTier=1) x 5 resolutions x 5 aspect ratios x (0, 1, 2 reference images).
+        let full_resolution_table = json!({
+            "1K": {
+                "1:1": "1024x1024", "3:2": "1536x1024", "2:3": "1024x1536",
+                "4:3": "1536x1152", "3:4": "1152x1536", "5:4": "1520x1216",
+                "4:5": "1216x1520", "16:9": "1536x864", "9:16": "864x1536",
+                "2:1": "1536x768", "1:2": "768x1536", "3:1": "1536x512",
+                "1:3": "512x1536", "7:4": "1664x944", "4:7": "944x1664"
+            },
+            "2K": {
+                "1:1": "2048x2048", "3:2": "2048x1360", "2:3": "1360x2048",
+                "4:3": "2048x1536", "3:4": "1536x2048", "5:4": "2048x1632",
+                "4:5": "1632x2048", "16:9": "2048x1152", "9:16": "1152x2048",
+                "2:1": "2048x1024", "1:2": "1024x2048", "3:1": "2048x688",
+                "1:3": "688x2048", "7:4": "2208x1264", "4:7": "1264x2208"
+            },
+            "4K": {
+                "1:1": "2880x2880", "3:2": "3520x2352", "2:3": "2352x3520",
+                "4:3": "3840x2880", "3:4": "2880x3840", "5:4": "3840x3072",
+                "4:5": "3072x3840", "16:9": "3840x2160", "9:16": "2160x3840",
+                "2:1": "3840x1920", "1:2": "1920x3840", "3:1": "3840x1280",
+                "1:3": "1280x3840", "7:4": "3808x2176", "4:7": "2176x3808"
+            }
+        });
+
+        #[derive(Clone, Copy)]
+        enum LegacySpec {
+            Standard,
+            PixelAsync,
+            ResolutionTable,
+            AsyncFixedWithQuality,
+            AsyncFixedOmitQualityNoEdit,
+            AsyncFixedOmitQualityWithEdit,
+            AsyncUnifiedTier,
+        }
+
+        let registered_models: Vec<(&str, Adapter, Value, LegacySpec)> = vec![
+            // 1 Standard
+            ("upstream-model-r", Adapter::OpenaiImage, json!({}), LegacySpec::Standard),
+            // 1 PixelAsync (JsonDataUri)
+            (
+                "upstream-model-q",
+                Adapter::OpenaiImageAsync,
+                json!({
+                    "quality": "from_resolution",
+                    "size_mode": "pixel_from_ratio",
+                    "send_ratio": false,
+                    "response_format": "b64_json",
+                    "async_mode": true,
+                    "edit_format": "json_data_uri"
+                }),
+                LegacySpec::PixelAsync,
+            ),
+            // 1 ResolutionTable (output_format=png, first_single_rest_bracket)
+            (
+                "upstream-model-t",
+                Adapter::OpenaiImage,
+                json!({
+                    "quality": "auto",
+                    "size_mode": "resolution_table",
+                    "size_table": full_resolution_table,
+                    "output_format": "png",
+                    "response_format": "b64_json",
+                    "multipart_image_field": "first_single_rest_bracket"
+                }),
+                LegacySpec::ResolutionTable,
+            ),
+            // 12 AsyncFixedWithQuality
+            ("upstream-model-a", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            ("upstream-model-e", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            ("upstream-model-f", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            ("upstream-model-g", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            ("upstream-model-i", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            ("upstream-model-j", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            ("upstream-model-k", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            ("upstream-model-l", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            ("upstream-model-m", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            ("upstream-model-n", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            ("upstream-model-o", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            ("upstream-model-p", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
+            // 3 AsyncFixedOmitQualityNoEdit
+            ("upstream-model-b", Adapter::OpenaiImageAsync, json!({"quality":"omit","supports_reference_images":false}), LegacySpec::AsyncFixedOmitQualityNoEdit),
+            ("upstream-model-c", Adapter::OpenaiImageAsync, json!({"quality":"omit","supports_reference_images":false}), LegacySpec::AsyncFixedOmitQualityNoEdit),
+            ("upstream-model-d", Adapter::OpenaiImageAsync, json!({"quality":"omit","supports_reference_images":false}), LegacySpec::AsyncFixedOmitQualityNoEdit),
+            // 1 AsyncFixedOmitQualityWithEdit
+            ("upstream-model-h", Adapter::OpenaiImageAsync, json!({"quality":"omit","supports_reference_images":true}), LegacySpec::AsyncFixedOmitQualityWithEdit),
+            // +1 UnifiedTier archetype
+            ("upstream-model-s", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"tier","allowed_size_tiers":["1K","2K","4K"]}), LegacySpec::AsyncUnifiedTier),
+        ];
+        assert_eq!(registered_models.len(), 20);
+
+        let resolutions = ["1K", "2K", "4K", "4096x1024", "other"];
+        let ratios = ["1:1", "16:9", "3:2", "3:4", "1:2"];
+
+        for (codename, adapter, wire, spec) in registered_models {
+            let profile = ImageRequestProfile::from_route_value(adapter, &wire);
+            for resolution in resolutions {
+                for ratio in ratios {
+                    let expected_gen = match spec {
+                        LegacySpec::Standard => {
+                            let mut obj = json!({
+                                "model": codename,
+                                "prompt": "audit",
+                                "n": 1,
+                                "size": resolve_standard_bucket_size(ratio),
+                            });
+                            if let Some(q) = match resolution {
+                                "1K" => Some("low"),
+                                "2K" => Some("medium"),
+                                "4K" => Some("high"),
+                                _ => None,
+                            } {
+                                obj["quality"] = json!(q);
+                            }
+                            obj
+                        }
+                        LegacySpec::PixelAsync => {
+                            let mut obj = json!({
+                                "model": codename,
+                                "prompt": "audit",
+                                "n": 1,
+                                "size": resolve_pixel_image_size(resolution, ratio),
+                                "response_format": "b64_json",
+                                "async": true,
+                            });
+                            if let Some(q) = match resolution {
+                                "1K" => Some("low"),
+                                "2K" => Some("medium"),
+                                "4K" => Some("high"),
+                                _ => None,
+                            } {
+                                obj["quality"] = json!(q);
+                            }
+                            obj
+                        }
+                        LegacySpec::ResolutionTable => {
+                            let size = match (resolution, ratio) {
+                                ("1K", "1:1") => "1024x1024".to_string(),
+                                ("1K", "16:9") => "1536x864".to_string(),
+                                ("1K", "3:2") => "1536x1024".to_string(),
+                                ("1K", "3:4") => "1152x1536".to_string(),
+                                ("1K", "1:2") => "768x1536".to_string(),
+                                ("2K", "1:1") => "2048x2048".to_string(),
+                                ("2K", "16:9") => "2048x1152".to_string(),
+                                ("2K", "3:2") => "2048x1360".to_string(),
+                                ("2K", "3:4") => "1536x2048".to_string(),
+                                ("2K", "1:2") => "1024x2048".to_string(),
+                                ("4K", "1:1") => "2880x2880".to_string(),
+                                ("4K", "16:9") => "3840x2160".to_string(),
+                                ("4K", "3:2") => "3520x2352".to_string(),
+                                ("4K", "3:4") => "2880x3840".to_string(),
+                                ("4K", "1:2") => "1920x3840".to_string(),
+                                _ => resolve_pixel_image_size(resolution, ratio),
+                            };
+                            json!({
+                                "model": codename,
+                                "prompt": "audit",
+                                "n": 1,
+                                "size": size,
+                                "quality": "auto",
+                                "output_format": "png",
+                                "response_format": "b64_json",
+                            })
+                        }
+                        LegacySpec::AsyncFixedWithQuality => json!({
+                            "model": codename,
+                            "prompt": "audit",
+                            "n": 1,
+                            "ratio": ratio,
+                            "quality": "high",
+                            "response_format": "url",
+                            "async": true,
+                        }),
+                        LegacySpec::AsyncFixedOmitQualityNoEdit
+                        | LegacySpec::AsyncFixedOmitQualityWithEdit => json!({
+                            "model": codename,
+                            "prompt": "audit",
+                            "n": 1,
+                            "ratio": ratio,
+                            "response_format": "url",
+                            "async": true,
+                        }),
+                        LegacySpec::AsyncUnifiedTier => {
+                            let mut obj = json!({
+                                "model": codename,
+                                "prompt": "audit",
+                                "n": 1,
+                                "ratio": ratio,
+                                "quality": "high",
+                                "response_format": "url",
+                                "async": true,
+                            });
+                            if matches!(resolution, "1K" | "2K" | "4K") {
+                                obj["size"] = json!(resolution);
+                            }
+                            obj
+                        }
+                    };
+
+                    // 0 reference images: exact full-object JSON equality
+                    let actual_gen =
+                        build_profile_generation_body(&profile, codename, "audit", ratio, resolution);
+                    assert_eq!(
+                        actual_gen, expected_gen,
+                        "generation body mismatch for {codename} {resolution}/{ratio}"
+                    );
+
+                    // 1 & 2 reference images: capability + edit fields + multipart field names
+                    let expected_supports_refs =
+                        !matches!(spec, LegacySpec::AsyncFixedOmitQualityNoEdit);
+                    assert_eq!(profile.supports_reference_images, expected_supports_refs);
+                    if expected_supports_refs {
+                        let expected_edit_format = if matches!(spec, LegacySpec::PixelAsync) {
+                            ImageEditFormat::JsonDataUri
+                        } else {
+                            ImageEditFormat::Multipart
+                        };
+                        assert_eq!(profile.edit_format, expected_edit_format);
+                        if expected_edit_format == ImageEditFormat::Multipart {
+                            let edit_map: BTreeMap<String, String> = build_profile_edit_text_fields(
+                                &profile, codename, "audit", ratio, resolution,
+                            )
+                            .into_iter()
+                            .collect();
+                            let expected_map: BTreeMap<String, String> = expected_gen
+                                .as_object()
+                                .unwrap()
+                                .iter()
+                                .map(|(k, v)| {
+                                    let s = match v {
+                                        Value::String(s) => s.clone(),
+                                        Value::Bool(b) => b.to_string(),
+                                        Value::Number(n) => n.to_string(),
+                                        other => other.to_string(),
+                                    };
+                                    (k.clone(), s)
+                                })
+                                .collect();
+                            assert_eq!(
+                                edit_map, expected_map,
+                                "multipart text fields mismatch for {codename} {resolution}/{ratio}"
+                            );
+                            // 1 ref: always ["image"]
+                            assert_eq!(profile.resolve_multipart_image_field_at(0, 1), "image");
+                            // 2 refs: ResolutionTable -> ["image", "image[]"], others -> ["image[]", "image[]"]
+                            let two_ref_fields = [
+                                profile.resolve_multipart_image_field_at(0, 2),
+                                profile.resolve_multipart_image_field_at(1, 2),
+                            ];
+                            let expected_two_ref = if matches!(spec, LegacySpec::ResolutionTable) {
+                                ["image", "image[]"]
+                            } else {
+                                ["image[]", "image[]"]
+                            };
+                            assert_eq!(
+                                two_ref_fields, expected_two_ref,
+                                "2-ref attachment fields mismatch for {codename}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

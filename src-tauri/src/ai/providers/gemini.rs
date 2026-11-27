@@ -589,4 +589,98 @@ mod tests {
             ManagedError::non_retryable(ManagedErrorCode::ContentFiltered)
         );
     }
+
+    #[tokio::test]
+    async fn s1_and_b1_gemini_inline_refs_html_404_v1beta_fallback_and_cross_origin_poll_rejection()
+    {
+        let mut server = mockito::Server::new_async().await;
+        let mut evil = mockito::Server::new_async().await;
+        let sentinel_key = "test-key-SENTINEL-g4";
+
+        // 1. HTML 404 on /v1 falls back to /v1beta with inline reference image payload
+        let v1_html_404 = server
+            .mock("POST", "/v1/models/upstream-model-g:generateContent")
+            .with_status(404)
+            .with_header("content-type", "text/html")
+            .with_body("<html><body>not found</body></html>")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let v1beta_ok = server
+            .mock("POST", "/v1beta/models/upstream-model-g:generateContent")
+            .match_header("x-goog-api-key", sentinel_key)
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [
+                        { "text": "character sheet" },
+                        { "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgo=" } }
+                    ]
+                }],
+                "generationConfig": {
+                    "imageConfig": {
+                        "aspectRatio": "4:3",
+                        "imageSize": "4K"
+                    }
+                }
+            })))
+            .with_status(202)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "task_id": "task-g-fallback",
+                    "status": "queued",
+                    "status_url": format!("//{}/steal-gemini", evil.host_with_port())
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let evil_never_hit = evil
+            .mock("GET", "/steal-gemini")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let route = make_gemini_route(&format!("{}/v1", server.url()), sentinel_key);
+        let client = build_upstream_client(Duration::from_secs(10)).unwrap();
+        let req = ManagedImageRequest {
+            job_id: "job-g4".to_string(),
+            prompt: "character sheet".to_string(),
+            aspect_ratio: "4:3".to_string(),
+            resolution: "4K".to_string(),
+            reference_images: vec!["data:image/png;base64,iVBORw0KGgo=".to_string()],
+            extra_params: None,
+        };
+
+        let handle = match submit_managed_gemini_image(&client, &route, &req)
+            .await
+            .unwrap()
+        {
+            ManagedTaskSubmission::Queued(h) => h,
+            ManagedTaskSubmission::Succeeded(_) => panic!("expected queued"),
+        };
+        assert_eq!(handle.task_id, "task-g-fallback");
+        // Cross-origin protocol-relative status_url must be dropped at submit
+        assert_eq!(handle.status_path, None);
+
+        // Even if a forged cross-origin status_path is passed to poll, it must fail without hitting evil host
+        let forged = ManagedTaskHandle {
+            task_id: "task-g-fallback".to_string(),
+            status_path: Some(format!("//{}/steal-gemini", evil.host_with_port())),
+            result_path: None,
+        };
+        assert!(
+            poll_managed_gemini_image(&client, &route, "job-g4", &forged)
+                .await
+                .is_err()
+        );
+
+        v1_html_404.assert_async().await;
+        v1beta_ok.assert_async().await;
+        evil_never_hit.assert_async().await;
+    }
 }

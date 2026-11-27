@@ -159,14 +159,32 @@ fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'
         .map(|_| &value[prefix.len()..])
 }
 
+fn is_unc_or_network_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2
+        && matches!(bytes[0], b'\\' | b'/')
+        && matches!(bytes[1], b'\\' | b'/')
+    {
+        return true;
+    }
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && matches!(bytes[1], b'\\' | b'/')
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return true;
+    }
+    false
+}
+
 fn decode_asset_like_path(rest: &str, is_windows: bool) -> Result<PathBuf, AIError> {
     let clean = strip_query_and_fragment(rest);
     let decoded = urlencoding::decode(clean)
         .map(|value| value.into_owned())
         .map_err(|_| AIError::InvalidRequest("Invalid percent-encoded asset URL".to_string()))?;
-    if decoded.is_empty() {
+    if decoded.is_empty() || is_unc_or_network_path(&decoded) {
         return Err(AIError::InvalidRequest(
-            "Reference image asset path cannot be empty".to_string(),
+            "Reference image asset path is invalid or points to a network share".to_string(),
         ));
     }
 
@@ -177,6 +195,12 @@ fn decode_asset_like_path(rest: &str, is_windows: bool) -> Result<PathBuf, AIErr
     } else {
         format!("/{decoded}")
     };
+
+    if is_unc_or_network_path(&normalized) {
+        return Err(AIError::InvalidRequest(
+            "Network share reference paths are not supported".to_string(),
+        ));
+    }
 
     Ok(PathBuf::from(normalized))
 }
@@ -201,16 +225,24 @@ pub(crate) fn resolve_local_image_path_for_os(
     }
 
     if let Some(rest) = strip_prefix_ignore_ascii_case(trimmed, "file://") {
-        let without_host = strip_prefix_ignore_ascii_case(rest, "localhost/").map(|tail| {
+        // Only empty host (`file:///...`) or explicit `localhost` (`file://localhost/...`) is local.
+        // Any other authority (`file://server/share/...`) triggers SMB network reads on Windows.
+        let local_path_part = if rest.starts_with('/') {
+            rest.to_string()
+        } else if let Some(tail) = strip_prefix_ignore_ascii_case(rest, "localhost/") {
             format!("/{tail}")
-        });
-        let raw_path = strip_query_and_fragment(without_host.as_deref().unwrap_or(rest));
+        } else {
+            return Err(AIError::InvalidRequest(
+                "Remote file URLs with a host are not supported".to_string(),
+            ));
+        };
+        let raw_path = strip_query_and_fragment(&local_path_part);
         let decoded = urlencoding::decode(raw_path)
             .map(|value| value.into_owned())
             .map_err(|_| AIError::InvalidRequest("Invalid percent-encoded file URL".to_string()))?;
-        if decoded.is_empty() {
+        if decoded.is_empty() || is_unc_or_network_path(&decoded) {
             return Err(AIError::InvalidRequest(
-                "Reference image file URL cannot be empty".to_string(),
+                "Reference image file URL is invalid or points to a network share".to_string(),
             ));
         }
         let normalized = if is_windows {
@@ -218,6 +250,11 @@ pub(crate) fn resolve_local_image_path_for_os(
         } else {
             decoded
         };
+        if is_unc_or_network_path(&normalized) {
+            return Err(AIError::InvalidRequest(
+                "Network share reference paths are not supported".to_string(),
+            ));
+        }
         return Ok(PathBuf::from(normalized));
     }
 
@@ -232,6 +269,12 @@ pub(crate) fn resolve_local_image_path_for_os(
     {
         return Err(AIError::InvalidRequest(
             "Remote reference image URLs are not supported".to_string(),
+        ));
+    }
+
+    if is_unc_or_network_path(trimmed) {
+        return Err(AIError::InvalidRequest(
+            "UNC network reference paths are not supported".to_string(),
         ));
     }
 
@@ -603,6 +646,48 @@ mod tests {
         assert_eq!(loaded.mime_type, "image/png");
 
         assert!(load_local_reference_image("https://upstream.invalid/a.png").is_err());
+    }
+
+    #[test]
+    fn rejects_windows_unc_and_network_file_urls_as_invalid_input() {
+        use crate::managed::{ManagedError, ManagedErrorCode};
+
+        let cases = [
+            r"\\server\share\img.png",
+            "//server/share/img.png",
+            r"/\server\share\img.png",
+            r"\/server/share/img.png",
+            r"\\?\UNC\server\share\img.png",
+            "file://server/share/img.png",
+            "FILE://SERVER/share/img.png",
+            "file:////server/share/img.png",
+            "file:///%5C%5Cserver%5Cshare%5Cimg.png",
+            "asset://localhost/%5C%5Cserver%5Cshare%5Cimg.png",
+            "asset://localhost/%2F%2Fserver%2Fshare%2Fimg.png",
+            "http://asset.localhost/%5C%5Cserver%5Cshare%5Cimg.png",
+        ];
+
+        for is_windows in [true, false] {
+            for case in cases {
+                let err = resolve_local_image_path_for_os(case, is_windows)
+                    .expect_err(&format!("must reject UNC/network path {case:?} (is_windows={is_windows})"));
+                assert_eq!(
+                    err.to_managed_error(),
+                    ManagedError::non_retryable(ManagedErrorCode::InvalidInput),
+                    "wrong ManagedError for {case:?}"
+                );
+            }
+        }
+
+        // Legitimate file://localhost/... still works
+        assert_eq!(
+            resolve_local_image_path_for_os("file://localhost/C:/a/b.png", true).unwrap(),
+            PathBuf::from("C:/a/b.png")
+        );
+        assert_eq!(
+            resolve_local_image_path_for_os("file://localhost/home/x.png", false).unwrap(),
+            PathBuf::from("/home/x.png")
+        );
     }
 
     #[test]

@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::RwLock;
 use tokio::task::AbortHandle;
@@ -22,18 +23,84 @@ use crate::ai::providers::openai::{
     ImageRequestProfile, DEFAULT_OPENAI_ASYNC_TIMEOUT, DEFAULT_OPENAI_SYNC_TIMEOUT,
 };
 use crate::ai::{
-    ManagedImageRequest, ManagedTaskHandle, ManagedTaskPollResult, ManagedTaskSubmission,
-    VideoContentInput,
+    assert_origin_free_path, ManagedImageRequest, ManagedTaskHandle, ManagedTaskPollResult,
+    ManagedTaskSubmission, VideoContentInput,
 };
-use crate::managed::{Adapter, ManagedError, ManagedErrorCode, ManagedState, Route};
+use crate::managed::{Adapter, ManagedError, ManagedErrorCode, ManagedState};
 
 const MANAGED_PROVIDER_ID: &str = "managed";
 
-static ACTIVE_SYNC_JOBS: std::sync::OnceLock<Arc<RwLock<HashMap<String, AbortHandle>>>> =
+struct ActiveSyncJob {
+    abort_handle: AbortHandle,
+    submitted_epoch: u64,
+}
+
+static ACTIVE_SYNC_JOBS: std::sync::OnceLock<Arc<RwLock<HashMap<String, ActiveSyncJob>>>> =
     std::sync::OnceLock::new();
 
-fn active_sync_jobs() -> &'static Arc<RwLock<HashMap<String, AbortHandle>>> {
+fn active_sync_jobs() -> &'static Arc<RwLock<HashMap<String, ActiveSyncJob>>> {
     ACTIVE_SYNC_JOBS.get_or_init(|| Arc::new(RwLock::new(HashMap::new())))
+}
+
+fn job_poll_lock(job_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static JOB_POLL_LOCKS: std::sync::OnceLock<
+        Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let map = JOB_POLL_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().expect("job poll locks mutex poisoned");
+    guard.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = guard.get(job_id).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    guard.insert(job_id.to_string(), Arc::downgrade(&lock));
+    lock
+}
+
+fn derive_task_keystream_block(
+    job_id: &str,
+    purpose: &str,
+    nonce: &[u8; 16],
+    counter: u32,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"luminae-job-meta-v1:");
+    hasher.update(job_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(purpose.as_bytes());
+    hasher.update(b":");
+    hasher.update(nonce);
+    hasher.update(counter.to_be_bytes());
+    hasher.finalize().into()
+}
+
+fn apply_task_keystream(job_id: &str, purpose: &str, nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    for (block_index, chunk) in data.chunks(32).enumerate() {
+        let block = derive_task_keystream_block(job_id, purpose, nonce, block_index as u32);
+        for (byte, key_byte) in chunk.iter().zip(block.iter()) {
+            out.push(byte ^ key_byte);
+        }
+    }
+    out
+}
+
+fn seal_task_field(job_id: &str, purpose: &str, plaintext: &str) -> String {
+    let nonce = *Uuid::new_v4().as_bytes();
+    let cipher = apply_task_keystream(job_id, purpose, &nonce, plaintext.as_bytes());
+    format!("v1:{}:{}", hex::encode(nonce), hex::encode(cipher))
+}
+
+fn unseal_task_field(job_id: &str, purpose: &str, stored: &str) -> Option<String> {
+    let Some(rest) = stored.strip_prefix("v1:") else {
+        return Some(stored.to_string());
+    };
+    let (nonce_hex, cipher_hex) = rest.split_once(':')?;
+    let nonce_vec = hex::decode(nonce_hex).ok()?;
+    let nonce: [u8; 16] = nonce_vec.try_into().ok()?;
+    let cipher = hex::decode(cipher_hex).ok()?;
+    let plain = apply_task_keystream(job_id, purpose, &nonce, &cipher);
+    String::from_utf8(plain).ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +160,7 @@ struct GenerationJobRecord {
     external_task_meta_json: Option<String>,
     result: Option<String>,
     error: Option<String>,
+    error_retryable: Option<bool>,
     poll_retry_count: u32,
     next_poll_at: Option<i64>,
     recovery_requires_manual_requery: bool,
@@ -158,12 +226,11 @@ impl JobRuntimeEnv {
 }
 
 fn validate_project_id(project_id: &str) -> Result<(), ManagedError> {
-    let trimmed = project_id.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains("..")
-        || trimmed.contains('\0')
+    if project_id.is_empty()
+        || project_id.len() > 128
+        || !project_id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
     {
         return Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
     }
@@ -214,6 +281,7 @@ fn ensure_generation_jobs_table(conn: &Connection) -> Result<(), String> {
           external_task_meta_json TEXT,
           result TEXT,
           error TEXT,
+          error_retryable INTEGER,
           poll_retry_count INTEGER NOT NULL DEFAULT 0,
           next_poll_at INTEGER,
           recovery_requires_manual_requery INTEGER NOT NULL DEFAULT 0,
@@ -247,6 +315,7 @@ fn ensure_generation_jobs_table(conn: &Connection) -> Result<(), String> {
         ("public_model_id", "TEXT"),
         ("route_revision", "TEXT"),
         ("output_scope", "TEXT"),
+        ("error_retryable", "INTEGER"),
     ] {
         if !columns.contains(name) {
             conn.execute_batch(&format!(
@@ -282,6 +351,18 @@ fn open_db_at(db_path: &Path) -> Result<Connection, ManagedError> {
     Ok(conn)
 }
 
+fn validate_persisted_task_meta_json(meta_json: &str) -> Result<(), ManagedError> {
+    let parsed: PersistedTaskMeta = serde_json::from_str(meta_json)
+        .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
+    if let Some(status_path) = parsed.status_path.as_deref() {
+        assert_origin_free_path(status_path)?;
+    }
+    if let Some(result_path) = parsed.result_path.as_deref() {
+        assert_origin_free_path(result_path)?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn insert_generation_job(
     db_path: &Path,
@@ -294,8 +375,16 @@ fn insert_generation_job(
     external_task_id: Option<&str>,
     external_task_meta_json: Option<&str>,
     result: Option<&str>,
-    error_code: Option<&str>,
+    error: Option<&ManagedError>,
 ) -> Result<(), ManagedError> {
+    if let Some(meta_json) = external_task_meta_json {
+        validate_persisted_task_meta_json(meta_json)?;
+    }
+
+    let sealed_task_id = external_task_id.map(|id| seal_task_field(job_id, "task_id", id));
+    let sealed_task_meta =
+        external_task_meta_json.map(|meta| seal_task_field(job_id, "task_meta", meta));
+
     let conn = open_db_at(db_path)?;
     let now = now_ms();
     conn.execute(
@@ -312,10 +401,11 @@ fn insert_generation_job(
           external_task_meta_json,
           result,
           error,
+          error_retryable,
           created_at,
           updated_at
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
         "#,
         params![
             job_id,
@@ -325,10 +415,11 @@ fn insert_generation_job(
             output_scope_json,
             status,
             if resumable { 1_i64 } else { 0_i64 },
-            external_task_id,
-            external_task_meta_json,
+            sealed_task_id.as_deref(),
+            sealed_task_meta.as_deref(),
             result,
-            error_code,
+            error.map(|e| e.code.as_str()),
+            error.map(|e| if e.retryable { 1_i64 } else { 0_i64 }),
             now,
             now
         ],
@@ -337,80 +428,90 @@ fn insert_generation_job(
     Ok(())
 }
 
-fn update_generation_job_terminal(
+fn update_generation_job_terminal_if_running(
     db_path: &Path,
     job_id: &str,
     status: &str,
     local_path: Option<&str>,
-    error_code: Option<&str>,
-) -> Result<(), ManagedError> {
+    error: Option<&ManagedError>,
+) -> Result<bool, ManagedError> {
     let conn = open_db_at(db_path)?;
-    conn.execute(
-        r#"
-        UPDATE ai_generation_jobs
-        SET
-          status = ?1,
-          result = ?2,
-          error = ?3,
-          external_task_id = NULL,
-          external_task_meta_json = NULL,
-          poll_retry_count = 0,
-          next_poll_at = NULL,
-          recovery_requires_manual_requery = 0,
-          recovery_error = NULL,
-          updated_at = ?4
-        WHERE job_id = ?5
-        "#,
-        params![status, local_path, error_code, now_ms(), job_id],
-    )
-    .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
-    // Best-effort WAL truncate so cleared in-flight task ids do not linger in -wal frames.
-    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-    Ok(())
+    let rows_affected = conn
+        .execute(
+            r#"
+            UPDATE ai_generation_jobs
+            SET
+              status = ?1,
+              result = ?2,
+              error = ?3,
+              error_retryable = ?4,
+              external_task_id = NULL,
+              external_task_meta_json = NULL,
+              poll_retry_count = 0,
+              next_poll_at = NULL,
+              recovery_requires_manual_requery = 0,
+              recovery_error = NULL,
+              updated_at = ?5
+            WHERE job_id = ?6 AND status = 'running'
+            "#,
+            params![
+                status,
+                local_path,
+                error.map(|e| e.code.as_str()),
+                error.map(|e| if e.retryable { 1_i64 } else { 0_i64 }),
+                now_ms(),
+                job_id
+            ],
+        )
+        .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
+    // Non-blocking passive checkpoint so WAL frames are reclaimed without stalling live readers.
+    let _ = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+    Ok(rows_affected > 0)
 }
 
 fn update_generation_job_poll_recovery(
     db_path: &Path,
     job_id: &str,
     recovery: &PollRecovery,
-) -> Result<(), ManagedError> {
+) -> Result<bool, ManagedError> {
     let conn = open_db_at(db_path)?;
-    conn.execute(
-        r#"
-        UPDATE ai_generation_jobs
-        SET
-          poll_retry_count = ?1,
-          next_poll_at = ?2,
-          recovery_requires_manual_requery = ?3,
-          recovery_error = ?4,
-          updated_at = ?5
-        WHERE job_id = ?6
-        "#,
-        params![
-            i64::from(recovery.retry_count),
-            recovery.next_poll_at,
-            if recovery.requires_manual_requery {
-                1_i64
-            } else {
-                0_i64
-            },
-            recovery.last_error,
-            now_ms(),
-            job_id,
-        ],
-    )
-    .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
-    Ok(())
+    let rows_affected = conn
+        .execute(
+            r#"
+            UPDATE ai_generation_jobs
+            SET
+              poll_retry_count = ?1,
+              next_poll_at = ?2,
+              recovery_requires_manual_requery = ?3,
+              recovery_error = ?4,
+              updated_at = ?5
+            WHERE job_id = ?6 AND status = 'running'
+            "#,
+            params![
+                i64::from(recovery.retry_count),
+                recovery.next_poll_at,
+                if recovery.requires_manual_requery {
+                    1_i64
+                } else {
+                    0_i64
+                },
+                recovery.last_error,
+                now_ms(),
+                job_id,
+            ],
+        )
+        .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
+    Ok(rows_affected > 0)
 }
 
-fn clear_generation_job_poll_recovery(db_path: &Path, job_id: &str) -> Result<(), ManagedError> {
+fn clear_generation_job_poll_recovery(db_path: &Path, job_id: &str) -> Result<bool, ManagedError> {
     update_generation_job_poll_recovery(db_path, job_id, &clear_poll_recovery())
 }
 
 fn touch_generation_job(db_path: &Path, job_id: &str) -> Result<(), ManagedError> {
     let conn = open_db_at(db_path)?;
     conn.execute(
-        "UPDATE ai_generation_jobs SET updated_at = ?1 WHERE job_id = ?2",
+        "UPDATE ai_generation_jobs SET updated_at = ?1 WHERE job_id = ?2 AND status = 'running'",
         params![now_ms(), job_id],
     )
     .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
@@ -436,6 +537,7 @@ fn get_generation_job(
               external_task_meta_json,
               result,
               error,
+              error_retryable,
               poll_retry_count,
               next_poll_at,
               recovery_requires_manual_requery,
@@ -448,21 +550,30 @@ fn get_generation_job(
         .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
 
     let result = stmt.query_row(params![job_id], |row| {
+        let row_job_id: String = row.get(0)?;
+        let raw_task_id: Option<String> = row.get(6)?;
+        let raw_task_meta: Option<String> = row.get(7)?;
+        let error_retryable_raw: Option<i64> = row.get(10)?;
         Ok(GenerationJobRecord {
-            job_id: row.get(0)?,
+            external_task_id: raw_task_id
+                .as_deref()
+                .and_then(|s| unseal_task_field(&row_job_id, "task_id", s)),
+            external_task_meta_json: raw_task_meta
+                .as_deref()
+                .and_then(|s| unseal_task_field(&row_job_id, "task_meta", s)),
+            job_id: row_job_id,
             public_model_id: row.get(1)?,
             route_revision: row.get(2)?,
             output_scope: row.get(3)?,
             status: row.get(4)?,
             resumable: row.get::<_, i64>(5)? != 0,
-            external_task_id: row.get(6)?,
-            external_task_meta_json: row.get(7)?,
             result: row.get(8)?,
             error: row.get(9)?,
-            poll_retry_count: row.get::<_, i64>(10)?.clamp(0, i64::from(u32::MAX)) as u32,
-            next_poll_at: row.get(11)?,
-            recovery_requires_manual_requery: row.get::<_, i64>(12)? != 0,
-            recovery_error: row.get(13)?,
+            error_retryable: error_retryable_raw.map(|v| v != 0),
+            poll_retry_count: row.get::<_, i64>(11)?.clamp(0, i64::from(u32::MAX)) as u32,
+            next_poll_at: row.get(12)?,
+            recovery_requires_manual_requery: row.get::<_, i64>(13)? != 0,
+            recovery_error: row.get(14)?,
         })
     });
 
@@ -477,11 +588,44 @@ fn is_terminal_status(status: &str) -> bool {
     matches!(status, "succeeded" | "failed" | "cancelled")
 }
 
+fn is_job_still_running(db_path: &Path, job_id: &str) -> Result<bool, ManagedError> {
+    Ok(get_generation_job(db_path, job_id)?.is_some_and(|record| record.status == "running"))
+}
+
+fn current_job_or_fallback(db_path: &Path, job_id: &str, fallback: PublicJob) -> PublicJob {
+    get_generation_job(db_path, job_id)
+        .ok()
+        .flatten()
+        .map(|record| public_job_from_record(&record))
+        .unwrap_or(fallback)
+}
+
+fn finish_job_auth_expired_if_running(
+    db_path: &Path,
+    job_id: &str,
+) -> Result<PublicJob, ManagedError> {
+    let err = ManagedError::non_retryable(ManagedErrorCode::AuthExpired);
+    let updated =
+        update_generation_job_terminal_if_running(db_path, job_id, "failed", None, Some(&err))?;
+    let fallback = PublicJob {
+        job_id: job_id.to_string(),
+        status: "failed".to_string(),
+        local_path: None,
+        error: Some(err),
+        recovery: None,
+    };
+    if updated {
+        Ok(fallback)
+    } else {
+        Ok(current_job_or_fallback(db_path, job_id, fallback))
+    }
+}
+
 fn public_job_from_record(record: &GenerationJobRecord) -> PublicJob {
     let error = record
         .error
         .as_deref()
-        .map(|code| managed_error_from_stored_code(code, None));
+        .map(|code| managed_error_from_stored_code(code, record.error_retryable));
 
     let recovery = (record.poll_retry_count > 0
         || record.next_poll_at.is_some()
@@ -525,7 +669,15 @@ fn recover_generation_job_after_transient_poll_failure(
         code = code_str,
         "retryable poll error"
     );
-    update_generation_job_poll_recovery(db_path, record.job_id.as_str(), &recovery)?;
+    let updated =
+        update_generation_job_poll_recovery(db_path, record.job_id.as_str(), &recovery)?;
+    if !updated {
+        return Ok(current_job_or_fallback(
+            db_path,
+            record.job_id.as_str(),
+            public_job_from_record(record),
+        ));
+    }
     record.poll_retry_count = recovery.retry_count;
     record.next_poll_at = recovery.next_poll_at;
     record.recovery_requires_manual_requery = recovery.requires_manual_requery;
@@ -533,32 +685,18 @@ fn recover_generation_job_after_transient_poll_failure(
     Ok(public_job_from_record(record))
 }
 
-async fn persist_completed_image_source(
+fn resolve_output_dir_for_job(
     env: &JobRuntimeEnv,
     app: Option<&AppHandle>,
-    route: &Route,
-    public_model_id: &str,
     output_scope: &OutputScope,
-    image_source: &str,
-    job_id: &str,
-) -> Result<String, ManagedError> {
-    let output_dir = match (app, output_scope) {
+) -> Result<PathBuf, ManagedError> {
+    match (app, output_scope) {
         (Some(app_handle), OutputScope::BatchCrop { batch_id }) => {
             crate::commands::batch_image_crop::batch_cache_dir(app_handle, batch_id)
-                .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?
+                .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))
         }
-        _ => env.resolve_output_dir(output_scope)?,
-    };
-
-    crate::commands::image::download_and_persist_generated_image(
-        route,
-        image_source,
-        output_dir,
-        public_model_id,
-        job_id,
-        env.async_timeout,
-    )
-    .await
+        _ => env.resolve_output_dir(output_scope),
+    }
 }
 
 pub(crate) async fn submit_generate_image_job_with_env(
@@ -625,26 +763,16 @@ pub(crate) async fn submit_generate_image_job_with_env(
             let spawned_public_model_id = snapshot.public_model_id.clone();
             let spawned_scope = input.output_scope.clone();
             let spawned_app = app.clone();
+            let submitted_epoch = snapshot.epoch;
             let dispatch = tracing::dispatcher::get_default(|d| d.clone());
 
             let mut active_guard = active_sync_jobs().write().await;
             let handle = tokio::spawn(tracing::instrument::WithSubscriber::with_subscriber(
                 async move {
-                    let outcome = async {
+                    let submit_result = async {
                         let client = build_upstream_client(spawned_env.sync_timeout)?;
                         match submit_managed_openai_image(&client, &route, &req).await? {
-                            ManagedTaskSubmission::Succeeded(image_source) => {
-                                persist_completed_image_source(
-                                    &spawned_env,
-                                    spawned_app.as_ref(),
-                                    &route,
-                                    spawned_public_model_id.as_str(),
-                                    &spawned_scope,
-                                    image_source.as_str(),
-                                    spawned_job_id.as_str(),
-                                )
-                                .await
-                            }
+                            ManagedTaskSubmission::Succeeded(image_source) => Ok(image_source),
                             ManagedTaskSubmission::Queued(_) => Err(ManagedError::retryable(
                                 ManagedErrorCode::UpstreamError,
                             )),
@@ -652,35 +780,110 @@ pub(crate) async fn submit_generate_image_job_with_env(
                     }
                     .await;
 
-                    let cancelled = get_generation_job(&spawned_env.db_path, spawned_job_id.as_str())
-                        .ok()
-                        .flatten()
-                        .is_some_and(|rec| rec.status == "cancelled");
-
-                    match outcome {
-                        Ok(local_path) => {
-                            if cancelled {
-                                let _ = std::fs::remove_file(&local_path);
-                            } else {
-                                let _ = update_generation_job_terminal(
-                                    &spawned_env.db_path,
-                                    spawned_job_id.as_str(),
-                                    "succeeded",
-                                    Some(local_path.as_str()),
-                                    None,
-                                );
+                    match submit_result {
+                        Ok(image_source) => {
+                            if !is_job_still_running(&spawned_env.db_path, spawned_job_id.as_str())
+                                .unwrap_or(false)
+                            {
+                                active_sync_jobs()
+                                    .write()
+                                    .await
+                                    .remove(spawned_job_id.as_str());
+                                return;
+                            }
+                            let prepared = crate::commands::image::download_and_prepare_generated_image(
+                                &route,
+                                image_source.as_str(),
+                                spawned_job_id.as_str(),
+                                spawned_env.async_timeout,
+                            )
+                            .await;
+                            match prepared {
+                                Ok(prepared_img) => {
+                                    if !is_job_still_running(
+                                        &spawned_env.db_path,
+                                        spawned_job_id.as_str(),
+                                    )
+                                    .unwrap_or(false)
+                                    {
+                                        active_sync_jobs()
+                                            .write()
+                                            .await
+                                            .remove(spawned_job_id.as_str());
+                                        return;
+                                    }
+                                    let output_dir = match resolve_output_dir_for_job(
+                                        &spawned_env,
+                                        spawned_app.as_ref(),
+                                        &spawned_scope,
+                                    ) {
+                                        Ok(dir) => dir,
+                                        Err(err) => {
+                                            let _ = update_generation_job_terminal_if_running(
+                                                &spawned_env.db_path,
+                                                spawned_job_id.as_str(),
+                                                "failed",
+                                                None,
+                                                Some(&err),
+                                            );
+                                            active_sync_jobs()
+                                                .write()
+                                                .await
+                                                .remove(spawned_job_id.as_str());
+                                            return;
+                                        }
+                                    };
+                                    match crate::commands::image::persist_prepared_generated_image(
+                                        prepared_img,
+                                        output_dir,
+                                        spawned_public_model_id,
+                                        spawned_job_id.clone(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(local_path) => {
+                                            let updated = update_generation_job_terminal_if_running(
+                                                &spawned_env.db_path,
+                                                spawned_job_id.as_str(),
+                                                "succeeded",
+                                                Some(local_path.as_str()),
+                                                None,
+                                            )
+                                            .unwrap_or(false);
+                                            if !updated {
+                                                let _ = std::fs::remove_file(&local_path);
+                                            }
+                                        }
+                                        Err(err) => {
+                                            let _ = update_generation_job_terminal_if_running(
+                                                &spawned_env.db_path,
+                                                spawned_job_id.as_str(),
+                                                "failed",
+                                                None,
+                                                Some(&err),
+                                            );
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    let _ = update_generation_job_terminal_if_running(
+                                        &spawned_env.db_path,
+                                        spawned_job_id.as_str(),
+                                        "failed",
+                                        None,
+                                        Some(&err),
+                                    );
+                                }
                             }
                         }
                         Err(err) => {
-                            if !cancelled {
-                                let _ = update_generation_job_terminal(
-                                    &spawned_env.db_path,
-                                    spawned_job_id.as_str(),
-                                    "failed",
-                                    None,
-                                    Some(err.code.as_str()),
-                                );
-                            }
+                            let _ = update_generation_job_terminal_if_running(
+                                &spawned_env.db_path,
+                                spawned_job_id.as_str(),
+                                "failed",
+                                None,
+                                Some(&err),
+                            );
                         }
                     }
 
@@ -692,12 +895,19 @@ pub(crate) async fn submit_generate_image_job_with_env(
                 dispatch,
             ));
 
-            active_guard.insert(job_id.clone(), handle.abort_handle());
+            active_guard.insert(
+                job_id.clone(),
+                ActiveSyncJob {
+                    abort_handle: handle.abort_handle(),
+                    submitted_epoch,
+                },
+            );
             drop(active_guard);
 
             Ok(job_id)
         }
         Adapter::OpenaiImageAsync | Adapter::GeminiImage => {
+            let expected_epoch = snapshot.epoch;
             let client = build_upstream_client(env.async_timeout)?;
             let submission = match route.adapter {
                 Adapter::OpenaiImageAsync => submit_managed_openai_image(&client, &route, &req).await?,
@@ -707,6 +917,12 @@ pub(crate) async fn submit_generate_image_job_with_env(
 
             match submission {
                 ManagedTaskSubmission::Queued(handle) => {
+                    if let Some(status_path) = handle.status_path.as_deref() {
+                        assert_origin_free_path(status_path)?;
+                    }
+                    if let Some(result_path) = handle.result_path.as_deref() {
+                        assert_origin_free_path(result_path)?;
+                    }
                     let meta = PersistedTaskMeta {
                         status_path: handle.status_path,
                         result_path: handle.result_path,
@@ -732,18 +948,55 @@ pub(crate) async fn submit_generate_image_job_with_env(
                     Ok(job_id)
                 }
                 ManagedTaskSubmission::Succeeded(image_source) => {
-                    match persist_completed_image_source(
-                        &env,
-                        app.as_ref(),
+                    if state.epoch() != expected_epoch {
+                        return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                    }
+                    let prepared = match crate::commands::image::download_and_prepare_generated_image(
                         &route,
-                        snapshot.public_model_id.as_str(),
-                        &input.output_scope,
                         image_source.as_str(),
                         job_id.as_str(),
+                        env.async_timeout,
+                    )
+                    .await
+                    {
+                        Ok(img) => img,
+                        Err(err) => {
+                            let _ = insert_generation_job(
+                                &env.db_path,
+                                job_id.as_str(),
+                                snapshot.public_model_id.as_str(),
+                                route.revision.as_str(),
+                                output_scope_json.as_str(),
+                                "failed",
+                                true,
+                                None,
+                                None,
+                                None,
+                                Some(&err),
+                            );
+                            return Err(err);
+                        }
+                    };
+                    if state.epoch() != expected_epoch {
+                        return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                    }
+                    let output_dir =
+                        resolve_output_dir_for_job(&env, app.as_ref(), &input.output_scope)?;
+                    match crate::commands::image::persist_prepared_generated_image(
+                        prepared,
+                        output_dir,
+                        snapshot.public_model_id.clone(),
+                        job_id.clone(),
                     )
                     .await
                     {
                         Ok(local_path) => {
+                            if state.epoch() != expected_epoch {
+                                let _ = std::fs::remove_file(&local_path);
+                                return Err(ManagedError::non_retryable(
+                                    ManagedErrorCode::AuthExpired,
+                                ));
+                            }
                             insert_generation_job(
                                 &env.db_path,
                                 job_id.as_str(),
@@ -771,7 +1024,7 @@ pub(crate) async fn submit_generate_image_job_with_env(
                                 None,
                                 None,
                                 None,
-                                Some(err.code.as_str()),
+                                Some(&err),
                             );
                             Err(err)
                         }
@@ -792,6 +1045,10 @@ pub(crate) async fn get_generate_image_job_with_env(
     job_id: String,
     force_poll_after_manual_requery: bool,
 ) -> Result<PublicJob, ManagedError> {
+    // V8: single-flight per job_id so concurrent polls cannot double-download or double-write.
+    let job_lock = job_poll_lock(job_id.as_str());
+    let _poll_guard = job_lock.lock().await;
+
     let maybe_record = get_generation_job(&env.db_path, job_id.as_str())?;
     let Some(mut record) = maybe_record else {
         return Ok(PublicJob {
@@ -808,29 +1065,42 @@ pub(crate) async fn get_generate_image_job_with_env(
     }
 
     if !record.resumable {
-        let is_active = active_sync_jobs()
+        let active_epoch = active_sync_jobs()
             .read()
             .await
-            .contains_key(record.job_id.as_str());
-        if is_active {
+            .get(record.job_id.as_str())
+            .map(|entry| entry.submitted_epoch);
+        if let Some(submitted_epoch) = active_epoch {
+            if submitted_epoch != state.epoch() {
+                if let Some(entry) = active_sync_jobs().write().await.remove(record.job_id.as_str())
+                {
+                    entry.abort_handle.abort();
+                }
+                return finish_job_auth_expired_if_running(&env.db_path, record.job_id.as_str());
+            }
             let _ = touch_generation_job(&env.db_path, record.job_id.as_str());
             return Ok(public_job_from_record(&record));
         }
 
         let err = ManagedError::retryable(ManagedErrorCode::UpstreamError);
-        update_generation_job_terminal(
+        let updated = update_generation_job_terminal_if_running(
             &env.db_path,
             record.job_id.as_str(),
             "failed",
             None,
-            Some(err.code.as_str()),
+            Some(&err),
         )?;
-        return Ok(PublicJob {
-            job_id: record.job_id,
+        let fallback = PublicJob {
+            job_id: record.job_id.clone(),
             status: "failed".to_string(),
             local_path: None,
             error: Some(err),
             recovery: None,
+        };
+        return Ok(if updated {
+            fallback
+        } else {
+            current_job_or_fallback(&env.db_path, record.job_id.as_str(), fallback)
         });
     }
 
@@ -852,19 +1122,24 @@ pub(crate) async fn get_generate_image_job_with_env(
         record.output_scope.clone(),
     ) else {
         let err = ManagedError::non_retryable(ManagedErrorCode::UpstreamError);
-        update_generation_job_terminal(
+        let updated = update_generation_job_terminal_if_running(
             &env.db_path,
             record.job_id.as_str(),
             "failed",
             None,
-            Some(err.code.as_str()),
+            Some(&err),
         )?;
-        return Ok(PublicJob {
-            job_id: record.job_id,
+        let fallback = PublicJob {
+            job_id: record.job_id.clone(),
             status: "failed".to_string(),
             local_path: None,
             error: Some(err),
             recovery: None,
+        };
+        return Ok(if updated {
+            fallback
+        } else {
+            current_job_or_fallback(&env.db_path, record.job_id.as_str(), fallback)
         });
     };
 
@@ -872,19 +1147,24 @@ pub(crate) async fn get_generate_image_job_with_env(
         Ok(scope) => scope,
         Err(_) => {
             let err = ManagedError::non_retryable(ManagedErrorCode::InvalidInput);
-            update_generation_job_terminal(
+            let updated = update_generation_job_terminal_if_running(
                 &env.db_path,
                 record.job_id.as_str(),
                 "failed",
                 None,
-                Some(err.code.as_str()),
+                Some(&err),
             )?;
-            return Ok(PublicJob {
-                job_id: record.job_id,
+            let fallback = PublicJob {
+                job_id: record.job_id.clone(),
                 status: "failed".to_string(),
                 local_path: None,
                 error: Some(err),
                 recovery: None,
+            };
+            return Ok(if updated {
+                fallback
+            } else {
+                current_job_or_fallback(&env.db_path, record.job_id.as_str(), fallback)
             });
         }
     };
@@ -901,19 +1181,25 @@ pub(crate) async fn get_generate_image_job_with_env(
                 code = ManagedErrorCode::RouteChanged.as_str(),
                 "route revision changed during poll"
             );
-            update_generation_job_terminal(
+            let rc_err = ManagedError::non_retryable(ManagedErrorCode::RouteChanged);
+            let updated = update_generation_job_terminal_if_running(
                 &env.db_path,
                 record.job_id.as_str(),
                 "failed",
                 None,
-                Some(ManagedErrorCode::RouteChanged.as_str()),
+                Some(&rc_err),
             )?;
-            return Ok(PublicJob {
-                job_id: record.job_id,
+            let fallback = PublicJob {
+                job_id: record.job_id.clone(),
                 status: "failed".to_string(),
                 local_path: None,
-                error: Some(ManagedError::non_retryable(ManagedErrorCode::RouteChanged)),
+                error: Some(rc_err),
                 recovery: None,
+            };
+            return Ok(if updated {
+                fallback
+            } else {
+                current_job_or_fallback(&env.db_path, record.job_id.as_str(), fallback)
             });
         }
         Err(err)
@@ -930,6 +1216,7 @@ pub(crate) async fn get_generate_image_job_with_env(
         }
     };
 
+    let expected_epoch = snapshot.epoch;
     let persisted_meta = record
         .external_task_meta_json
         .as_deref()
@@ -957,7 +1244,17 @@ pub(crate) async fn get_generate_image_job_with_env(
 
     match poll_outcome {
         Ok(ManagedTaskPollResult::Running) => {
-            clear_generation_job_poll_recovery(&env.db_path, record.job_id.as_str())?;
+            if state.epoch() != expected_epoch {
+                return finish_job_auth_expired_if_running(&env.db_path, record.job_id.as_str());
+            }
+            let updated = clear_generation_job_poll_recovery(&env.db_path, record.job_id.as_str())?;
+            if !updated {
+                return Ok(current_job_or_fallback(
+                    &env.db_path,
+                    record.job_id.as_str(),
+                    public_job_from_record(&record),
+                ));
+            }
             record.poll_retry_count = 0;
             record.next_poll_at = None;
             record.recovery_requires_manual_requery = false;
@@ -965,39 +1262,124 @@ pub(crate) async fn get_generate_image_job_with_env(
             Ok(public_job_from_record(&record))
         }
         Ok(ManagedTaskPollResult::Succeeded(image_source)) => {
-            match persist_completed_image_source(
-                &env,
-                app.as_ref(),
+            // Pre-download check: verify session epoch and job still running before downloading or writing.
+            if state.epoch() != expected_epoch {
+                return finish_job_auth_expired_if_running(&env.db_path, record.job_id.as_str());
+            }
+            if !is_job_still_running(&env.db_path, record.job_id.as_str())? {
+                return Ok(current_job_or_fallback(
+                    &env.db_path,
+                    record.job_id.as_str(),
+                    public_job_from_record(&record),
+                ));
+            }
+
+            let prepared = match crate::commands::image::download_and_prepare_generated_image(
                 &snapshot.route,
-                public_model_id.as_str(),
-                &output_scope,
                 image_source.as_str(),
                 record.job_id.as_str(),
+                env.async_timeout,
+            )
+            .await
+            {
+                Ok(prepared) => prepared,
+                Err(err) => {
+                    if state.epoch() != expected_epoch {
+                        return finish_job_auth_expired_if_running(
+                            &env.db_path,
+                            record.job_id.as_str(),
+                        );
+                    }
+                    let updated = update_generation_job_terminal_if_running(
+                        &env.db_path,
+                        record.job_id.as_str(),
+                        "failed",
+                        None,
+                        Some(&err),
+                    )?;
+                    let fallback = PublicJob {
+                        job_id: record.job_id.clone(),
+                        status: "failed".to_string(),
+                        local_path: None,
+                        error: Some(err),
+                        recovery: None,
+                    };
+                    return Ok(if updated {
+                        fallback
+                    } else {
+                        current_job_or_fallback(&env.db_path, record.job_id.as_str(), fallback)
+                    });
+                }
+            };
+
+            // Pre-write check: verify session epoch and job still running right before touching disk.
+            if state.epoch() != expected_epoch {
+                return finish_job_auth_expired_if_running(&env.db_path, record.job_id.as_str());
+            }
+            if !is_job_still_running(&env.db_path, record.job_id.as_str())? {
+                return Ok(current_job_or_fallback(
+                    &env.db_path,
+                    record.job_id.as_str(),
+                    public_job_from_record(&record),
+                ));
+            }
+
+            let output_dir = match resolve_output_dir_for_job(&env, app.as_ref(), &output_scope) {
+                Ok(dir) => dir,
+                Err(err) => {
+                    let updated = update_generation_job_terminal_if_running(
+                        &env.db_path,
+                        record.job_id.as_str(),
+                        "failed",
+                        None,
+                        Some(&err),
+                    )?;
+                    let fallback = PublicJob {
+                        job_id: record.job_id.clone(),
+                        status: "failed".to_string(),
+                        local_path: None,
+                        error: Some(err),
+                        recovery: None,
+                    };
+                    return Ok(if updated {
+                        fallback
+                    } else {
+                        current_job_or_fallback(&env.db_path, record.job_id.as_str(), fallback)
+                    });
+                }
+            };
+
+            match crate::commands::image::persist_prepared_generated_image(
+                prepared,
+                output_dir,
+                public_model_id,
+                record.job_id.clone(),
             )
             .await
             {
                 Ok(local_path) => {
-                    let cancelled = get_generation_job(&env.db_path, record.job_id.as_str())
-                        .ok()
-                        .flatten()
-                        .is_some_and(|rec| rec.status == "cancelled");
-                    if cancelled {
+                    if state.epoch() != expected_epoch {
                         let _ = std::fs::remove_file(&local_path);
-                        return Ok(PublicJob {
-                            job_id: record.job_id,
-                            status: "cancelled".to_string(),
-                            local_path: None,
-                            error: Some(ManagedError::non_retryable(ManagedErrorCode::Cancelled)),
-                            recovery: None,
-                        });
+                        return finish_job_auth_expired_if_running(
+                            &env.db_path,
+                            record.job_id.as_str(),
+                        );
                     }
-                    update_generation_job_terminal(
+                    let updated = update_generation_job_terminal_if_running(
                         &env.db_path,
                         record.job_id.as_str(),
                         "succeeded",
                         Some(local_path.as_str()),
                         None,
                     )?;
+                    if !updated {
+                        let _ = std::fs::remove_file(&local_path);
+                        return Ok(current_job_or_fallback(
+                            &env.db_path,
+                            record.job_id.as_str(),
+                            public_job_from_record(&record),
+                        ));
+                    }
                     Ok(PublicJob {
                         job_id: record.job_id,
                         status: "succeeded".to_string(),
@@ -1007,56 +1389,71 @@ pub(crate) async fn get_generate_image_job_with_env(
                     })
                 }
                 Err(err) => {
-                    update_generation_job_terminal(
+                    let updated = update_generation_job_terminal_if_running(
                         &env.db_path,
                         record.job_id.as_str(),
                         "failed",
                         None,
-                        Some(err.code.as_str()),
+                        Some(&err),
                     )?;
-                    Ok(PublicJob {
-                        job_id: record.job_id,
+                    let fallback = PublicJob {
+                        job_id: record.job_id.clone(),
                         status: "failed".to_string(),
                         local_path: None,
                         error: Some(err),
                         recovery: None,
+                    };
+                    Ok(if updated {
+                        fallback
+                    } else {
+                        current_job_or_fallback(&env.db_path, record.job_id.as_str(), fallback)
                     })
                 }
             }
         }
         Ok(ManagedTaskPollResult::Failed(err)) => {
-            update_generation_job_terminal(
+            let updated = update_generation_job_terminal_if_running(
                 &env.db_path,
                 record.job_id.as_str(),
                 "failed",
                 None,
-                Some(err.code.as_str()),
+                Some(&err),
             )?;
-            Ok(PublicJob {
-                job_id: record.job_id,
+            let fallback = PublicJob {
+                job_id: record.job_id.clone(),
                 status: "failed".to_string(),
                 local_path: None,
                 error: Some(err),
                 recovery: None,
+            };
+            Ok(if updated {
+                fallback
+            } else {
+                current_job_or_fallback(&env.db_path, record.job_id.as_str(), fallback)
             })
         }
         Err(err) if err.retryable => {
             recover_generation_job_after_transient_poll_failure(&env.db_path, &mut record, err)
         }
         Err(err) => {
-            update_generation_job_terminal(
+            let updated = update_generation_job_terminal_if_running(
                 &env.db_path,
                 record.job_id.as_str(),
                 "failed",
                 None,
-                Some(err.code.as_str()),
+                Some(&err),
             )?;
-            Ok(PublicJob {
-                job_id: record.job_id,
+            let fallback = PublicJob {
+                job_id: record.job_id.clone(),
                 status: "failed".to_string(),
                 local_path: None,
                 error: Some(err),
                 recovery: None,
+            };
+            Ok(if updated {
+                fallback
+            } else {
+                current_job_or_fallback(&env.db_path, record.job_id.as_str(), fallback)
             })
         }
     }
@@ -1105,16 +1502,20 @@ pub(crate) async fn cancel_generate_image_job_with_env(
         return Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
     }
 
-    update_generation_job_terminal(
+    let cancel_err = ManagedError::non_retryable(ManagedErrorCode::Cancelled);
+    let updated = update_generation_job_terminal_if_running(
         &env.db_path,
         job_id.as_str(),
         "cancelled",
         None,
-        Some(ManagedErrorCode::Cancelled.as_str()),
+        Some(&cancel_err),
     )?;
+    if !updated {
+        return Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
+    }
 
-    if let Some(abort_handle) = active_sync_jobs().write().await.remove(job_id.as_str()) {
-        abort_handle.abort();
+    if let Some(entry) = active_sync_jobs().write().await.remove(job_id.as_str()) {
+        entry.abort_handle.abort();
     }
 
     info!(job_id = job_id.as_str(), stage = "cancel", "image job cancelled");
@@ -1298,6 +1699,7 @@ mod tests {
             "public_model_id",
             "route_revision",
             "output_scope",
+            "error_retryable",
         ] {
             assert!(
                 column_names.iter().any(|c| c == expected),
@@ -1319,6 +1721,7 @@ mod tests {
             external_task_meta_json: Some(r#"{"status_path":"/v1/images/t"}"#.to_string()),
             result: None,
             error: None,
+            error_retryable: None,
             poll_retry_count: 1,
             next_poll_at: Some(2_000),
             recovery_requires_manual_requery: false,
@@ -2539,6 +2942,523 @@ mod tests {
                 );
             }
         }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn s3_validate_project_id_enforces_ascii_whitelist() {
+        for valid in ["proj-1", "project_abc_123", "A9-z_0"] {
+            assert!(validate_project_id(valid).is_ok(), "should accept {valid}");
+        }
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "a.b",
+            "D:foo",
+            "C:\\temp",
+            "a/b",
+            "a\\b",
+            "proj with space",
+            "proj\0id",
+        ] {
+            assert_eq!(
+                validate_project_id(invalid),
+                Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput)),
+                "should reject {invalid:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn b2_v4_sync_503_and_connection_refused_preserve_retryable_true_in_db_and_get() {
+        let (root, env) = temp_runtime_env();
+        let mut cp_server = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+
+        let _err_503 = upstream
+            .mock("POST", "/v1/images/generations")
+            .with_status(503)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"error":{"code":"unavailable","message":"busy at upstream.invalid"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused_url = format!("http://{}/v1", closed_listener.local_addr().unwrap());
+        drop(closed_listener);
+
+        let state = setup_managed_state_with_models(
+            &mut cp_server,
+            json!([
+                {
+                    "public_model_id": "studio-sync-503",
+                    "display_name": "Sync 503",
+                    "capability": "image",
+                    "sort_order": 1,
+                    "route": {
+                        "revision": "rev-503",
+                        "adapter_type": "openai_image",
+                        "base_url": format!("{}/v1", upstream.url()),
+                        "auth_type": "bearer",
+                        "api_key": "test-key-SENTINEL-503",
+                        "upstream_model_id": "upstream-model-r",
+                        "extra_headers": {},
+                        "request_profile": {}
+                    }
+                },
+                {
+                    "public_model_id": "studio-sync-refused",
+                    "display_name": "Sync Refused",
+                    "capability": "image",
+                    "sort_order": 2,
+                    "route": {
+                        "revision": "rev-refused",
+                        "adapter_type": "openai_image",
+                        "base_url": refused_url,
+                        "auth_type": "bearer",
+                        "api_key": "test-key-SENTINEL-refused",
+                        "upstream_model_id": "upstream-model-r",
+                        "extra_headers": {},
+                        "request_profile": {}
+                    }
+                }
+            ]),
+        )
+        .await;
+
+        for public_model_id in ["studio-sync-503", "studio-sync-refused"] {
+            let job_id = submit_generate_image_job_with_env(
+                env.clone(),
+                None,
+                &state,
+                ImageJobInput {
+                    public_model_id: public_model_id.to_string(),
+                    prompt: "test".to_string(),
+                    aspect_ratio: "1:1".to_string(),
+                    resolution: "1K".to_string(),
+                    reference_images: vec![],
+                    output_scope: OutputScope::Project {
+                        project_id: "proj-b2".to_string(),
+                    },
+                    extra_params: None,
+                },
+            )
+            .await
+            .unwrap();
+
+            let job = loop {
+                let j = get_generate_image_job_with_env(
+                    env.clone(),
+                    None,
+                    &state,
+                    job_id.clone(),
+                    false,
+                )
+                .await
+                .unwrap();
+                if j.status != "running" {
+                    break j;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            assert_eq!(job.status, "failed");
+            assert_eq!(
+                job.error,
+                Some(ManagedError::retryable(ManagedErrorCode::UpstreamError)),
+                "{public_model_id} must preserve retryable=true"
+            );
+
+            // Second read (simulating restart) must still return retryable=true
+            let reread = get_generate_image_job_with_env(env.clone(), None, &state, job_id, false)
+                .await
+                .unwrap();
+            assert_eq!(
+                reread.error,
+                Some(ManagedError::retryable(ManagedErrorCode::UpstreamError))
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn v2_live_sqlite_reader_wal_contains_zero_domain_or_task_id_bytes() {
+        let (root, env) = temp_runtime_env();
+        let mut cp_server = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let (png_bytes, _) = test_png_with_metadata("wal-clean");
+
+        let sentinel_key = "test-key-SENTINEL-wal-1";
+        let sentinel_task = "task-SENTINEL-wal-999";
+        let status_url = format!("{}/v1/check?provider=upstream.invalid", upstream.url());
+
+        let _sub = upstream
+            .mock("POST", "/v1/images/generations")
+            .with_status(202)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "task_id": sentinel_task,
+                    "status": "running",
+                    "status_url": status_url
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let _poll = upstream
+            .mock("GET", "/v1/check?provider=upstream.invalid")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "status": "completed",
+                    "data": [{ "url": format!("{}/assets/wal.png", upstream.url()) }]
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let _asset = upstream
+            .mock("GET", "/assets/wal.png")
+            .with_status(200)
+            .with_body(png_bytes)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let state = setup_managed_state_with_models(
+            &mut cp_server,
+            json!([{
+                "public_model_id": "studio-wal",
+                "display_name": "Studio WAL",
+                "capability": "image",
+                "sort_order": 1,
+                "route": {
+                    "revision": "rev-w1",
+                    "adapter_type": "openai_image_async",
+                    "base_url": format!("{}/v1", upstream.url()),
+                    "auth_type": "bearer",
+                    "api_key": sentinel_key,
+                    "upstream_model_id": "upstream-model-wal",
+                    "extra_headers": {},
+                    "request_profile": {}
+                }
+            }]),
+        )
+        .await;
+
+        // Open a live read transaction that pins WAL frames
+        let reader = open_db_at(&env.db_path).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM ai_generation_jobs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+
+        let job_id = submit_generate_image_job_with_env(
+            env.clone(),
+            None,
+            &state,
+            ImageJobInput {
+                public_model_id: "studio-wal".to_string(),
+                prompt: "wal check".to_string(),
+                aspect_ratio: "1:1".to_string(),
+                resolution: "1K".to_string(),
+                reference_images: vec![],
+                output_scope: OutputScope::Project {
+                    project_id: "proj-wal".to_string(),
+                },
+                extra_params: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let wal_path = PathBuf::from(format!("{}-wal", env.db_path.display()));
+        for stage in ["queued", "terminal"] {
+            if stage == "terminal" {
+                let job = get_generate_image_job_with_env(
+                    env.clone(),
+                    None,
+                    &state,
+                    job_id.clone(),
+                    false,
+                )
+                .await
+                .unwrap();
+                assert_eq!(job.status, "succeeded");
+            }
+            let db_bytes = std::fs::read(&env.db_path).unwrap_or_default();
+            let wal_bytes = std::fs::read(&wal_path).unwrap_or_default();
+            for (label, bytes) in [("db", db_bytes.as_slice()), ("wal", wal_bytes.as_slice())] {
+                for forbidden in [sentinel_key, "upstream.invalid", sentinel_task] {
+                    assert!(
+                        !contains_bytes(bytes, forbidden.as_bytes()),
+                        "live reader {stage} {label} leaked {forbidden}"
+                    );
+                }
+            }
+        }
+
+        reader.execute_batch("COMMIT").unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn s2_v5_v8_single_flight_cancel_race_and_epoch_switch_never_write_stale_files() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (root, env) = temp_runtime_env();
+        let mut cp_server = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let (png_bytes, _) = test_png_with_metadata("race");
+
+        let state = setup_managed_state_with_models(
+            &mut cp_server,
+            json!([{
+                "public_model_id": "studio-race",
+                "display_name": "Studio Race",
+                "capability": "image",
+                "sort_order": 1,
+                "route": {
+                    "revision": "rev-r1",
+                    "adapter_type": "openai_image_async",
+                    "base_url": format!("{}/v1", upstream.url()),
+                    "auth_type": "bearer",
+                    "api_key": "test-key-SENTINEL-race",
+                    "upstream_model_id": "upstream-model-race",
+                    "extra_headers": {},
+                    "request_profile": {}
+                }
+            }]),
+        )
+        .await;
+
+        let out_dir = env
+            .resolve_output_dir(&OutputScope::Project {
+                project_id: "proj-race".to_string(),
+            })
+            .unwrap();
+
+        // 1. V8 single-flight: two concurrent get calls hit poll once, download once, write 1 file, return same path
+        let sub1 = upstream
+            .mock("POST", "/v1/images/generations")
+            .with_status(202)
+            .with_body(r#"{"task_id":"task-sf","status":"running"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let poll_hits = Arc::new(AtomicUsize::new(0));
+        let ph = poll_hits.clone();
+        let poll1 = upstream
+            .mock("GET", "/v1/images/task-sf")
+            .with_chunked_body(move |w| {
+                ph.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(120));
+                w.write_all(br#"{"status":"completed","data":[{"url":"/assets/sf.png"}]}"#)
+            })
+            .expect(1)
+            .create_async()
+            .await;
+        let dl1 = upstream
+            .mock("GET", "/assets/sf.png")
+            .with_status(200)
+            .with_body(png_bytes.clone())
+            .expect(1)
+            .create_async()
+            .await;
+
+        let job_sf = submit_generate_image_job_with_env(
+            env.clone(),
+            None,
+            &state,
+            ImageJobInput {
+                public_model_id: "studio-race".to_string(),
+                prompt: "sf".to_string(),
+                aspect_ratio: "1:1".to_string(),
+                resolution: "1K".to_string(),
+                reference_images: vec![],
+                output_scope: OutputScope::Project {
+                    project_id: "proj-race".to_string(),
+                },
+                extra_params: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let before = std::fs::read_dir(&out_dir).unwrap().count();
+        let (r1, r2) = tokio::join!(
+            get_generate_image_job_with_env(env.clone(), None, &state, job_sf.clone(), false),
+            get_generate_image_job_with_env(env.clone(), None, &state, job_sf.clone(), false)
+        );
+        let j1 = r1.unwrap();
+        let j2 = r2.unwrap();
+        assert_eq!(j1.status, "succeeded");
+        assert_eq!(j2.status, "succeeded");
+        assert_eq!(j1.local_path, j2.local_path);
+        assert_eq!(std::fs::read_dir(&out_dir).unwrap().count() - before, 1);
+        assert_eq!(poll_hits.load(Ordering::SeqCst), 1);
+        sub1.assert_async().await;
+        poll1.assert_async().await;
+        dl1.assert_async().await;
+        sub1.remove_async().await;
+        poll1.remove_async().await;
+        dl1.remove_async().await;
+
+        // 2. V5 + S2: cancel during poll when upstream completes -> zero files written, status stays cancelled
+        for (task_id, poll_body) in [
+            ("task-cancel-ok", r#"{"status":"completed","data":[{"url":"/assets/cancel.png"}]}"#),
+            ("task-cancel-fail", r#"{"status":"failed","error":{"message":"boom"}}"#),
+        ] {
+            let sub = upstream
+                .mock("POST", "/v1/images/generations")
+                .with_status(202)
+                .with_body(json!({"task_id": task_id, "status": "running"}).to_string())
+                .expect(1)
+                .create_async()
+                .await;
+            let entered = Arc::new(AtomicUsize::new(0));
+            let entered_clone = entered.clone();
+            let body_owned = poll_body.to_string();
+            let poll = upstream
+                .mock("GET", format!("/v1/images/{task_id}").as_str())
+                .with_chunked_body(move |w| {
+                    entered_clone.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(150));
+                    w.write_all(body_owned.as_bytes())
+                })
+                .expect(1)
+                .create_async()
+                .await;
+            let no_dl = upstream
+                .mock("GET", "/assets/cancel.png")
+                .expect(0)
+                .create_async()
+                .await;
+
+            let jid = submit_generate_image_job_with_env(
+                env.clone(),
+                None,
+                &state,
+                ImageJobInput {
+                    public_model_id: "studio-race".to_string(),
+                    prompt: "cancel".to_string(),
+                    aspect_ratio: "1:1".to_string(),
+                    resolution: "1K".to_string(),
+                    reference_images: vec![],
+                    output_scope: OutputScope::Project {
+                        project_id: "proj-race".to_string(),
+                    },
+                    extra_params: None,
+                },
+            )
+            .await
+            .unwrap();
+
+            let before_cancel = std::fs::read_dir(&out_dir).unwrap().count();
+            let cancel_task = async {
+                while entered.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                cancel_generate_image_job_with_env(&env, jid.clone())
+                    .await
+                    .unwrap();
+            };
+            let (poll_res, _) = tokio::join!(
+                get_generate_image_job_with_env(env.clone(), None, &state, jid.clone(), false),
+                cancel_task
+            );
+            let res = poll_res.unwrap();
+            assert_eq!(res.status, "cancelled", "task {task_id} must stay cancelled");
+            assert_eq!(res.local_path, None);
+            assert_eq!(
+                get_generation_job(&env.db_path, &jid).unwrap().unwrap().status,
+                "cancelled"
+            );
+            assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), before_cancel);
+            no_dl.assert_async().await;
+            sub.remove_async().await;
+            poll.remove_async().await;
+            no_dl.remove_async().await;
+        }
+
+        // 3. V8: account switch (epoch change) during poll -> zero files written, job fails with auth_expired
+        let sub_ep = upstream
+            .mock("POST", "/v1/images/generations")
+            .with_status(202)
+            .with_body(r#"{"task_id":"task-epoch","status":"running"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let ep_entered = Arc::new(AtomicUsize::new(0));
+        let ep_entered_c = ep_entered.clone();
+        let poll_ep = upstream
+            .mock("GET", "/v1/images/task-epoch")
+            .with_chunked_body(move |w| {
+                ep_entered_c.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(150));
+                w.write_all(br#"{"status":"completed","data":[{"url":"/assets/ep.png"}]}"#)
+            })
+            .expect(1)
+            .create_async()
+            .await;
+        let no_dl_ep = upstream
+            .mock("GET", "/assets/ep.png")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let job_ep = submit_generate_image_job_with_env(
+            env.clone(),
+            None,
+            &state,
+            ImageJobInput {
+                public_model_id: "studio-race".to_string(),
+                prompt: "epoch".to_string(),
+                aspect_ratio: "1:1".to_string(),
+                resolution: "1K".to_string(),
+                reference_images: vec![],
+                output_scope: OutputScope::Project {
+                    project_id: "proj-race".to_string(),
+                },
+                extra_params: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let before_ep = std::fs::read_dir(&out_dir).unwrap().count();
+        let switch_task = async {
+            while ep_entered.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            state.login("bob", "pass").await.unwrap();
+        };
+        let (ep_res, _) = tokio::join!(
+            get_generate_image_job_with_env(env.clone(), None, &state, job_ep.clone(), false),
+            switch_task
+        );
+        let ep_job = ep_res.unwrap();
+        assert_eq!(ep_job.status, "failed");
+        assert_eq!(ep_job.local_path, None);
+        assert_eq!(
+            ep_job.error,
+            Some(ManagedError::non_retryable(ManagedErrorCode::AuthExpired))
+        );
+        assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), before_ep);
+        no_dl_ep.assert_async().await;
+        sub_ep.remove_async().await;
+        poll_ep.remove_async().await;
+        no_dl_ep.remove_async().await;
 
         let _ = std::fs::remove_dir_all(&root);
     }

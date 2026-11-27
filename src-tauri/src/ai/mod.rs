@@ -78,47 +78,95 @@ pub fn build_route_headers(route: &Route) -> Result<HeaderMap, ManagedError> {
     Ok(headers)
 }
 
-/// Strip scheme/host/port from an upstream poll/result URL so only path+query
-/// is persisted in SQLite. Rejects cross-origin absolute URLs.
+fn clean_route_base_dir(base_url: &Url) -> Url {
+    let mut dir = base_url.clone();
+    dir.set_query(None);
+    dir.set_fragment(None);
+    if !dir.path().ends_with('/') {
+        let mut path = dir.path().to_string();
+        path.push('/');
+        dir.set_path(&path);
+    }
+    dir
+}
+
+/// Assert that a persisted upstream poll/result path carries no scheme, host,
+/// protocol-relative prefix, backslash, or control characters.
+pub fn assert_origin_free_path(path: &str) -> Result<(), ManagedError> {
+    if path.is_empty()
+        || !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains('\\')
+        || path.chars().any(|c| c.is_control())
+    {
+        return Err(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
+    }
+    let path_only = path.split('?').next().unwrap_or(path);
+    if path_only.contains("://") || Url::parse(path).is_ok() {
+        return Err(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
+    }
+    Ok(())
+}
+
+/// Strip scheme/host/port from an upstream poll/result URL so only a same-origin
+/// path+query is persisted in SQLite. Rejects cross-origin, scheme-downgrade,
+/// protocol-relative cross-origin, backslash, and malformed URLs.
 pub fn strip_origin_if_same(base_url: &Url, raw_url: &str) -> Option<String> {
     let trimmed = raw_url.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control())
+    {
         return None;
     }
 
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        let parsed = Url::parse(trimmed).ok()?;
-        if parsed.origin() != base_url.origin() {
-            return None;
-        }
-        let mut path_and_query = parsed.path().to_string();
-        if let Some(query) = parsed.query() {
-            path_and_query.push('?');
-            path_and_query.push_str(query);
-        }
-        return (!path_and_query.is_empty()).then_some(path_and_query);
+    let base_dir = clean_route_base_dir(base_url);
+    let parsed = base_dir.join(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.origin() != base_url.origin() {
+        return None;
+    }
+    if parsed.path().starts_with("//") {
+        return None;
     }
 
-    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed).trim();
-    (!without_fragment.is_empty()).then(|| without_fragment.to_string())
+    let mut path_and_query = parsed.path().to_string();
+    if let Some(query) = parsed.query() {
+        path_and_query.push('?');
+        path_and_query.push_str(query);
+    }
+    assert_origin_free_path(&path_and_query).ok()?;
+
+    // Re-verify that resolving the stripped path against base_url stays on the exact same origin.
+    let round_trip = base_dir.join(&path_and_query).ok()?;
+    if round_trip.origin() != base_url.origin() {
+        return None;
+    }
+    Some(path_and_query)
 }
 
-/// Resolve an origin-stripped path+query (or relative path) against `route.base_url`.
+/// Resolve an origin-stripped path+query (or route-relative path) against `route.base_url`.
+/// Clears any query/fragment on `base_url` before joining and strictly rejects any input
+/// that resolves outside `base_url.origin()`.
 pub fn resolve_route_path(base_url: &Url, path_or_rel: &str) -> Result<Url, ManagedError> {
     let trimmed = path_or_rel.trim();
-    if trimmed.starts_with('/') {
-        base_url
-            .join(trimmed)
-            .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))
-    } else {
-        let joined = format!(
-            "{}/{}",
-            base_url.as_str().trim_end_matches('/'),
-            trimmed.trim_start_matches('/')
-        );
-        Url::parse(&joined)
-            .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control())
+        || Url::parse(trimmed).is_ok()
+    {
+        return Err(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
     }
+
+    let base_dir = clean_route_base_dir(base_url);
+    let resolved = base_dir
+        .join(trimmed)
+        .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
+
+    if !matches!(resolved.scheme(), "http" | "https") || resolved.origin() != base_url.origin() {
+        return Err(ManagedError::non_retryable(ManagedErrorCode::UpstreamError));
+    }
+    Ok(resolved)
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -364,6 +412,51 @@ mod managed_helpers_tests {
         assert_eq!(
             resolve_route_path(&base, "images/t-1").unwrap().as_str(),
             "https://upstream.invalid/v1/images/t-1"
+        );
+    }
+
+    #[test]
+    fn b1_and_s5_url_normalization_rejects_case_protocol_relative_backslash_and_clears_base_query()
+    {
+        let base = Url::parse("https://upstream.invalid/v1?api_key=leak#frag").unwrap();
+
+        // Case-insensitive scheme and protocol-relative same-origin URLs must be stripped to path+query
+        assert_eq!(
+            strip_origin_if_same(&base, "HTTPS://upstream.invalid/v1/images/t-1?view=summary"),
+            Some("/v1/images/t-1?view=summary".to_string())
+        );
+        assert_eq!(
+            strip_origin_if_same(&base, "//upstream.invalid/v1/images/t-1"),
+            Some("/v1/images/t-1".to_string())
+        );
+
+        // Cross-origin, scheme downgrade, backslash tricks, and double-slash path must be rejected
+        for malicious in [
+            "//other.invalid/poll",
+            "HTTPS://other.invalid/poll",
+            "http://upstream.invalid/v1/images/t-1",
+            r"/\other.invalid/poll",
+            r"\\other.invalid/poll",
+            "https://upstream.invalid//other.invalid/poll",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(
+                strip_origin_if_same(&base, malicious),
+                None,
+                "strip_origin_if_same must reject {malicious}"
+            );
+            assert!(
+                resolve_route_path(&base, malicious).is_err(),
+                "resolve_route_path must reject {malicious}"
+            );
+        }
+
+        // S5: relative path join must strip base_url's query and fragment
+        assert_eq!(
+            resolve_route_path(&base, "images/generations")
+                .unwrap()
+                .as_str(),
+            "https://upstream.invalid/v1/images/generations"
         );
     }
 }
