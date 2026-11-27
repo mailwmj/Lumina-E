@@ -6,7 +6,7 @@ import i18n from '@/i18n';
 import { canvasNodeFactory } from '../application/canvasServices';
 import { CANVAS_NODE_TYPES, type ImageEditNodeData, type ExportImageNodeData } from '../domain/canvasNodes';
 import { useCanvasStore } from '@/stores/canvasStore';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { ImageEditNode } from './ImageEditNode';
 import { ImageGenerationFailureActions } from '../ui/ImageGenerationFailureActions';
 
@@ -41,14 +41,20 @@ describe('image generation error presentation', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
     await i18n.changeLanguage('zh');
-    useSettingsStore.setState({
-      openAiImageApi: {
-        apiKey: 'test-key', baseUrl: 'https://example.test/v1',
-        modelCatalog: { models: [{ id: 'ai-media/gpt-image-2' }], refreshedAt: 1 },
-        selectedModelIds: ['ai-media/gpt-image-2'],
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-image-v1',
+      display_name: '影棚模型',
+      capability: 'image',
+      sort_order: 1,
+      supports_edit: true,
+      max_reference_images: 4,
+      options: {
+        aspect_ratios: ['1:1', '16:9'],
+        resolutions: ['1K', '2K'],
+        default_aspect_ratio: '1:1',
+        default_resolution: '1K',
       },
-      lastImageModelSelection: { providerId: 'ai-media', modelId: 'ai-media/gpt-image-2' },
-    });
+    }]);
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -57,12 +63,13 @@ describe('image generation error presentation', () => {
     await act(async () => root.unmount());
     container.remove();
     useCanvasStore.getState().setCanvasData([], []);
+    useManagedCatalogStore.getState().clear();
     vi.unstubAllGlobals();
   });
 
   async function renderSource(prompt: string) {
     const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
-      prompt, model: 'ai-media/gpt-image-2', requestAspectRatio: '1:1', size: '1K', outputCount: 1,
+      prompt, model: 'studio-image-v1', requestAspectRatio: '1:1', size: '1K', outputCount: 1,
     });
     useCanvasStore.getState().setCanvasData([source], []);
     function Source() {

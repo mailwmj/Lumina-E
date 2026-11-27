@@ -511,7 +511,7 @@ const videoSingleNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
     promptInput: false,
   },
   agent: {
-    creatable: true,
+    creatable: false,
     readableFields: [
       'displayName',
       'aspectRatio',
@@ -577,13 +577,13 @@ const seedanceAutoVideoNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = 
   type: CANVAS_NODE_TYPES.seedanceAutoVideo,
   menuLabelKey: 'node.menu.seedanceAutoVideo',
   menuIcon: 'video',
-  visibleInMenu: true,
+  visibleInMenu: false,
   capabilities: {
     toolbar: false,
     promptInput: false,
   },
   agent: {
-    creatable: true,
+    creatable: false,
     readableFields: [
       'displayName',
       'aspectRatio',
@@ -614,8 +614,8 @@ const seedanceAutoVideoNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = 
       audio: 3,
     },
     connectMenu: {
-      fromSource: true,
-      fromTarget: true,
+      fromSource: false,
+      fromTarget: false,
     },
   },
   createDefaultData: () => ({
@@ -657,7 +657,7 @@ const audioUploadNodeDefinition: CanvasNodeDefinition<AudioUploadRefNodeData> = 
     sourceDataTypes: ['audio'],
     targetDataTypes: [],
     connectMenu: {
-      fromSource: true,
+      fromSource: false,
       fromTarget: false,
     },
   },
@@ -688,7 +688,7 @@ const videoUploadNodeDefinition: CanvasNodeDefinition<VideoUploadRefNodeData> = 
     sourceDataTypes: ['video'],
     targetDataTypes: [],
     connectMenu: {
-      fromSource: true,
+      fromSource: false,
       fromTarget: false,
     },
   },

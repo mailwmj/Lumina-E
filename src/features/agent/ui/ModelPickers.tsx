@@ -30,15 +30,12 @@ export function ModelPickers({ thread, disabled, onChange }: {
   const { t } = useTranslation();
   const [openId, setOpenId] = useState<'llm' | 'image' | 'resolution' | null>(null);
   const textApis = useSettingsStore((state) => state.textApis);
-  const openAiImageApi = useSettingsStore((state) => state.openAiImageApi);
-  const chaomoImageApi = useSettingsStore((state) => state.chaomoImageApi);
-  const customImageApis = useSettingsStore((state) => state.customImageApis);
   const capabilities = useAgentSettingsStore((state) => state.modelCapabilities);
   const textModels = useMemo(() => listConfiguredTextModels(textApis), [textApis]);
   const managedModels = useManagedCatalogStore((state) => state.models);
   const imageModels = useMemo(
-    () => listConfiguredImageModels({ openAiImageApi, chaomoImageApi, customImageApis, managedModels }),
-    [chaomoImageApi, customImageApis, managedModels, openAiImageApi],
+    () => listConfiguredImageModels({ managedModels }),
+    [managedModels],
   );
   const ambiguousModelIds = useMemo(() => {
     const seen = new Set<string>();

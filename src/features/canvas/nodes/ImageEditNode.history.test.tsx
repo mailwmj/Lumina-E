@@ -6,11 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canvasNodeFactory } from '@/features/canvas/application/canvasServices';
 import { CANVAS_NODE_TYPES, type ImageEditNodeData } from '@/features/canvas/domain/canvasNodes';
 import { useCanvasStore } from '@/stores/canvasStore';
-import { createDefaultChaomoImageApiConfig, useSettingsStore } from '@/stores/settingsStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { ImageEditNode } from './ImageEditNode';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh' } }),
+  initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 
 function Harness() {
@@ -34,11 +35,21 @@ describe('ImageEditNode model normalization', () => {
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    // Only a Chaomo key is configured, so the registry default model resolves
-    // to a different configured model and the node normalizes its data.
-    useSettingsStore.setState({
-      chaomoImageApi: { ...createDefaultChaomoImageApiConfig(), apiKey: 'key' },
-    });
+    // Managed catalog provides a model different from the default empty node model
+    // so the node normalizes its data on mount.
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-image-v1',
+      display_name: '影棚模型',
+      capability: 'image',
+      sort_order: 1,
+      supports_edit: true,
+      options: {
+        aspect_ratios: ['1:1', '16:9'],
+        resolutions: ['1K', '2K'],
+        default_aspect_ratio: '1:1',
+        default_resolution: '2K',
+      },
+    }]);
     const node = {
       ...canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }),
       id: 'edit',
@@ -52,6 +63,7 @@ describe('ImageEditNode model normalization', () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    useManagedCatalogStore.getState().clear();
     vi.unstubAllGlobals();
   });
 

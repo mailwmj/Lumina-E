@@ -12,7 +12,6 @@ import {
   type ImageOutputCount,
 } from '@/features/canvas/domain/canvasNodes';
 import {
-  getModelProvider,
   type AspectRatioOption,
   type ImageModelDefinition,
   type ResolutionOption,
@@ -194,33 +193,22 @@ export const ModelParamsControls = memo(({
   const [otherParamsAnchorBaseWidth, setOtherParamsAnchorBaseWidth] = useState<number | null>(null);
   const [panelProviderId, setPanelProviderId] = useState(selectedModel.providerId);
 
-  const selectedProvider = useMemo(
-    () => getModelProvider(selectedModel.providerId, selectedModel.providerName),
-    [selectedModel.providerId, selectedModel.providerName]
-  );
   const selectedModelName = useMemo(
     () => selectedModel.displayName.replace(/\s*\([^)]*\)\s*$/u, '').trim() || selectedModel.displayName,
     [selectedModel.displayName]
   );
-  const selectedProviderName = selectedProvider.label || selectedProvider.name;
+  const selectedProviderName = selectedModel.providerName || '';
   const sortedAspectRatioOptions = useMemo(
     () => sortAspectRatioOptions(aspectRatioOptions),
     [aspectRatioOptions]
   );
   const providerOptions = useMemo(() => {
-    const providerOrder = ['kie', 'ppio', 'fal', 'grsai', 'bltcy'];
-    const providerIndex = new Map(providerOrder.map((id, index) => [id, index]));
     const uniqueProviderIds = Array.from(new Set(imageModels.map((model) => model.providerId)));
-    return uniqueProviderIds
-      .map((providerId) => {
-        const providerModel = imageModels.find((model) => model.providerId === providerId);
-        return getModelProvider(providerId, providerModel?.providerName);
-      })
-      .sort((left, right) => {
-        const leftIndex = providerIndex.get(left.id) ?? Number.MAX_SAFE_INTEGER;
-        const rightIndex = providerIndex.get(right.id) ?? Number.MAX_SAFE_INTEGER;
-        return leftIndex - rightIndex;
-      });
+    return uniqueProviderIds.map((providerId) => {
+      const providerModel = imageModels.find((model) => model.providerId === providerId);
+      const label = providerModel?.providerName || '';
+      return { id: providerId, name: label, label };
+    });
   }, [imageModels]);
   const providerModels = useMemo(
     () => imageModels.filter((model) => model.providerId === panelProviderId),

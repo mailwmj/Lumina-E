@@ -39,6 +39,10 @@ export function mapManagedModelToImageDefinition(model: PublicModel): ImageModel
     defaultResolution,
     aspectRatios: rawAspectRatios.map((value) => ({ value, label: value })),
     resolutions: rawResolutions.map((value) => ({ value, label: value })),
+    supportsEdit: model.supports_edit !== false,
+    ...(typeof model.max_reference_images === 'number'
+      ? { maxReferenceImages: model.max_reference_images }
+      : {}),
     resolveRequest: ({ referenceImageCount }) => ({
       requestModel: model.public_model_id,
       modeLabel: referenceImageCount > 0 ? '编辑模式' : '生成模式',

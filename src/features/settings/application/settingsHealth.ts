@@ -5,7 +5,10 @@ import {
   type ImageModelSettings,
 } from '@/features/canvas/models/availableModels';
 import type {
+  ChaomoImageApiConfig,
+  CustomImageApiConfig,
   ImageProviderApiConfig,
+  OpenAiImageApiConfig,
   PromptPolishConfig,
   TextApiConfig,
   VideoApiConfig,
@@ -31,6 +34,9 @@ export interface Capability {
 }
 
 export interface SettingsHealthInput extends ImageModelSettings {
+  openAiImageApi: OpenAiImageApiConfig;
+  chaomoImageApi: ChaomoImageApiConfig;
+  customImageApis: CustomImageApiConfig[];
   textApis: TextApiConfig[];
   videoApis: VideoApiConfig[];
   imagePolishConfig: PromptPolishConfig;

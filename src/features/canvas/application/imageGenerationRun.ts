@@ -214,9 +214,6 @@ export async function runImageGenerationNode(
 
     const settings = useSettingsStore.getState();
     const configuredModel = resolveConfiguredImageModel({
-      openAiImageApi: settings.openAiImageApi,
-      chaomoImageApi: settings.chaomoImageApi,
-      customImageApis: settings.customImageApis,
       lastImageModelSelection: settings.lastImageModelSelection,
     }, sourceNode.data.model);
     if (!configuredModel) {

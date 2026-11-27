@@ -1,4 +1,5 @@
-import { CHAOMO_IMAGE_PROVIDER_ID, OPENAI_IMAGE_PROVIDER_ID } from './providers/openai';
+const OPENAI_IMAGE_PROVIDER_ID = 'openai';
+const CHAOMO_IMAGE_PROVIDER_ID = 'chaomo';
 
 export const FHL_IMAGE_PROVIDER_ID = 'fhl';
 export const FHL_IMAGE_DEFAULT_BASE_URL = 'https://www.fhl.mom';
@@ -143,4 +144,15 @@ export function toCustomImageRequestModel(
 ): string {
   const normalized = normalizeCustomImageRemoteModelId(protocol, remoteModelId);
   return `${getCustomImageProtocolDefinition(protocol).backendProviderId}/${normalized}`;
+}
+
+export function toConfiguredImageModelId(
+  providerId: string,
+  modelId: string,
+  protocol: CustomImageProtocol = DEFAULT_CUSTOM_IMAGE_PROTOCOL
+): string {
+  const trimmed = providerId.startsWith('custom-openai:')
+    ? normalizeCustomImageRemoteModelId(protocol, modelId)
+    : modelId.trim();
+  return trimmed.startsWith(`${providerId}/`) ? trimmed : `${providerId}/${trimmed}`;
 }

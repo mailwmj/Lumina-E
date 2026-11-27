@@ -462,7 +462,7 @@ export function ImageApisSettings({
   };
 
   const getEntryHealth = (entry: ImageProviderEntry) =>
-    imageProviderHealth(getEntryId(entry), entry.config, value);
+    imageProviderHealth(getEntryId(entry), entry.config, {});
 
   const getEntryMeta = (entry: ImageProviderEntry) => {
     const count = entry.config.selectedModelIds.length;

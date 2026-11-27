@@ -60,12 +60,11 @@ import {
   type ReferenceTokenMatch,
 } from '@/features/canvas/application/referenceTokenEditing';
 import {
-  IMAGE_GENERATION_ASPECT_RATIO_OPTIONS,
-  IMAGE_GENERATION_RESOLUTION_OPTIONS,
+  buildImageModelAspectRatioOptions,
   listConfiguredImageModels,
-  pickClosestImageGenerationAspectRatio,
-  resolveImageGenerationResolution,
   resolveConfiguredImageModel,
+  resolveImageModelAspectRatio,
+  resolveImageModelResolution,
   UNCONFIGURED_IMAGE_MODEL,
 } from '@/features/canvas/models';
 import { ModelParamsControls } from '@/features/canvas/ui/ModelParamsControls';
@@ -90,7 +89,6 @@ import {
   NODE_CONTROL_PRIMARY_BUTTON_CLASS,
 } from '@/features/canvas/ui/nodeControlStyles';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
-import { openSettingsDialog } from '@/features/settings/settingsEvents';
 
 type StoryboardGenNodeProps = {
   id: string;
@@ -594,9 +592,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   const addNode = useCanvasStore((state) => state.addNode);
   const addEdge = useCanvasStore((state) => state.addEdge);
   const findNodePosition = useCanvasStore((state) => state.findNodePosition);
-  const openAiImageApi = useSettingsStore((state) => state.openAiImageApi);
-  const chaomoImageApi = useSettingsStore((state) => state.chaomoImageApi);
-  const customImageApis = useSettingsStore((state) => state.customImageApis);
   const lastImageModelSelection = useSettingsStore((state) => state.lastImageModelSelection);
   const setLastImageModelSelection = useSettingsStore((state) => state.setLastImageModelSelection);
   const updateLastImageGenerationOptions = useSettingsStore(
@@ -681,22 +676,19 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   const imageModels = useMemo(
     () =>
       listConfiguredImageModels({
-        openAiImageApi,
-        chaomoImageApi,
-        customImageApis,
         lastImageModelSelection,
         managedModels,
       }),
-    [chaomoImageApi, customImageApis, lastImageModelSelection, managedModels, openAiImageApi]
+    [lastImageModelSelection, managedModels]
   );
 
   const configuredModel = useMemo(
     () =>
       resolveConfiguredImageModel(
-        { openAiImageApi, chaomoImageApi, customImageApis, lastImageModelSelection, managedModels },
+        { lastImageModelSelection, managedModels },
         nodeData.model
       ),
-    [chaomoImageApi, customImageApis, lastImageModelSelection, managedModels, nodeData.model, openAiImageApi]
+    [lastImageModelSelection, managedModels, nodeData.model]
   );
   const hasConfiguredModel = configuredModel !== null;
   const selectedModel = configuredModel ?? UNCONFIGURED_IMAGE_MODEL;
@@ -704,28 +696,52 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     () => ({ ...(nodeData.extraParams ?? {}) }),
     [nodeData.extraParams]
   );
-  const resolutionOptions = IMAGE_GENERATION_RESOLUTION_OPTIONS;
+  const resolutionOptions = selectedModel.resolutions;
 
   const selectedResolution = useMemo((): AspectRatioChoice => {
-    return resolveImageGenerationResolution(nodeData.size);
-  }, [nodeData.size]);
+    return resolveImageModelResolution(selectedModel, nodeData.size);
+  }, [nodeData.size, selectedModel]);
+
+  const autoAspectRatioLabel = t('modelParams.autoAspectRatio');
 
   const aspectRatioOptions = useMemo<AspectRatioChoice[]>(
-    () => [{
-      value: AUTO_REQUEST_ASPECT_RATIO,
-      label: t('modelParams.autoAspectRatio'),
-    }, ...IMAGE_GENERATION_ASPECT_RATIO_OPTIONS],
-    [t]
+    () => buildImageModelAspectRatioOptions(selectedModel, autoAspectRatioLabel),
+    [autoAspectRatioLabel, selectedModel]
   );
 
   const selectedAspectRatio = useMemo((): AspectRatioChoice => {
-    const nodeAspectRatio = nodeData.requestAspectRatio;
-    const found = nodeAspectRatio ? aspectRatioOptions.find((item) => item.value === nodeAspectRatio) : undefined;
-    if (found) {
-      return found;
+    return resolveImageModelAspectRatio(
+      selectedModel,
+      nodeData.requestAspectRatio,
+      autoAspectRatioLabel
+    );
+  }, [autoAspectRatioLabel, nodeData.requestAspectRatio, selectedModel]);
+
+  const referenceConstraintError = useMemo(() => {
+    if (!hasConfiguredModel) {
+      return null;
     }
-    return aspectRatioOptions[0];
-  }, [aspectRatioOptions, nodeData.requestAspectRatio]);
+    if (selectedModel.supportsEdit === false) {
+      return t('node.storyboardGen.editUnsupported');
+    }
+    const totalReferenceCount = incomingImages.length + 1;
+    if (
+      typeof selectedModel.maxReferenceImages === 'number'
+      && totalReferenceCount > selectedModel.maxReferenceImages
+    ) {
+      return t('node.storyboardGen.maxReferenceImagesExceeded', {
+        max: selectedModel.maxReferenceImages,
+        count: totalReferenceCount,
+      });
+    }
+    return null;
+  }, [
+    hasConfiguredModel,
+    incomingImages.length,
+    selectedModel.maxReferenceImages,
+    selectedModel.supportsEdit,
+    t,
+  ]);
 
   const ratioControlMode: StoryboardRatioControlMode = showStoryboardGenAdvancedRatioControls
     ? (nodeData.ratioControlMode === 'overall' ? 'overall' : 'cell')
@@ -1079,13 +1095,19 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       safeRows,
       safeCols
     );
-    return pickClosestImageGenerationAspectRatio(autoResolvedRatios.overallRatioValue);
+    const modelAspectRatios = selectedModel.aspectRatios.map((item) => item.value);
+    return pickClosestAspectRatioFromCandidates(
+      autoResolvedRatios.overallRatioValue,
+      modelAspectRatios.length > 0 ? modelAspectRatios : [selectedModel.defaultAspectRatio || DEFAULT_ASPECT_RATIO]
+    );
   }, [
     incomingImages,
     nodeData.gridCols,
     nodeData.gridRows,
     ratioControlMode,
     selectedAspectRatio.value,
+    selectedModel.aspectRatios,
+    selectedModel.defaultAspectRatio,
   ]);
 
   useEffect(() => {
@@ -1175,6 +1197,10 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       const errorMessage = t('node.storyboardGen.modelRequired');
       setError(errorMessage);
       void showErrorDialog(errorMessage, t('common.error'));
+      return;
+    }
+
+    if (referenceConstraintError) {
       return;
     }
 
@@ -1345,6 +1371,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     incomingImages,
     effectiveExtraParams,
     hasConfiguredModel,
+    referenceConstraintError,
     selectedModel.displayName,
     selectedModel.expectedDurationMs,
     selectedModel.id,
@@ -1961,7 +1988,9 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         document.body
       )}
 
-      {(polishError || error) && <NodeInlineError message={polishError || error || ''} className="mb-1.5" />}
+      {(referenceConstraintError || polishError || error) && (
+        <NodeInlineError message={referenceConstraintError || polishError || error || ''} className="mb-1.5" />
+      )}
 
       {/* AI Parameters */}
       <div
@@ -1984,7 +2013,17 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
               if (!model) {
                 return;
               }
-              updateNodeData(id, { model: modelId });
+              const nextSize = resolveImageModelResolution(model, nodeData.size).value as ImageSize;
+              const nextAspectRatio = resolveImageModelAspectRatio(
+                model,
+                nodeData.requestAspectRatio,
+                autoAspectRatioLabel
+              ).value;
+              updateNodeData(id, {
+                model: modelId,
+                size: nextSize,
+                requestAspectRatio: nextAspectRatio,
+              });
               setLastImageModelSelection({ providerId: model.providerId, modelId });
             }}
             onResolutionChange={(resolution) => {
@@ -2021,9 +2060,9 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           <UiButton
             variant="muted"
             size="sm"
-            onClick={() => openSettingsDialog({ category: 'services', providerKind: 'image' })}
+            disabled
           >
-            {t('modelParams.configureImageModel')}
+            {t('modelParams.noImageModel')}
           </UiButton>
         )}
 
@@ -2037,7 +2076,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           variant="primary"
           size="sm"
           className={`!min-w-0 shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
-          disabled={!hasConfiguredModel}
+          disabled={!hasConfiguredModel || Boolean(referenceConstraintError)}
         >
           <Sparkles className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
           {t('canvas.generate')}
