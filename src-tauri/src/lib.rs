@@ -156,6 +156,11 @@ pub fn run() {
             info!("session_id = {}", session_id.0);
             app.manage(session_id);
             let managed_state = managed::ManagedState::new();
+            if let Ok(app_data_dir) = app.path().app_data_dir() {
+                managed_state.set_session_store(managed::SessionFileStore::new(
+                    app_data_dir.join(managed::SESSION_FILE_NAME),
+                ));
+            }
             let managed_event_handle = app.handle().clone();
             managed_state.set_session_changed_sink(std::sync::Arc::new(move |event| {
                 if let Err(err) = managed_event_handle.emit(managed::SESSION_CHANGED_EVENT, event) {
