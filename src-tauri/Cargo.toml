@@ -47,6 +47,9 @@ sha2 = "0.10"
 hex = "0.4"
 futures-core = "0.3"
 ve-tos-rust-sdk = { version = "=2.9.19", features = ["tokio-runtime"] }
+aes-gcm = "0.10"
+hkdf = "0.12"
+machine-uid = "0.5"
 
 [dev-dependencies]
 mockito = "1"
