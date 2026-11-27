@@ -49,20 +49,40 @@ function sanitizeAsciiSnippet(buf) {
   return out;
 }
 
-function buildContextSummary(rawBuf, offset, matchLen) {
-  const half = Math.floor(MAX_CONTEXT_OUTSIDE_BYTES / 2);
-  let beforeLen = Math.min(offset, half);
+function sanitizeUtf16LeSnippet(buf) {
+  const text = buf.toString('utf16le');
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 32 && code <= 126) {
+      out += text[i];
+    } else if (code === 9 || code === 10 || code === 13) {
+      out += ' ';
+    } else {
+      out += '.';
+    }
+  }
+  return out;
+}
+
+function buildContextSummary(rawBuf, offset, matchLen, encoding) {
+  const align = encoding === 'utf16le' ? 2 : 1;
+  const alignDown = (n) => n - (n % align);
+  const half = alignDown(Math.floor(MAX_CONTEXT_OUTSIDE_BYTES / 2));
+
+  let beforeLen = alignDown(Math.min(offset, half));
   const availableAfter = Math.max(0, rawBuf.length - (offset + matchLen));
-  let afterLen = Math.min(availableAfter, MAX_CONTEXT_OUTSIDE_BYTES - beforeLen);
+  let afterLen = alignDown(Math.min(availableAfter, MAX_CONTEXT_OUTSIDE_BYTES - beforeLen));
   if (afterLen < MAX_CONTEXT_OUTSIDE_BYTES - beforeLen) {
-    beforeLen = Math.min(offset, MAX_CONTEXT_OUTSIDE_BYTES - afterLen);
+    beforeLen = alignDown(Math.min(offset, MAX_CONTEXT_OUTSIDE_BYTES - afterLen));
   }
 
   const beforeStart = offset - beforeLen;
   const afterStart = offset + matchLen;
-  const before = sanitizeAsciiSnippet(rawBuf.subarray(beforeStart, offset));
-  const matched = sanitizeAsciiSnippet(rawBuf.subarray(offset, afterStart));
-  const after = sanitizeAsciiSnippet(rawBuf.subarray(afterStart, afterStart + afterLen));
+  const sanitize = encoding === 'utf16le' ? sanitizeUtf16LeSnippet : sanitizeAsciiSnippet;
+  const before = sanitize(rawBuf.subarray(beforeStart, offset));
+  const matched = sanitize(rawBuf.subarray(offset, afterStart));
+  const after = sanitize(rawBuf.subarray(afterStart, afterStart + afterLen));
 
   const prefix = beforeStart > 0 ? '...' : '';
   const suffix = afterStart + afterLen < rawBuf.length ? '...' : '';
@@ -98,6 +118,17 @@ function globToRegExp(glob) {
   return new RegExp(regex);
 }
 
+function globStaticPrefix(glob) {
+  const normalized = glob.replaceAll('\\', '/');
+  const segments = normalized.split('/');
+  const staticSegments = [];
+  for (const segment of segments) {
+    if (segment.includes('*') || segment.includes('?')) break;
+    staticSegments.push(segment);
+  }
+  return staticSegments.join('/');
+}
+
 function loadAllowlist(allowlistPath) {
   if (!allowlistPath || !fs.existsSync(allowlistPath)) {
     return [];
@@ -118,11 +149,15 @@ function loadAllowlist(allowlistPath) {
     if (typeof entry.reason !== 'string' || !entry.reason.trim()) {
       throw new Error(`Invalid allowlist entry[${idx}] in ${allowlistPath}: missing reason`);
     }
+    const glob = entry.glob.trim();
     return {
-      glob: entry.glob.trim(),
-      regex: globToRegExp(entry.glob.trim()),
+      glob,
+      staticPrefix: globStaticPrefix(glob),
+      regex: globToRegExp(glob),
+      term: entry.term.trim(),
       termLower: entry.term.trim().toLowerCase(),
       reason: entry.reason.trim(),
+      hitCount: 0,
     };
   });
 }
@@ -139,9 +174,10 @@ function resolveTerms(extraTermsEnv) {
     const lower = term.toLowerCase();
     if (seen.has(lower)) continue;
     seen.add(lower);
-    const needle = toAsciiLowerBuffer(Buffer.from(term, 'utf8'));
-    if (needle.length > 0) {
-      terms.push({ label: term, lower, needle });
+    const needleUtf8 = toAsciiLowerBuffer(Buffer.from(term, 'utf8'));
+    const needleUtf16Le = toAsciiLowerBuffer(Buffer.from(term, 'utf16le'));
+    if (needleUtf8.length > 0) {
+      terms.push({ label: term, lower, needleUtf8, needleUtf16Le });
     }
   }
   return terms;
@@ -158,6 +194,7 @@ function toDisplayPath(filePath) {
 
 function collectFiles(targetPaths) {
   const files = [];
+  const targetDirs = [];
   const visitedRealDirs = new Set();
 
   function walk(currentPath) {
@@ -203,9 +240,13 @@ function collectFiles(targetPaths) {
     if (!fs.existsSync(target)) {
       throw new Error(`Target path does not exist: ${target}`);
     }
+    const stat = fs.statSync(target);
+    if (stat.isDirectory()) {
+      targetDirs.push(toDisplayPath(target));
+    }
     walk(target);
   }
-  return files;
+  return { files, targetDirs };
 }
 
 function matchAllowlist(allowlist, displayPath, termLower) {
@@ -214,11 +255,44 @@ function matchAllowlist(allowlist, displayPath, termLower) {
   );
 }
 
+function isAllowlistEntryInScope(entry, scannedDisplayPaths, targetDirs, explicitAllowlist) {
+  if (explicitAllowlist) return true;
+  if (scannedDisplayPaths.some((file) => entry.regex.test(file))) {
+    return true;
+  }
+  if (!entry.staticPrefix) return false;
+  return targetDirs.some(
+    (dir) => entry.staticPrefix === dir || entry.staticPrefix.startsWith(`${dir}/`),
+  );
+}
+
+function findEncodedMatches(rawBuf, lowerBuf, needle, termLower, encoding) {
+  const matches = [];
+  if (needle.length === 0 || lowerBuf.length < needle.length) {
+    return matches;
+  }
+  let searchFrom = 0;
+  while (searchFrom <= lowerBuf.length - needle.length) {
+    const offset = lowerBuf.indexOf(needle, searchFrom);
+    if (offset === -1) break;
+    if (encoding === 'utf16le') {
+      const decoded = rawBuf.subarray(offset, offset + needle.length).toString('utf16le');
+      if (decoded.toLowerCase() !== termLower) {
+        searchFrom = offset + 1;
+        continue;
+      }
+    }
+    matches.push({ offset, length: needle.length, encoding });
+    searchFrom = offset + needle.length;
+  }
+  return matches;
+}
+
 function scanFile(filePath, terms, allowlist) {
   const displayPath = toDisplayPath(filePath);
   const rawBuf = fs.readFileSync(filePath);
   if (rawBuf.length === 0) {
-    return { violations: [], allowed: [] };
+    return { displayPath, violations: [], allowed: [] };
   }
 
   const lowerBuf = toAsciiLowerBuffer(rawBuf);
@@ -226,51 +300,56 @@ function scanFile(filePath, terms, allowlist) {
   const allowed = [];
 
   for (const term of terms) {
-    let searchFrom = 0;
-    let countForTerm = 0;
-    let firstOffset = -1;
-    const samples = [];
+    const utf8Matches = findEncodedMatches(
+      rawBuf,
+      lowerBuf,
+      term.needleUtf8,
+      term.lower,
+      'utf8',
+    );
+    const utf16Matches = findEncodedMatches(
+      rawBuf,
+      lowerBuf,
+      term.needleUtf16Le,
+      term.lower,
+      'utf16le',
+    );
+    const combined = [...utf8Matches, ...utf16Matches].sort((a, b) => a.offset - b.offset);
 
-    while (searchFrom <= lowerBuf.length - term.needle.length) {
-      const offset = lowerBuf.indexOf(term.needle, searchFrom);
-      if (offset === -1) break;
-      if (firstOffset === -1) firstOffset = offset;
-      countForTerm += 1;
-      if (samples.length < MAX_PRINTED_MATCHES_PER_FILE_TERM) {
-        samples.push({
-          offset,
-          context: buildContextSummary(rawBuf, offset, term.needle.length),
-        });
-      }
-      searchFrom = offset + term.needle.length;
-    }
-
-    if (countForTerm === 0) continue;
+    if (combined.length === 0) continue;
 
     const allowedEntry = matchAllowlist(allowlist, displayPath, term.lower);
     if (allowedEntry) {
+      allowedEntry.hitCount += combined.length;
       allowed.push({
         file: displayPath,
         term: term.label,
-        count: countForTerm,
-        firstOffset,
+        count: combined.length,
+        firstOffset: combined[0].offset,
+        encoding: combined[0].encoding,
         reason: allowedEntry.reason,
       });
     } else {
+      const samples = combined.slice(0, MAX_PRINTED_MATCHES_PER_FILE_TERM).map((hit) => ({
+        offset: hit.offset,
+        encoding: hit.encoding,
+        context: buildContextSummary(rawBuf, hit.offset, hit.length, hit.encoding),
+      }));
       violations.push({
         file: displayPath,
         term: term.label,
-        count: countForTerm,
+        count: combined.length,
         samples,
       });
     }
   }
 
-  return { violations, allowed };
+  return { displayPath, violations, allowed };
 }
 
 function parseArgs(argv) {
   let allowlistPath = DEFAULT_ALLOWLIST_PATH;
+  let explicitAllowlist = false;
   const targets = [];
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -281,11 +360,14 @@ function parseArgs(argv) {
         throw new Error('Missing value for --allowlist');
       }
       allowlistPath = path.resolve(next);
+      explicitAllowlist = true;
       i += 1;
     } else if (arg.startsWith('--allowlist=')) {
       allowlistPath = path.resolve(arg.slice('--allowlist='.length));
+      explicitAllowlist = true;
     } else if (arg === '--no-allowlist') {
       allowlistPath = null;
+      explicitAllowlist = false;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
         'Usage: node scripts/check-white-label.mjs [--allowlist <file> | --no-allowlist] <path> [path...]',
@@ -302,23 +384,25 @@ function parseArgs(argv) {
     );
   }
 
-  return { allowlistPath, targets };
+  return { allowlistPath, explicitAllowlist, targets };
 }
 
 function main() {
   try {
-    const { allowlistPath, targets } = parseArgs(process.argv.slice(2));
+    const { allowlistPath, explicitAllowlist, targets } = parseArgs(process.argv.slice(2));
     const terms = resolveTerms(process.env.WHITE_LABEL_EXTRA_TERMS);
     const allowlist = loadAllowlist(allowlistPath);
-    const files = collectFiles(targets);
+    const { files, targetDirs } = collectFiles(targets);
 
     let totalViolations = 0;
     let totalAllowed = 0;
     const allViolations = [];
     const allAllowed = [];
+    const scannedDisplayPaths = [];
 
     for (const filePath of files) {
-      const { violations, allowed } = scanFile(filePath, terms, allowlist);
+      const { displayPath, violations, allowed } = scanFile(filePath, terms, allowlist);
+      scannedDisplayPaths.push(displayPath);
       for (const v of violations) {
         totalViolations += v.count;
         allViolations.push(v);
@@ -329,11 +413,17 @@ function main() {
       }
     }
 
+    const staleEntries = allowlist.filter(
+      (entry) =>
+        entry.hitCount === 0 &&
+        isAllowlistEntryInScope(entry, scannedDisplayPaths, targetDirs, explicitAllowlist),
+    );
+
     if (allAllowed.length > 0) {
       console.log(`White-label scan allowlisted matches (${totalAllowed} occurrences):`);
       for (const item of allAllowed) {
         console.log(
-          `  [ALLOW] ${item.file} @ offset ${item.firstOffset} | term="${item.term}" (${item.count}x) | reason: ${item.reason}`,
+          `  [ALLOW] ${item.file} @ offset ${item.firstOffset} [${item.encoding}] | term="${item.term}" (${item.count}x) | reason: ${item.reason}`,
         );
       }
     }
@@ -345,7 +435,7 @@ function main() {
       for (const item of allViolations) {
         for (const sample of item.samples) {
           console.error(
-            `  [FAIL] ${item.file} @ offset ${sample.offset} (0x${sample.offset.toString(16)}) | term="${item.term}" | context="${sample.context}"`,
+            `  [FAIL] ${item.file} @ offset ${sample.offset} (0x${sample.offset.toString(16)}) [${sample.encoding}] | term="${item.term}" | context="${sample.context}"`,
           );
         }
         if (item.count > item.samples.length) {
@@ -354,11 +444,26 @@ function main() {
           );
         }
       }
+    }
+
+    if (staleEntries.length > 0) {
+      const displayAllowlist = allowlistPath ? toDisplayPath(allowlistPath) : 'allowlist';
+      console.error(
+        `White-label scan FAILED: ${staleEntries.length} stale allowlist entry(ies) had 0 matches in ${displayAllowlist} (remove obsolete entries so allowlist only shrinks):`,
+      );
+      for (const entry of staleEntries) {
+        console.error(
+          `  [STALE] glob="${entry.glob}" | term="${entry.term}" | reason="${entry.reason}" — please delete this entry from ${displayAllowlist}`,
+        );
+      }
+    }
+
+    if (allViolations.length > 0 || staleEntries.length > 0) {
       process.exit(1);
     }
 
     console.log(
-      `White-label scan PASSED: 0 disallowed matches across ${files.length} file(s) (${terms.length} terms checked, ${totalAllowed} allowlisted).`,
+      `White-label scan PASSED: 0 disallowed matches across ${files.length} file(s) (${terms.length} terms checked [utf8+utf16le], ${totalAllowed} allowlisted).`,
     );
   } catch (error) {
     console.error(`White-label scan ERROR: ${error instanceof Error ? error.message : String(error)}`);

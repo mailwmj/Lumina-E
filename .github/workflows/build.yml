@@ -82,7 +82,14 @@ jobs:
           if (-not (Test-Path $APP_BIN)) {
             throw "Built application executable not found: $APP_BIN"
           }
-          node scripts/check-white-label.mjs dist $APP_BIN
+          $SIDECAR_BIN = "src-tauri/target/release/lumina-canvas-agent.exe"
+          if (-not (Test-Path $SIDECAR_BIN)) {
+            $SIDECAR_BIN = "src-tauri/binaries/lumina-canvas-agent-x86_64-pc-windows-msvc.exe"
+          }
+          if (-not (Test-Path $SIDECAR_BIN)) {
+            throw "Built Canvas Agent sidecar executable not found"
+          }
+          node scripts/check-white-label.mjs dist $APP_BIN $SIDECAR_BIN
 
       - name: Rename Windows installer
         shell: pwsh
@@ -186,11 +193,16 @@ jobs:
       - name: White-label scan
         run: |
           APP_BIN=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -path '*/Contents/MacOS/lumina' -print -quit)
+          SIDECAR_BIN=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -path '*/Contents/MacOS/lumina-canvas-agent' -print -quit)
           if [[ -z "$APP_BIN" ]]; then
             echo "Bundled application executable not found"
             exit 1
           fi
-          node scripts/check-white-label.mjs dist "$APP_BIN"
+          if [[ -z "$SIDECAR_BIN" ]]; then
+            echo "Bundled Canvas Agent executable not found"
+            exit 1
+          fi
+          node scripts/check-white-label.mjs dist "$APP_BIN" "$SIDECAR_BIN"
 
       - name: Rename macOS DMG
         run: |

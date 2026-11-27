@@ -2457,7 +2457,7 @@ async fn resolve_source_bytes(source: &str) -> Result<(Vec<u8>, String), String>
         let bytes = response
             .bytes()
             .await
-            .map_err(|e| format!("Failed to read remote image body: {}", e))?
+            .map_err(|_| "Failed to read remote image body".to_string())?
             .to_vec();
 
         let ext = mime_ext
@@ -3140,80 +3140,6 @@ pub async fn convert_image_to_data_url(source: String) -> Result<String, String>
     })
     .await
     .map_err(|error| format!("convert_image_to_data_url task failed: {error}"))?
-}
-
-/// Open a URL in Microsoft Edge browser on Windows
-#[tauri::command]
-pub async fn open_in_edge(url: String) -> Result<(), String> {
-    info!("[open_in_edge] Opening external URL");
-
-    // Validate URL
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("Invalid URL: must start with http:// or https://".to_string());
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::process::Command;
-        // Try Edge installation paths
-        let edge_paths = [
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        ];
-
-        for edge_path in &edge_paths {
-            let result = Command::new(edge_path)
-                .arg(&url)
-                .spawn();
-
-            match result {
-                Ok(_) => {
-                    info!("[open_in_edge] Successfully opened URL in Edge: {}", edge_path);
-                    return Ok(());
-                }
-                Err(_) => continue,
-            }
-        }
-
-        // Fallback: try using cmd /c start with msedge protocol
-        let result = Command::new("cmd")
-            .args(["/c", "start", "msedge:", &url])
-            .output();
-
-        match result {
-            Ok(output) => {
-                if output.status.success() {
-                    info!("[open_in_edge] Successfully opened URL via msedge protocol");
-                    Ok(())
-                } else {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    Err(format!("Failed to open URL: {}", stderr))
-                }
-            }
-            Err(e) => Err(format!("Failed to execute command: {}", e)),
-        }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        // On non-Windows, use default browser via open command
-        use std::process::Command;
-        let result = Command::new("open")
-            .arg(&url)
-            .output();
-
-        match result {
-            Ok(output) => {
-                if output.status.success() {
-                    Ok(())
-                } else {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    Err(format!("Failed to open URL: {}", stderr))
-                }
-            }
-            Err(e) => Err(format!("Failed to execute command: {}", e)),
-        }
-    }
 }
 
 /// Delete an image file from the project's uploads directory.
