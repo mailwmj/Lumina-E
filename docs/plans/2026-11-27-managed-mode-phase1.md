@@ -40,7 +40,7 @@
 
 1. **tranapi 技术栈**：Node 24 + Hono + `@hono/node-server` + `node:sqlite` + 手写版本化 SQL 迁移 + Zod；管理后台 React/Vite 由同一进程同源托管；systemd + 现有 nginx + certbot。不用 Drizzle（6 张表收益小，`drizzle-kit` 对 `node:sqlite` 未验证）、不用 Docker（VPS 没有，其它站点都是 systemd）。密码 `crypto.scrypt`，无原生模块。
 2. **令牌**：不透明随机令牌，服务端只存 SHA-256 哈希（`sessions` 表），不用 JWT；停用/改密/强制下线即删会话行。access 2h；refresh 30 天滑动、每次刷新轮换，旧 refresh 立即失效。
-3. **客户端会话持久化**：refresh 存系统钥匙串（Rust `keyring`：Windows 凭据管理器、macOS 钥匙串）；access 与路由只在内存；启动 `managed_restore()` 静默恢复。macOS 未签名时升级后可能弹一次钥匙串授权。
+3. **客户端会话持久化（用户 2026-11-27 定：软件自己管理，不用系统钥匙串）**：Rust 把 refresh_token 与公开账号信息写入 `app_data_dir/session.bin`，AES-256-GCM 加密，密钥由本机机器标识 + 应用固定盐经 HKDF-SHA256 派生（文件拷到别的电脑无法解密；这是防拷贝而非防本机恶意程序）；access 与路由只在内存；启动 `managed_restore()` 静默恢复；登出、refresh 401/403 时删除文件。L1b 引入 `aes-gcm`、`hkdf`、`machine-uid`。
 4. **数据模型**：
    - `enterprises(id, name, code UNIQUE, status active|suspended, expires_at, note, created_at)`
    - `users(id, enterprise_id NULL=超管, username UNIQUE, display_name, password_hash, role super_admin|member, status active|disabled, must_change_password, last_login_at, created_at)`
@@ -145,9 +145,9 @@ L1 会话+命令面+追踪弹 ─┬─ L1b 钥匙串持久化                  
                       └─ L3a 前端画布/设置/IPC ─ L3b 批量工具 ┴─ L5 前端文本/Agent ─ L6 加固+清理+扫描 ─ G 联调验收
 ```
 
-- 第一批：B1、L1（并行）；S1 等测试 Key。
+- 第一批：B1、L1、S1（并行）。
 - 第二批（L1 合并后）：L1b、L2、L4、L3a 并行；B2 在 B1 后。
-- 并行卡不共享文件：L1 一次配齐 `Cargo.toml` 依赖（`keyring`、reqwest `stream`、测试用 `mockito`）与 `lib.rs` 新命令注册；L2/L4 只改现有命令的函数体与签名、不动 `lib.rs`；旧命令注册的删除归 L6。
+- 并行卡不共享文件：L1 配齐 `Cargo.toml` 依赖（reqwest `stream`、测试用 `mockito`；L1b 自己加加密依赖，同批其它卡不动 `Cargo.toml`）与 `lib.rs` 新命令注册；L2/L4 只改现有命令的函数体与签名、不动 `lib.rs`；旧命令注册的删除归 L6。
 - L3a → L3b → L5 → L6 顺序执行，可依次修改 `settingsStore.ts`。
 
 | 卡 | 拥有的文件 | 要点 |
@@ -157,7 +157,7 @@ L1 会话+命令面+追踪弹 ─┬─ L1b 钥匙串持久化                  
 | B2 | `tranapi/admin-ui/` | 登录 + 企业/员工/供应商/模型/Key 五个页面，Key 只显示末 4 位 |
 | B3 | `tranapi/deploy/`、VPS | systemd、nginx 站点、certbot、每日 `VACUUM INTO` 备份（0600） |
 | L1 | `src-tauri/src/managed/*`、`lib.rs`、`Cargo.toml`、`src/commands/managed.ts`、`src/features/managed/*`、`App.tsx` 登录门、`availableModels.ts` 最小接入 | 追踪弹：登录 → 拉目录 → 画布图片节点下拉里出现白标模型（生成尚不可用） |
-| L1b | `src-tauri/src/managed/credential_store.rs` 及其调用点 | 钥匙串存取 refresh、`managed_restore` |
+| L1b | `src-tauri/src/managed/session_file.rs` 及其调用点、`Cargo.toml` | 加密会话文件存取 refresh、`managed_restore` |
 | L2 | `commands/ai.rs`（图片部分）、`ai/providers/{openai,gemini,image_input}.rs`、`ai/error.rs`、`commands/image.rs`（下载/落盘/元数据/文件名） | §4.5–4.8，差异测试后删旧分支 |
 | L4 | `commands/ai.rs` 中文本函数体（`generate_text`、`polish_text` 及其私有辅助）、`src-tauri/src/managed/agent_stream.rs` | 与 L2 同文件不同函数：L4 开工前 lead 确认两卡函数清单无交集 |
 | L3a | `settingsStore.ts`（图片/视频字段）、设置页、`src/commands/ai.ts`、`tauriAiGateway.ts`、`ports.ts`、`imageProviderRuntime.ts`、`imageGenerationRun.ts`、`imageGenerationRetry.ts`、`ImageEditNode`、`StoryboardGenNode`、`GenerationRecordPopover`、`generationErrorReport.ts`、`Canvas.tsx`、`nodeRegistry.ts`、`ModelPickers.tsx`/`agentThreadActions.ts` 中读图片配置的部分、i18n | 节点用模型自身选项；生成记录只写白标名；音视频节点 menu/connectMenu/creatable 全关 |
@@ -173,7 +173,7 @@ L1 会话+命令面+追踪弹 ─┬─ L1b 钥匙串持久化                  
 - **B2**：截图；保存模型不丢 `options`/`request_profile`；Key 只显示末 4 位。
 - **B3**：部署前后其它站点 curl 状态不变；`/healthz` 200；并发写入下备份 `PRAGMA integrity_check=ok`，文件 0600。
 - **L1**：10 个并发过期请求只 refresh 一次；refresh 途中登出，返回后不恢复会话；控制面 403 → 清会话 + 事件；`password_change_required` 不登出且阻止进项目页；`PublicSession`/`PublicModel` 序列化不含 `api_key`/`base_url`/`upstream_model_id`/`request_profile`（测试断言）；登录页中英文截图；图片节点下拉出现 mock 目录里的白标模型。
-- **L1b**：重启后静默恢复；refresh 401 → 钥匙串条目被删；登出 → 删。
+- **L1b**：重启后静默恢复；refresh 401 → 会话文件被删；登出 → 删；文件内容不含明文 refresh（字节搜索哨兵为 0）；换一个机器标识后解密失败并回到登录页（不崩溃）。
 - **L2**：差异测试覆盖现有全部 zntcode 模型；同步/异步都只回本地路径；种入带 `tEXt`/EXIF 标记的图，落盘与导出均已剥离，文件名无上游标识；跨 origin 302 不带 `x-api-key`/`x-goog-api-key`/extra 头（mockito 两个 origin）；下载失败不记成功；`BatchCrop` 产物在 `upsert_project_record` 后仍在；revision 变化后续查以 `route_changed` 结束且不重复提交；SQLite/日志 grep 哨兵 Key 与域名为 0。
 - **L3a**：不支持编辑的模型连参考图时不可提交；仅 1:1 的模型只给 1:1；`getConnectMenuNodeTypes` 与 agent creatable 表无音视频节点；`settings-storage` 无 apiKey/baseUrl；生成记录与复制报告只含白标名。
 - **L3b**：`supports_edit=false` 的模型被拦截；补全只改目标区；结果在项目保存后不丢。
@@ -192,8 +192,8 @@ L1 会话+命令面+追踪弹 ─┬─ L1b 钥匙串持久化                  
 
 ## 8. 用户一次性清单
 
-1. `luminae.wmj.lol` 加 A 记录 → `124.156.230.164`（B3 前）。
-2. zntcode 测试用小额度 Key，放本机环境变量，把变量名告诉 lead（S1 与 G 用）。
+1. ~~`luminae.wmj.lol` A 记录~~ 已完成（2026-11-27 解析到 `124.156.230.164`）。
+2. ~~zntcode 测试 Key~~ 已提供，存于 `worktrees/tranapi/S1/.env.spike`（0600，gitignore）；测试结束后建议在 zntcode 后台作废换新。
 
 ## 9. 已定
 
