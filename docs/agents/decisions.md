@@ -13,3 +13,4 @@
 - 文本上游：DeepSeek 兼容端点（OpenAI chat completions，base_url 需带 `/v1`），模型 `deepseek-flash`；Key 只存本机 `worktrees/tranapi/S1/.env.spike`（0600，gitignore）与 tranapi 后台。
 - （lead，2026-11-27）L2 两轮评审后仍有 4 项小阻塞（任务元数据仍含域名、ICC 描述带品牌、GIF 循环被删、重登时在途轮询被判不可重试）：开第三轮窄修，由 lead 用验证者的复现脚本核对，不再开完整评审。生成图一律按 sRGB 处理，删除 ICC。
 - （lead，2026-11-27）Agent 流式回复不再对 choices 内容做 Key/host 替换：逐字段尾部缓冲两轮验证后仍有乱序、丢字、非法 JSON 与绕过，而上游把 Key/host 写进回复正文的概率很低。保留：顶层字段白名单、`model` 与 `id` 改写、错误码化；`polish_text`/`generate_text` 的最终字符串仍替换 Key/host。接受的残余风险：上游网关把含域名的报错当作正文返回时，员工可能看到域名。
+- （2026-11-28，经另一会话转达）用户将 `mailwmj/Lumina-E` 设为 public 以使用免费 GitHub Actions；超管账号 `mailwmj` 已在服务器创建，凭据存本机 `~/lumina-e2e.env`（0600）。lead 提醒：公开仓库的文档与 git 历史含上游供应商名与地址，违背白标需求，建议改回 private——待用户决定。

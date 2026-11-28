@@ -2,7 +2,8 @@
 
 ## 进行中
 
-- G 联调验收（等用户准备测试数据）。
+- G 联调验收（Sol，方案 B：管理 API 建测试数据）。
+- 待用户决定：Lumina-E 现为 public，文档与历史含供应商信息（建议改回 private）。
 
 L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；L6/G 需接入 GitHub Actions 打包。
 
