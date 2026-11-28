@@ -1,12 +1,15 @@
 # 进度与遗留
 
-## 进行中（2026-11-27）
+## 进行中
 
-- L5 前端文本/Agent；L6a 加固（Rust/配置/CI，与 L5 并行）；之后 L6b 前端清理 → G 联调。
+- L6b 前端清理与文档同步 → 然后 G 联调验收。
 
 L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；L6/G 需接入 GitHub Actions 打包。
 
 ## 最近完成
+
+- L6a 加固 → `560f897`（Carbon APPROVE 87f9f00，小修 1776ebf lead 核对）。
+- L5 前端文本/Agent → `4c86797`（Carbon APPROVE 2372d38 + 增量 APPROVE 775e203；Sol BLOCK 2372d38 → BLOCK 775e203 → 3ff113e lead 核对；合并后 tsc、vitest 736、build、白标扫描、cargo test 151 全绿）。
 
 - L4 文本+Agent 流 → Lumina-E `main` `6ab656d`（合并后 tsc、vitest 713、cargo test 159 全绿；流式内容脱敏按决策取消）。
 
