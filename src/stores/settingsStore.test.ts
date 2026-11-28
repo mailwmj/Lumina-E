@@ -13,9 +13,10 @@ import {
 } from './settingsStore';
 
 describe('prompt polishing settings', () => {
-  it('ships only Seedance 2.0 series video API presets', () => {
+  it('ships only Seedance 2.0 series video API presets with empty default base URLs', () => {
     expect(PRESET_VIDEO_APIS).not.toHaveLength(0);
     expect(PRESET_VIDEO_APIS.every((api) => api.modelId.includes('seedance-2-0'))).toBe(true);
+    expect(PRESET_VIDEO_APIS.every((api) => api.baseUrl === '')).toBe(true);
   });
 
   it('creates an independent empty selection for a new profile', () => {
@@ -275,13 +276,13 @@ describe('prompt polishing settings', () => {
     });
   });
 
-  it('normalizes persisted video APIs to the Volcengine Seedance-compatible protocol', () => {
+  it('normalizes persisted video APIs to the video protocol with trimmed fields', () => {
     const migrated = migrateSettingsState({
       videoApis: [{
-        id: ' yunxin-seedance ',
-        name: ' NetEase Yunxin ',
-        apiKey: ' yunxin-key ',
-        baseUrl: ' https://ai.yunxinapi.com/hub/volcengine ',
+        id: ' custom-video-gateway ',
+        name: ' Video Gateway A ',
+        apiKey: ' gateway-token ',
+        baseUrl: ' https://video-gateway.example/v1 ',
         modelId: ' doubao-seedance-2-0-260128 ',
         enabled: true,
       }],
@@ -295,9 +296,9 @@ describe('prompt polishing settings', () => {
       }>;
     };
 
-    expect(migrated.videoApis.find((api) => api.id === 'yunxin-seedance')).toMatchObject({
-      apiKey: 'yunxin-key',
-      baseUrl: 'https://ai.yunxinapi.com/hub/volcengine',
+    expect(migrated.videoApis.find((api) => api.id === 'custom-video-gateway')).toMatchObject({
+      apiKey: 'gateway-token',
+      baseUrl: 'https://video-gateway.example/v1',
       modelId: 'doubao-seedance-2-0-260128',
       protocol: 'volcengine-seedance',
     });

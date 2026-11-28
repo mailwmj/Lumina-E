@@ -5,13 +5,13 @@ import { getVideoApiControlLabel } from './videoApiLabel';
 describe('getVideoApiControlLabel', () => {
   it('uses concise labels for the supported Seedance models', () => {
     expect(getVideoApiControlLabel({
-      name: 'chaomo',
+      name: 'studio-a',
       modelId: 'doubao-seedance-2-0-260128',
-    })).toBe('SD2.0(chaomo)');
+    })).toBe('SD2.0(studio-a)');
     expect(getVideoApiControlLabel({
-      name: 'volcengine',
+      name: 'studio-b',
       modelId: 'doubao-seedance-2-0-fast-260128',
-    })).toBe('SD2F(volcengine)');
+    })).toBe('SD2F(studio-b)');
   });
 
   it('uses the model ID when a configured provider has an unknown model', () => {

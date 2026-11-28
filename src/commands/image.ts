@@ -218,28 +218,8 @@ export async function saveImageSourceToDirectory(
   });
 }
 
-export async function saveImageSourceToAppDebugDir(
-  source: string,
-  category = 'grid',
-  suggestedFileName?: string
-): Promise<string> {
-  return await invoke('save_image_source_to_app_debug_dir', {
-    source,
-    category,
-    suggestedFileName,
-  });
-}
-
 export async function copyImageSourceToClipboard(source: string): Promise<void> {
   await invoke('copy_image_source_to_clipboard', { source });
-}
-
-/** @deprecated Seedance media is stored in private TOS objects now. */
-export async function uploadImageToVolcVod(source: string, projectId?: string): Promise<string> {
-  const result = await invoke<{
-    url: string;
-  }>('upload_media_to_tos', { source, projectId });
-  return result.url;
 }
 
 export async function autoSaveVideoToProject(
@@ -274,8 +254,4 @@ export async function deleteProjectUploadFile(
     projectId,
     filename,
   });
-}
-
-export async function openInEdge(url: string): Promise<void> {
-  await invoke('open_in_edge', { url });
 }

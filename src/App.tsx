@@ -8,7 +8,6 @@ import { TitleBar } from './components/TitleBar';
 import { LogPanel } from '@/lib/logger/LogPanel';
 import { useLogPanelHotkey } from '@/lib/logger/useLogPanelHotkey';
 import { SettingsDialog } from './components/SettingsDialog';
-import { UpdateAvailableDialog, type UpdateIgnoreMode } from './components/UpdateAvailableDialog';
 import { GlobalErrorDialog } from './components/GlobalErrorDialog';
 import { ProjectManager } from './features/project/ProjectManager';
 import { BatchImageCropWorkbench } from './features/batch-image-crop/BatchImageCropWorkbench';
@@ -23,11 +22,6 @@ import { logger } from '@/lib/logger';
 import { flushCanvasPersist } from '@/features/canvas/application/canvasPersistFlush';
 import { flushAgentThreadPersists } from '@/features/agent/application/agentThreadService';
 import { createWindowCloseHandler } from '@/application/windowClose';
-import {
-  checkForUpdate,
-  isUpdateVersionSuppressed,
-  suppressUpdateVersion,
-} from './features/update/application/checkForUpdate';
 import {
   subscribeOpenGlobalErrorDialog,
   type GlobalErrorDialogDetail,
@@ -47,14 +41,8 @@ function App() {
   useLogPanelHotkey();
   const { theme } = useThemeStore();
   const accentColor = useSettingsStore((state) => state.accentColor);
-  const autoCheckAppUpdateOnLaunch = useSettingsStore((state) => state.autoCheckAppUpdateOnLaunch);
-  const enableUpdateDialog = useSettingsStore((state) => state.enableUpdateDialog);
-  const setEnableUpdateDialog = useSettingsStore((state) => state.setEnableUpdateDialog);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<OpenSettingsEventDetail>({});
-  const [showUpdateDialog, setShowUpdateDialog] = useState(false);
-  const [latestVersion, setLatestVersion] = useState<string>('');
-  const [currentVersion, setCurrentVersion] = useState<string>('');
   const [globalError, setGlobalError] = useState<GlobalErrorDialogDetail | null>(null);
   const [activeHomeTool, setActiveHomeTool] = useState<'batch-crop' | null>(null);
   const homeToolBackHandlerRef = useRef<() => void>(() => undefined);
@@ -196,46 +184,6 @@ function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!isHydrated) {
-      return;
-    }
-
-    let cancelled = false;
-    const runUpdateCheck = async () => {
-      if (!autoCheckAppUpdateOnLaunch) {
-        return;
-      }
-      const result = await checkForUpdate();
-      if (!cancelled && result.hasUpdate && result.latestVersion && enableUpdateDialog) {
-        if (isUpdateVersionSuppressed(result.latestVersion)) {
-          return;
-        }
-        setLatestVersion(result.latestVersion ?? '');
-        setCurrentVersion(result.currentVersion ?? '');
-        setShowUpdateDialog(true);
-      }
-    };
-
-    void runUpdateCheck();
-    return () => {
-      cancelled = true;
-    };
-  }, [isHydrated, autoCheckAppUpdateOnLaunch, enableUpdateDialog]);
-
-  const handleApplyIgnore = (mode: UpdateIgnoreMode) => {
-    if (mode === 'forever-all') {
-      setEnableUpdateDialog(false);
-      return;
-    }
-
-    if (!latestVersion) {
-      return;
-    }
-
-    suppressUpdateVersion(latestVersion, mode === 'today-version' ? 'today' : 'forever');
-  };
-
   if (managedStatus === 'idle' || managedStatus === 'restoring') {
     return (
       <ReactFlowProvider>
@@ -313,13 +261,6 @@ function App() {
           isOpen={showSettings}
           onClose={() => setShowSettings(false)}
           initialCategory={settingsTarget.category}
-        />
-        <UpdateAvailableDialog
-          isOpen={showUpdateDialog}
-          onClose={() => setShowUpdateDialog(false)}
-          latestVersion={latestVersion}
-          currentVersion={currentVersion}
-          onApplyIgnore={handleApplyIgnore}
         />
         <GlobalErrorDialog
           isOpen={Boolean(globalError)}

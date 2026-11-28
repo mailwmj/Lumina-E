@@ -100,7 +100,7 @@ export function VideoApisSettings({ apis, onChange, onDetailChange }: VideoApisS
                 <SettingsTextInput
                   value={api.baseUrl}
                   onCommit={(baseUrl) => updateApi(api.id, { ...api, baseUrl })}
-                  placeholder="https://ai.yunxinapi.com/hub/volcengine"
+                  placeholder="https://api.example.com/v1"
                 />
               </label>
 

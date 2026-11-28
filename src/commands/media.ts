@@ -30,25 +30,3 @@ export async function persistMediaBytesToProject(
     kind,
   });
 }
-
-export type TosUploadResult = {
-  key: string;
-  url: string;
-  expiresAt: number;
-  contentType: string;
-  sizeBytes: number;
-};
-
-export async function uploadMediaToTos(
-  source: string,
-  projectId?: string,
-): Promise<TosUploadResult> {
-  ensureTauriRuntime();
-  return await invoke('upload_media_to_tos', { source, projectId });
-}
-
-/** @deprecated Use uploadMediaToTos. Kept while old callers are migrated. */
-export async function uploadMediaToPublicUrl(source: string): Promise<string> {
-  const result = await uploadMediaToTos(source);
-  return result.url;
-}

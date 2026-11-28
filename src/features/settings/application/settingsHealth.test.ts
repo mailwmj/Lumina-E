@@ -49,10 +49,12 @@ describe('settingsHealth', () => {
 
   it('only counts enabled Seedance 2.0 video providers with a connection as ready', () => {
     const [preset] = PRESET_VIDEO_APIS;
-    expect(videoProviderHealth({ ...preset, apiKey: 'test-key-SENTINEL-vid' })).toBe('ready');
-    expect(videoProviderHealth({ ...preset, apiKey: 'test-key-SENTINEL-vid', enabled: false })).toBe('disabled');
-    expect(videoProviderHealth({ ...preset, apiKey: '' })).toBe('unconfigured');
-    expect(videoProviderHealth({ ...preset, apiKey: 'test-key-SENTINEL-vid', modelId: 'other-model' })).toBe('noModels');
+    const configured = { ...preset, baseUrl: 'https://video-gateway.example/v1', apiKey: 'test-key-SENTINEL-vid' };
+    expect(videoProviderHealth(configured)).toBe('ready');
+    expect(videoProviderHealth({ ...configured, enabled: false })).toBe('disabled');
+    expect(videoProviderHealth({ ...configured, apiKey: '' })).toBe('unconfigured');
+    expect(videoProviderHealth({ ...preset, apiKey: 'test-key-SENTINEL-vid' })).toBe('unconfigured');
+    expect(videoProviderHealth({ ...configured, modelId: 'other-model' })).toBe('noModels');
   });
 
   it('resolves polish to the first managed text model display name when no explicit model is chosen', () => {

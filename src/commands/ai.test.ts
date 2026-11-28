@@ -32,10 +32,11 @@ describe('text generation command response', () => {
 });
 
 describe('managed image generation IPC commands', () => {
-  it('removes legacy setApiKey, discoverImageModels, and discoverTextModels exports', () => {
+  it('removes legacy setApiKey, discoverImageModels, discoverTextModels, and cancelVideoGenerationTask exports', () => {
     expect('setApiKey' in aiCommands).toBe(false);
     expect('discoverImageModels' in aiCommands).toBe(false);
     expect('discoverTextModels' in aiCommands).toBe(false);
+    expect('cancelVideoGenerationTask' in aiCommands).toBe(false);
   });
 
   it('invokes generate_text with only white-label fields and local image paths', async () => {

@@ -6,19 +6,19 @@ import { resolveVideoApiConfig } from './videoApiSelection';
 
 const videoApis: VideoApiConfig[] = [
   {
-    id: 'volc-origin',
-    name: 'Volcengine',
-    apiKey: 'origin-key',
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    id: 'video-origin',
+    name: 'Video Gateway A',
+    apiKey: 'origin-token',
+    baseUrl: 'https://video-a.example/v1',
     modelId: 'doubao-seedance-2-0-260128',
     enabled: true,
     protocol: 'volcengine-seedance',
   },
   {
-    id: 'yunxin-seedance',
-    name: 'NetEase Yunxin',
-    apiKey: 'yunxin-key',
-    baseUrl: 'https://ai.yunxinapi.com/hub/volcengine',
+    id: 'video-alt',
+    name: 'Video Gateway B',
+    apiKey: 'alt-token',
+    baseUrl: 'https://video-b.example/v1',
     modelId: 'doubao-seedance-2-0-260128',
     enabled: true,
     protocol: 'volcengine-seedance',
@@ -29,12 +29,12 @@ describe('video API configuration selection', () => {
   it('uses the persisted configuration ID when multiple endpoints expose the same model', () => {
     expect(resolveVideoApiConfig(
       videoApis,
-      'yunxin-seedance',
+      'video-alt',
       'doubao-seedance-2-0-260128'
     )).toMatchObject({
-      id: 'yunxin-seedance',
-      apiKey: 'yunxin-key',
-      baseUrl: 'https://ai.yunxinapi.com/hub/volcengine',
+      id: 'video-alt',
+      apiKey: 'alt-token',
+      baseUrl: 'https://video-b.example/v1',
     });
   });
 
@@ -43,7 +43,7 @@ describe('video API configuration selection', () => {
       videoApis,
       undefined,
       'doubao-seedance-2-0-260128'
-    )?.id).toBe('volc-origin');
+    )?.id).toBe('video-origin');
   });
 
   it('does not silently reroute a node whose selected configuration was removed', () => {

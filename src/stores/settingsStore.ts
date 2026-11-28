@@ -277,7 +277,7 @@ export const PRESET_VIDEO_APIS: VideoApiConfig[] = [
     id: 'volc-seedance-2-0',
     name: 'Seedance 2.0',
     apiKey: '',
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    baseUrl: '',
     modelId: 'doubao-seedance-2-0-260128',
     enabled: true,
     protocol: 'volcengine-seedance',
@@ -287,7 +287,7 @@ export const PRESET_VIDEO_APIS: VideoApiConfig[] = [
     id: 'volc-seedance-2-0-fast',
     name: 'Seedance 2.0 Fast',
     apiKey: '',
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    baseUrl: '',
     modelId: 'doubao-seedance-2-0-fast-260128',
     enabled: false,
     protocol: 'volcengine-seedance',
@@ -370,8 +370,6 @@ interface SettingsState {
   canvasEdgeRoutingMode: CanvasEdgeRoutingMode;
   snapToGridEnabled: boolean;
   snapGridSize: number;
-  autoCheckAppUpdateOnLaunch: boolean;
-  enableUpdateDialog: boolean;
   externalAgentConnection: ExternalAgentConnectionConfig;
   imagePolishConfig: PromptPolishConfig;
   textPolishConfig: PromptPolishConfig;
@@ -398,8 +396,6 @@ interface SettingsState {
   setCanvasEdgeRoutingMode: (mode: CanvasEdgeRoutingMode) => void;
   setSnapToGridEnabled: (enabled: boolean) => void;
   setSnapGridSize: (size: number) => void;
-  setAutoCheckAppUpdateOnLaunch: (enabled: boolean) => void;
-  setEnableUpdateDialog: (enabled: boolean) => void;
   setExternalAgentConnection: (config: ExternalAgentConnectionConfig) => void;
   setImagePolishConfig: (config: PromptPolishConfig) => void;
   setTextPolishConfig: (config: PromptPolishConfig) => void;
@@ -574,8 +570,6 @@ export function migrateSettingsState(persistedState: unknown, persistedVersion: 
     canvasEdgeRoutingMode?: CanvasEdgeRoutingMode | string;
     snapToGridEnabled?: unknown;
     snapGridSize?: unknown;
-    autoCheckAppUpdateOnLaunch?: unknown;
-    enableUpdateDialog?: unknown;
     externalAgentConnection?: ExternalAgentConnectionConfig;
     textPolishReasoningEffort?: TextReasoningEffort | null;
     imagePolishPrompt?: string;
@@ -625,8 +619,6 @@ export function migrateSettingsState(persistedState: unknown, persistedVersion: 
     canvasEdgeRoutingMode: normalizeCanvasEdgeRoutingMode(state.canvasEdgeRoutingMode),
     snapToGridEnabled: normalizeBooleanSetting(state.snapToGridEnabled, false),
     snapGridSize,
-    autoCheckAppUpdateOnLaunch: normalizeBooleanSetting(state.autoCheckAppUpdateOnLaunch, true),
-    enableUpdateDialog: normalizeBooleanSetting(state.enableUpdateDialog, true),
     externalAgentConnection: normalizeExternalAgentConnectionConfig(
       state.externalAgentConnection
     ),
@@ -672,8 +664,6 @@ export const useSettingsStore = create<SettingsState>()(
       canvasEdgeRoutingMode: 'spline',
       snapToGridEnabled: false,
       snapGridSize: 72,
-      autoCheckAppUpdateOnLaunch: true,
-      enableUpdateDialog: true,
       externalAgentConnection: createDefaultExternalAgentConnectionConfig(),
       setDownloadPresetPaths: (paths) => {
         set({ downloadPresetPaths: normalizeDownloadPresetPaths(paths) });
@@ -700,8 +690,6 @@ export const useSettingsStore = create<SettingsState>()(
         set({ canvasEdgeRoutingMode: normalizeCanvasEdgeRoutingMode(canvasEdgeRoutingMode) }),
       setSnapToGridEnabled: (enabled: boolean) => set({ snapToGridEnabled: enabled }),
       setSnapGridSize: (size: number) => set({ snapGridSize: Math.max(5, Math.min(100, size)) }),
-      setAutoCheckAppUpdateOnLaunch: (enabled: boolean) => set({ autoCheckAppUpdateOnLaunch: enabled }),
-      setEnableUpdateDialog: (enabled) => set({ enableUpdateDialog: enabled }),
       setExternalAgentConnection: (config) => set({
         externalAgentConnection: normalizeExternalAgentConnectionConfig(config),
       }),
