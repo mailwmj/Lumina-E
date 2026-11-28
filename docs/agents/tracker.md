@@ -38,6 +38,7 @@ L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；L6/G
 - 413 响应加 `Connection: close`；补 `/admin/assets/..%2f..%2fsrc/app.ts` 用例；`.refine` 改 v4 `{error}` 写法；后台批量建号接近 64 KB 时给 `payload_too_large` 中文提示（B1.2 评审建议）。
 
 ### Lumina-E
+- pre-existing：Agent 输出部分内容后遇 `rate_limited`，界面提示正确但 logger 无记录（旧实现同样复现，L5 第二轮探针）。
 - L6b：`z.config({ jitless: true })` 避免 zod@4 在严格 CSP 下触发 `securitypolicyviolation`（L6a 评审建议 4）。
 - `cargo check` 4 个 unused import 警告（OpenOptions、Write、PathBuf、SystemTime）→ L6 清理。
 - 前端 `npm ci` 报 23 个漏洞（1 low/13 moderate/9 high），未分生产/开发 → L6 查 `npm audit --omit=dev` 并处理生产依赖。
