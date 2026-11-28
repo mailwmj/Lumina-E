@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import {
   createGenerateTextRequest,
   generateText,
@@ -17,6 +18,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 beforeEach(() => {
   tauri.invoke.mockReset();
+  useManagedCatalogStore.getState().setModels([]);
+});
+
+afterEach(() => {
+  useManagedCatalogStore.getState().setModels([]);
 });
 
 describe('text generation service', () => {
@@ -81,5 +87,44 @@ describe('text generation service', () => {
       .rejects.toEqual({ code: 'invalid_input', retryable: false });
     await expect(normalizeTextImagePaths(['file://upstream.invalid/share/remote.png']))
       .rejects.toEqual({ code: 'invalid_input', retryable: false });
+  });
+
+  it('omits reasoning_effort when unsupported by the selected catalog model', async () => {
+    useManagedCatalogStore.getState().setModels([
+      {
+        public_model_id: 'model-low',
+        display_name: 'Model Low',
+        capability: 'text',
+        sort_order: 1,
+        reasoning_efforts: ['low'],
+      },
+      {
+        public_model_id: 'model-none',
+        display_name: 'Model None',
+        capability: 'text',
+        sort_order: 2,
+        reasoning_efforts: [],
+      },
+    ]);
+    tauri.invoke.mockResolvedValue('ok');
+
+    expect(createGenerateTextRequest({
+      publicModelId: 'model-low',
+      text: 'hi',
+      reasoningEffort: 'high',
+    })).not.toHaveProperty('reasoning_effort');
+
+    expect(createGenerateTextRequest({
+      publicModelId: 'model-low',
+      text: 'hi',
+      reasoningEffort: 'low',
+    })).toMatchObject({ reasoning_effort: 'low' });
+
+    await generateText({
+      publicModelId: 'model-none',
+      text: 'hi',
+      reasoningEffort: 'low',
+    });
+    expect(tauri.invoke.mock.calls[0][1].request).not.toHaveProperty('reasoning_effort');
   });
 });

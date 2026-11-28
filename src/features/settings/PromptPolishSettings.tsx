@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { UiSelect } from '@/components/ui';
 import {
   listConfiguredTextModels,
+  resolveEffectiveReasoningEffort,
   resolveTextModelSelection,
 } from '@/features/canvas/application/textModelSelection';
 import { SettingsTextArea } from '@/features/settings/SettingsTextField';
@@ -61,10 +62,10 @@ function PolishProfileSection({
   const reasoningEfforts = resolved
     ? resolved.reasoningEfforts
     : [...TEXT_REASONING_EFFORTS];
-  const effectiveReasoningEffort = config.reasoningEffort
-    && reasoningEfforts.includes(config.reasoningEffort)
-    ? config.reasoningEffort
-    : '';
+  const effectiveReasoningEffort = resolveEffectiveReasoningEffort(
+    config.reasoningEffort,
+    resolved,
+  ) ?? '';
 
   return (
     <section className="border-b border-[var(--ui-border-soft)] py-4 last:border-b-0">

@@ -4,6 +4,11 @@ import {
 } from '@/commands/ai';
 import type { ManagedError } from '@/commands/managed';
 import type { GenerateTextPayload } from '@/features/canvas/application/ports';
+import {
+  resolveEffectiveReasoningEffort,
+  resolveTextModelSelection,
+} from '@/features/canvas/application/textModelSelection';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 
 async function blobToDataUrl(blobUrl: string): Promise<string> {
   const response = await fetch(blobUrl);
@@ -75,14 +80,23 @@ export async function normalizeTextImagePaths(images: string[]): Promise<string[
 }
 
 export function createGenerateTextRequest(payload: GenerateTextPayload): GenerateTextRequest {
+  const publicModelId = payload.publicModelId.trim();
+  const resolvedModel = resolveTextModelSelection(
+    useManagedCatalogStore.getState().models,
+    publicModelId,
+  );
+  const reasoningEffort = resolveEffectiveReasoningEffort(
+    payload.reasoningEffort,
+    resolvedModel,
+  );
   const imagePaths = payload.imagePaths && payload.imagePaths.length > 0
     ? [...payload.imagePaths]
     : undefined;
   return {
-    public_model_id: payload.publicModelId.trim(),
+    public_model_id: publicModelId,
     text: payload.text,
     ...(imagePaths ? { image_paths: imagePaths } : {}),
-    ...(payload.reasoningEffort ? { reasoning_effort: payload.reasoningEffort } : {}),
+    ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
   };
 }
 

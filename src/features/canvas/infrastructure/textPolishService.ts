@@ -1,8 +1,13 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 
 import { extractManagedError, type ManagedError } from '@/commands/managed';
+import {
+  resolveEffectiveReasoningEffort,
+  resolveTextModelSelection,
+} from '@/features/canvas/application/textModelSelection';
 import { normalizeTextImagePaths } from '@/features/canvas/infrastructure/textGenerationService';
 import type { TextReasoningEffort } from '@/features/canvas/models/types';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { logger } from '@/lib/logger';
 
 export interface TextPolishPayload {
@@ -47,6 +52,14 @@ export async function polishText(
   const imagePaths = payload.referenceImages && payload.referenceImages.length > 0
     ? await normalizeTextImagePaths(payload.referenceImages)
     : null;
+  const resolvedModel = resolveTextModelSelection(
+    useManagedCatalogStore.getState().models,
+    trimmedModelId,
+  );
+  const effectiveReasoningEffort = resolveEffectiveReasoningEffort(
+    payload.reasoningEffort,
+    resolvedModel,
+  );
 
   logger.info('[TextPolish] polishing text', {
     publicModelId: trimmedModelId,
@@ -73,7 +86,7 @@ export async function polishText(
         video_camera_speed: payload.videoCameraSpeed ?? null,
         is_video_frame: payload.isVideoFrame ?? null,
         prompt_type: payload.promptType ?? null,
-        reasoning_effort: payload.reasoningEffort ?? null,
+        reasoning_effort: effectiveReasoningEffort,
       },
     });
 

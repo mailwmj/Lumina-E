@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { UiSelect } from '@/components/ui';
 import {
   listConfiguredTextModels,
+  resolveEffectiveReasoningEffort,
   resolveTextModelSelection,
 } from '@/features/canvas/application/textModelSelection';
 import { NODE_CONTROL_CHIP_CLASS } from '@/features/canvas/ui/nodeControlStyles';
@@ -40,6 +41,7 @@ export function TextModelSelector({
   const value = hasExplicitSelection ? requestedModelId : (resolved?.publicModelId ?? '');
   const hasUnavailableSelection = hasExplicitSelection && !resolved;
   const reasoningEfforts = resolved ? resolved.reasoningEfforts : [...TEXT_REASONING_EFFORTS];
+  const effectiveReasoningEffort = resolveEffectiveReasoningEffort(reasoningEffort, resolved) ?? '';
 
   if (options.length === 0 && !hasUnavailableSelection) {
     return (
@@ -97,7 +99,7 @@ export function TextModelSelector({
       >
         <UiSelect
           aria-label={t('node.textModel.reasoningEffort')}
-          value={reasoningEffort ?? ''}
+          value={effectiveReasoningEffort}
           onChange={(event) => onReasoningEffortChange(
             event.target.value ? event.target.value as TextReasoningEffort : undefined
           )}

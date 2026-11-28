@@ -12,7 +12,10 @@ import {
   type ManagedErrorCode,
   type PublicModel,
 } from '@/commands/managed';
-import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
+import {
+  resolveEffectiveReasoningEffort,
+  resolveTextModelSelection,
+} from '@/features/canvas/application/textModelSelection';
 import type { TextReasoningEffort } from '@/features/canvas/models/types';
 
 // Fixed provider name and placeholder baseURL: all actual routing happens in Rust.
@@ -381,10 +384,7 @@ export function createAgentLanguageModel(
     supportsMultiPartToolContent: true,
   });
 
-  const effectiveReasoningEffort = reasoningEffort
-    && resolved.reasoningEfforts.includes(reasoningEffort)
-    ? reasoningEffort
-    : null;
+  const effectiveReasoningEffort = resolveEffectiveReasoningEffort(reasoningEffort, resolved);
 
   return {
     model: provider.chatModel(resolved.publicModelId),

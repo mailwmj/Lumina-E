@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import * as textPolishService from './textPolishService';
 import { polishText } from './textPolishService';
 
@@ -14,6 +15,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 beforeEach(() => {
   tauri.invoke.mockReset();
+  useManagedCatalogStore.getState().setModels([]);
+});
+
+afterEach(() => {
+  useManagedCatalogStore.getState().setModels([]);
 });
 
 describe('managed textPolishService', () => {
@@ -74,5 +80,33 @@ describe('managed textPolishService', () => {
 
     await expect(polishText({ text: '猫', promptType: 'image' }, 'studio-polish-v1'))
       .rejects.toEqual(rateLimited);
+  });
+
+  it('filters unsupported reasoningEffort to null based on the selected catalog model', async () => {
+    useManagedCatalogStore.getState().setModels([
+      {
+        public_model_id: 'model-low',
+        display_name: 'Model Low',
+        capability: 'text',
+        sort_order: 1,
+        reasoning_efforts: ['low'],
+      },
+      {
+        public_model_id: 'model-none',
+        display_name: 'Model None',
+        capability: 'text',
+        sort_order: 2,
+        reasoning_efforts: [],
+      },
+    ]);
+    tauri.invoke.mockResolvedValue('已润色');
+
+    await polishText({ text: '猫', promptType: 'text', reasoningEffort: 'high' }, 'model-low');
+    await polishText({ text: '猫', promptType: 'text', reasoningEffort: 'low' }, 'model-low');
+    await polishText({ text: '猫', promptType: 'text', reasoningEffort: 'low' }, 'model-none');
+
+    expect(tauri.invoke.mock.calls[0][1].request.reasoning_effort).toBeNull();
+    expect(tauri.invoke.mock.calls[1][1].request.reasoning_effort).toBe('low');
+    expect(tauri.invoke.mock.calls[2][1].request.reasoning_effort).toBeNull();
   });
 });

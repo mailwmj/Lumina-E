@@ -72,3 +72,16 @@ export function resolveTextModelSelection(
 
   return models[0] ?? null;
 }
+
+export function resolveEffectiveReasoningEffort(
+  requested: TextReasoningEffort | null | undefined,
+  model: Pick<ConfiguredTextModel, 'reasoningEfforts'> | null | undefined,
+): TextReasoningEffort | null {
+  if (!requested) {
+    return null;
+  }
+  if (!model) {
+    return requested;
+  }
+  return model.reasoningEfforts.includes(requested) ? requested : null;
+}

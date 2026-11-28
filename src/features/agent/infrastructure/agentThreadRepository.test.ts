@@ -56,4 +56,46 @@ describe('serializeAgentMessage', () => {
     expect(record.metadataJson).not.toContain('upstream-model-a');
     expect(record.metadataJson).not.toContain('upstream.invalid');
   });
+
+  it('strips reasoning parts on serialize and ignores legacy reasoning parts on deserialize', () => {
+    const message = {
+      id: 'a-3',
+      role: 'assistant',
+      parts: [
+        { type: 'reasoning', text: '内部思考：我是 upstream-model-a', state: 'done' },
+        { type: 'reasoning-file', mediaType: 'text/plain', url: 'https://upstream.invalid/r' },
+        { type: 'text', text: '可见回复内容' },
+        {
+          type: 'tool-generate_image',
+          toolCallId: 'call-1',
+          state: 'output-available',
+          input: { prompt: '猫' },
+          output: { status: 'completed', results: [{ nodeId: 'n-img-1' }] },
+        },
+      ],
+    } as unknown as UIMessage;
+
+    const record = serializeAgentMessage(message, 't1', 6, 101);
+    expect(record.partsJson).not.toContain('upstream-model-a');
+    expect(record.partsJson).not.toContain('upstream.invalid');
+    expect(record.partsJson).not.toContain('"reasoning"');
+    expect(record.partsJson).not.toContain('"reasoning-file"');
+    expect(record.partsJson).toContain('可见回复内容');
+    expect(record.partsJson).toContain('n-img-1');
+
+    const legacyRecord = {
+      id: 'a-legacy',
+      threadId: 't1',
+      seq: 7,
+      role: 'assistant' as const,
+      partsJson: JSON.stringify([
+        { type: 'reasoning', text: '旧线程里的 upstream-model-a', state: 'done' },
+        { type: 'text', text: '旧回复' },
+      ]),
+      metadataJson: null,
+      createdAt: 102,
+    };
+    const loaded = deserializeAgentMessage(legacyRecord);
+    expect(loaded.parts).toEqual([{ type: 'text', text: '旧回复' }]);
+  });
 });

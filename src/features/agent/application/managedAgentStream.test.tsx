@@ -13,6 +13,10 @@ import {
   shouldResumeAfterToolOutput,
 } from '@/features/agent/application/agentChatTransport';
 import type { CanvasAgentUIMessage } from '@/features/agent/application/canvasAgent';
+import {
+  persistAgentMessages,
+  resetAgentThreadPersistence,
+} from '@/features/agent/application/agentThreadService';
 import { serializeAgentMessage } from '@/features/agent/infrastructure/agentThreadRepository';
 import { AgentConversation } from '@/features/agent/ui/AgentConversation';
 import { AgentImageGrid } from '@/features/agent/ui/AgentImageGrid';
@@ -723,5 +727,116 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
       i18n.t('managed.error.rate_limited'),
       i18n.t('common.error'),
     );
+  });
+
+  it('strips hidden reasoning parts containing upstream model sentinels from persisted payload while keeping text and tool results', async () => {
+    const sentinel = 'upstream-model-a';
+    resetAgentThreadPersistence();
+    let streamCall = 0;
+    mocks.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd !== 'agent_chat_stream') return undefined;
+      streamCall += 1;
+      const onEvent = args.onEvent as MockChannelInstance<AgentStreamEvent>;
+      if (streamCall === 1) {
+        queueMicrotask(() => {
+          onEvent.emit({ type: 'head', status: 200, content_type: 'text/event-stream; charset=utf-8' });
+          const frames = [
+            {
+              id: 'chatcmpl-reason-1',
+              object: 'chat.completion.chunk',
+              created: 1700000000,
+              model: 'studio-chat-vision',
+              choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: `内部身份 ${sentinel}` }, finish_reason: null }],
+            },
+            {
+              id: 'chatcmpl-reason-1',
+              object: 'chat.completion.chunk',
+              created: 1700000000,
+              model: 'studio-chat-vision',
+              choices: [{
+                index: 0,
+                delta: {
+                  tool_calls: [{
+                    index: 0,
+                    id: 'call_img_reason_1',
+                    type: 'function',
+                    function: {
+                      name: 'generate_image',
+                      arguments: JSON.stringify({ prompt: '橘猫', aspectRatio: '1:1', count: 1 }),
+                    },
+                  }],
+                },
+                finish_reason: null,
+              }],
+            },
+            {
+              id: 'chatcmpl-reason-1',
+              object: 'chat.completion.chunk',
+              created: 1700000000,
+              model: 'studio-chat-vision',
+              choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+            },
+          ];
+          for (const frame of frames) {
+            onEvent.emit({ type: 'chunk', text: `data: ${JSON.stringify(frame)}\n\n` });
+          }
+          onEvent.emit({ type: 'chunk', text: 'data: [DONE]\n\n' });
+          onEvent.emit({ type: 'end' });
+        });
+      } else {
+        queueMicrotask(() => {
+          onEvent.emit({ type: 'head', status: 200, content_type: 'text/event-stream; charset=utf-8' });
+          const frame = {
+            id: 'chatcmpl-reason-2',
+            object: 'chat.completion.chunk',
+            created: 1700000001,
+            model: 'studio-chat-vision',
+            choices: [{ index: 0, delta: { reasoning_content: `再次提及 ${sentinel}`, content: '已为你生成图片' }, finish_reason: 'stop' }],
+          };
+          onEvent.emit({ type: 'chunk', text: `data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n` });
+          onEvent.emit({ type: 'end' });
+        });
+      }
+      return undefined;
+    });
+
+    const thread = makeThread();
+    const chat = new Chat<CanvasAgentUIMessage>({
+      id: thread.id,
+      messages: [],
+      transport: new AgentChatTransport(() => ({
+        llmModelId: 'studio-chat-vision',
+        imageModelId: 'studio-image-1',
+        imageResolution: '2K',
+      })),
+    });
+
+    await act(async () => {
+      root.render(
+        <ReactFlowProvider>
+          <AgentConversation chat={chat} thread={thread} />
+        </ReactFlowProvider>
+      );
+    });
+    await act(async () => {
+      await chat.sendMessage({ text: '画一只橘猫', metadata: { refs: [], requestedImageCount: 1 } });
+    });
+    await persistAgentMessages({
+      projectId: thread.projectId,
+      threadId: thread.id,
+      messages: chat.messages,
+      streaming: false,
+    });
+
+    const saveCalls = mocks.invoke.mock.calls.filter(([cmd]) => cmd === 'upsert_agent_messages');
+    expect(saveCalls).toHaveLength(1);
+    const payloadBytes = new TextEncoder().encode(JSON.stringify(saveCalls[0][1]));
+    const payloadText = new TextDecoder().decode(payloadBytes);
+    expect(payloadText).not.toContain(sentinel);
+    expect(payloadText).not.toContain('"type":"reasoning"');
+    expect(payloadText).toContain('已为你生成图片');
+    expect(payloadText).toContain('tool-generate_image');
+    expect(payloadText).toContain('output-available');
+    resetAgentThreadPersistence();
   });
 });
