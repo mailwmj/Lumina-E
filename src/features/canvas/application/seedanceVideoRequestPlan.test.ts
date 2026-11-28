@@ -22,7 +22,7 @@ function media(
 function automaticPlan(mediaInputs: SeedanceConnectedMedia[] = [], overrides = {}) {
   return buildSeedanceVideoRequestPlan({
     kind: 'automatic',
-    model: 'doubao-seedance-2-0-260128',
+    model: 'video-2-0-standard',
     prompt: 'A calm cinematic scene',
     resolution: '720p',
     duration: 5,
@@ -31,11 +31,11 @@ function automaticPlan(mediaInputs: SeedanceConnectedMedia[] = [], overrides = {
   });
 }
 
-describe('Seedance video request plan', () => {
+describe('video request plan', () => {
   it('assigns first and last frame roles in connected image order, including a valid first-frame-only request', () => {
     const oneFrame = buildSeedanceVideoRequestPlan({
       kind: 'strict-frame',
-      model: 'doubao-seedance-2-0-260128',
+      model: 'video-2-0-standard',
       prompt: 'The character waves',
       resolution: '720p',
       duration: 5,
@@ -43,7 +43,7 @@ describe('Seedance video request plan', () => {
     });
     const twoFrames = buildSeedanceVideoRequestPlan({
       kind: 'strict-frame',
-      model: 'doubao-seedance-2-0-260128',
+      model: 'video-2-0-standard',
       prompt: 'The character walks forward',
       resolution: '4k',
       duration: 15,
@@ -154,14 +154,14 @@ describe('Seedance video request plan', () => {
     expect(audioOnly).toMatchObject({ ok: false, error: { code: 'audio_requires_visual_reference' } });
   });
 
-  it('applies the supported Seedance 2.0 resolution and duration matrix', () => {
+  it('applies the supported video 2.0 resolution and duration matrix', () => {
     expect(automaticPlan([], { resolution: '4k', duration: 4 })).toMatchObject({ ok: true });
     expect(automaticPlan([], {
-      model: 'doubao-seedance-2-0-fast-260128',
+      model: 'video-2-0-fast',
       resolution: '1080p',
     })).toMatchObject({ ok: false, error: { code: 'unsupported_resolution' } });
     expect(automaticPlan([], {
-      model: 'doubao-seedance-2-0-mini-260128',
+      model: 'video-2-0-mini',
       resolution: '720p',
       duration: 15,
     })).toMatchObject({ ok: true });
@@ -171,18 +171,18 @@ describe('Seedance video request plan', () => {
     });
   });
 
-  it('rejects non-Seedance-2.0 models for automatic and strict-frame requests', () => {
-    const auto = automaticPlan([], { model: 'doubao-seedance-1-5-pro-251215' });
+  it('rejects unsupported video models for automatic and strict-frame requests', () => {
+    const auto = automaticPlan([], { model: 'video-1-5-legacy' });
     const strict = buildSeedanceVideoRequestPlan({
       kind: 'strict-frame',
-      model: 'doubao-seedance-1-5-pro-251215',
+      model: 'video-1-5-legacy',
       prompt: 'Legacy first frame generation',
       resolution: '720p',
       duration: 5,
       media: [media('image', 'https://media.example/first.png', 'target-first')],
     });
 
-    expect(auto).toMatchObject({ ok: false, error: { code: 'seedance_2_model_required' } });
-    expect(strict).toMatchObject({ ok: false, error: { code: 'seedance_2_model_required' } });
+    expect(auto).toMatchObject({ ok: false, error: { code: 'video_model_required' } });
+    expect(strict).toMatchObject({ ok: false, error: { code: 'video_model_required' } });
   });
 });

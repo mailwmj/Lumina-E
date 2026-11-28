@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next';
 
 import {
   CANVAS_NODE_TYPES,
-  type SeedanceVideoInputMode,
+  type AutoVideoInputMode,
   type VideoGenNodeData,
   type VideoResolution,
 } from '@/features/canvas/domain/canvasNodes';
@@ -230,7 +230,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
       return t('node.videoGen.apiRequired');
     }
     if (!isSelectedVideoApiSelectable) {
-      return t(getPlanValidationMessageKey('seedance_2_model_required'));
+      return t(getPlanValidationMessageKey('video_model_required'));
     }
     if (!selectedVideoApi.enabled) {
       return t('node.videoGen.apiDisabled');
@@ -425,7 +425,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
     }
 
     if (!isSelectedVideoApiSelectable) {
-      const msg = t(getPlanValidationMessageKey('seedance_2_model_required'));
+      const msg = t(getPlanValidationMessageKey('video_model_required'));
       setError(msg);
       return;
     }
@@ -568,7 +568,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   }, [id, updateNodeData]);
 
   const handleInputModeChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
-    const nextMode = e.target.value as SeedanceVideoInputMode;
+    const nextMode = e.target.value as AutoVideoInputMode;
     if (nextMode === 'first-last' && !firstLastModeAvailability.isAvailable) {
       return;
     }

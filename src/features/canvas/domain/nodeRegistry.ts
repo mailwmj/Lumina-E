@@ -573,9 +573,9 @@ const videoSingleNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
   }),
 };
 
-const seedanceAutoVideoNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
-  type: CANVAS_NODE_TYPES.seedanceAutoVideo,
-  menuLabelKey: 'node.menu.seedanceAutoVideo',
+const autoVideoNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
+  type: CANVAS_NODE_TYPES.autoVideo,
+  menuLabelKey: 'node.menu.autoVideo',
   menuIcon: 'video',
   visibleInMenu: false,
   capabilities: {
@@ -619,12 +619,12 @@ const seedanceAutoVideoNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = 
     },
   },
   createDefaultData: () => ({
-    displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.seedanceAutoVideo],
+    displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.autoVideo],
     videoUrl: null,
     previewImageUrl: null,
     aspectRatio: '16:9',
     prompt: '',
-    model: 'doubao-seedance-2-0-260128',
+    model: '',
     resolution: '720p',
     duration: 5,
     inputMode: 'automatic',
@@ -819,7 +819,7 @@ const sd2VideoGenNodeDefinition: CanvasNodeDefinition<SD2VideoGenNodeData> = {
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.sd2VideoGen],
     prompt: '',
-    model: 'doubao-seedance-2-0-260128',
+    model: '',
     aspectRatio: '16:9',
     resolution: '1080p',
     duration: 5,
@@ -848,7 +848,7 @@ export const canvasNodeDefinitions: Record<CanvasNodeType, CanvasNodeDefinition>
   [CANVAS_NODE_TYPES.storyboardGen]: storyboardGenNodeDefinition,
   [CANVAS_NODE_TYPES.videoFrame]: videoFrameNodeDefinition,
   [CANVAS_NODE_TYPES.videoSingle]: videoSingleNodeDefinition,
-  [CANVAS_NODE_TYPES.seedanceAutoVideo]: seedanceAutoVideoNodeDefinition,
+  [CANVAS_NODE_TYPES.autoVideo]: autoVideoNodeDefinition,
   [CANVAS_NODE_TYPES.exportVideo]: exportVideoNodeDefinition,
   [CANVAS_NODE_TYPES.audioUpload]: audioUploadNodeDefinition,
   [CANVAS_NODE_TYPES.videoUpload]: videoUploadNodeDefinition,
@@ -861,7 +861,7 @@ const menuNodeTypeOrder = [
   CANVAS_NODE_TYPES.upload,
   CANVAS_NODE_TYPES.imageEdit,
   CANVAS_NODE_TYPES.textGeneration,
-  CANVAS_NODE_TYPES.seedanceAutoVideo,
+  CANVAS_NODE_TYPES.autoVideo,
   CANVAS_NODE_TYPES.videoUpload,
   CANVAS_NODE_TYPES.audioUpload,
   CANVAS_NODE_TYPES.storyboardGen,

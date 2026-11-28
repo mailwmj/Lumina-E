@@ -28,7 +28,7 @@ function createCustomVideoApiConfig(): VideoApiConfig {
     baseUrl: '',
     modelId: 'custom-video-model',
     enabled: false,
-    protocol: 'volcengine-seedance',
+    protocol: 'video-managed',
     defaultPolishPrompt: DEFAULT_VIDEO_SD10_POLISH_PROMPT,
   };
 }

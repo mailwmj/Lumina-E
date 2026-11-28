@@ -71,7 +71,7 @@ export interface SeedanceVideoRequestPlan {
 export type SeedanceVideoValidationCode =
   | 'prompt_required'
   | 'model_required'
-  | 'seedance_2_model_required'
+  | 'video_model_required'
   | 'unsupported_resolution'
   | 'unsupported_duration'
   | 'first_frame_required'
@@ -142,7 +142,7 @@ export function getSeedance20ModelCapabilities(
   model: string
 ): SeedanceVideoModelCapabilities | null {
   const modelId = normalizedModelId(model);
-  if (!modelId.includes('seedance-2-0')) {
+  if (!modelId.includes('video-2-0')) {
     return null;
   }
   if (modelId.includes('fast')) {
@@ -311,7 +311,7 @@ export function buildSeedanceVideoRequestPlan(
 
   const seedance20Capabilities = getSeedance20ModelCapabilities(model);
   if (!seedance20Capabilities) {
-    return validationError('seedance_2_model_required');
+    return validationError('video_model_required');
   }
 
   const settingsError = validateResolutionAndDuration(

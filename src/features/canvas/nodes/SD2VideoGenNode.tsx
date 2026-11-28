@@ -50,8 +50,8 @@ type SD2VideoGenNodeProps = NodeProps & {
   height?: number;
 };
 
-const SD_2_0_MODEL = 'doubao-seedance-2-0-260128';
-const SD_2_0_FAST_MODEL = 'doubao-seedance-2-0-fast-260128';
+const SD_2_0_MODEL = 'video-2-0-standard';
+const SD_2_0_FAST_MODEL = 'video-2-0-fast';
 
 const GENERATION_MODES: { value: SD2GenerationMode; labelKey: string; icon: React.ReactNode }[] = [
   { value: 'multimodal', labelKey: 'node.sd2VideoGen.mode.multimodal', icon: <ImageIcon className="h-3 w-3" /> },
@@ -669,8 +669,8 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
             value={currentModel}
             onChange={handleModelChange}
           >
-            <option value={SD_2_0_MODEL}>Seedance 2.0</option>
-            <option value={SD_2_0_FAST_MODEL}>Seedance 2.0 Fast</option>
+            <option value={SD_2_0_MODEL}>Video 2.0</option>
+            <option value={SD_2_0_FAST_MODEL}>Video 2.0 Fast</option>
           </select>
         </div>
 

@@ -12,9 +12,9 @@ function createNode(type: CanvasNode['type'], id: string): CanvasNode {
   };
 }
 
-describe('Seedance video graph inputs', () => {
+describe('video graph inputs', () => {
   it('preserves connected media order and source/handle provenance for an automatic node', () => {
-    const automatic = createNode(CANVAS_NODE_TYPES.seedanceAutoVideo, 'automatic');
+    const automatic = createNode(CANVAS_NODE_TYPES.autoVideo, 'automatic');
     const image = createNode(CANVAS_NODE_TYPES.upload, 'image');
     image.data = {
       ...image.data,
@@ -87,12 +87,12 @@ describe('Seedance video graph inputs', () => {
   });
 
   it('composes connected text into the automatic node text content separately from typed media', () => {
-    const automatic = createNode(CANVAS_NODE_TYPES.seedanceAutoVideo, 'automatic');
+    const automatic = createNode(CANVAS_NODE_TYPES.autoVideo, 'automatic');
     const text = createNode(CANVAS_NODE_TYPES.textGeneration, 'text');
     text.data = {
       ...text.data,
       inputText: '上游文字',
-      generatedText: '上游生成的 Seedance 指令',
+      generatedText: '上游生成的视频指令',
     };
     const image = createNode(CANVAS_NODE_TYPES.upload, 'image');
     image.data = { ...image.data, imageUrl: 'https://media.example/reference.png' };
@@ -114,7 +114,7 @@ describe('Seedance video graph inputs', () => {
       '本地补充指令',
       [automatic, text, image],
       edges
-    )).toBe('上游生成的 Seedance 指令\n\n本地补充指令');
+    )).toBe('上游生成的视频指令\n\n本地补充指令');
     expect(resolveSeedanceVideoGraphInputs(automatic.id, [automatic, text, image], edges))
       .toMatchObject([
         { sourceNodeId: image.id, type: 'image', url: 'https://media.example/reference.png' },

@@ -3,14 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { getVideoApiControlLabel } from './videoApiLabel';
 
 describe('getVideoApiControlLabel', () => {
-  it('uses concise labels for the supported Seedance models', () => {
+  it('uses concise labels for the supported video models', () => {
     expect(getVideoApiControlLabel({
       name: 'studio-a',
-      modelId: 'doubao-seedance-2-0-260128',
+      modelId: 'video-2-0-standard',
     })).toBe('SD2.0(studio-a)');
     expect(getVideoApiControlLabel({
       name: 'studio-b',
-      modelId: 'doubao-seedance-2-0-fast-260128',
+      modelId: 'video-2-0-fast',
     })).toBe('SD2F(studio-b)');
   });
 
@@ -24,7 +24,7 @@ describe('getVideoApiControlLabel', () => {
   it('omits empty provider names', () => {
     expect(getVideoApiControlLabel({
       name: ' ',
-      modelId: 'doubao-seedance-2-0-260128',
+      modelId: 'video-2-0-standard',
     })).toBe('SD2.0');
   });
 });

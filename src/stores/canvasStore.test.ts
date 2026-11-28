@@ -331,12 +331,12 @@ describe('canvas store legacy video compatibility', () => {
       ...legacyNode.data,
       displayName: '已保存的单图视频',
       prompt: '让人物缓慢转身',
-      model: 'doubao-seedance-1-5-pro-251215',
+      model: 'video-1-5-legacy',
       resolution: '1080p',
       duration: 8,
       referenceImagePrompt: true,
       referenceImages: ['/project/uploads/reference.png'],
-      videoApiId: 'legacy-seedance-api',
+      videoApiId: 'legacy-video-api',
       legacyCustomValue: 'preserve-me',
     };
 
@@ -349,12 +349,12 @@ describe('canvas store legacy video compatibility', () => {
       data: {
         displayName: '已保存的单图视频',
         prompt: '让人物缓慢转身',
-        model: 'doubao-seedance-1-5-pro-251215',
+        model: 'video-1-5-legacy',
         resolution: '1080p',
         duration: 8,
         referenceImagePrompt: true,
         referenceImages: ['/project/uploads/reference.png'],
-        videoApiId: 'legacy-seedance-api',
+        videoApiId: 'legacy-video-api',
         legacyCustomValue: 'preserve-me',
       },
     });

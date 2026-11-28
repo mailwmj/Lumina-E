@@ -20,6 +20,9 @@ export const DEFAULT_FORBIDDEN_TERMS = [
   'xujunjiex',
   'upstream.invalid',
   'test-key-SENTINEL',
+  'seedance',
+  'doubao',
+  'volcengine',
 ];
 
 const MAX_CONTEXT_OUTSIDE_BYTES = 40;

@@ -10,18 +10,18 @@ const videoApis: VideoApiConfig[] = [
     name: 'Video Gateway A',
     apiKey: 'origin-token',
     baseUrl: 'https://video-a.example/v1',
-    modelId: 'doubao-seedance-2-0-260128',
+    modelId: 'video-2-0-standard',
     enabled: true,
-    protocol: 'volcengine-seedance',
+    protocol: 'video-managed',
   },
   {
     id: 'video-alt',
     name: 'Video Gateway B',
     apiKey: 'alt-token',
     baseUrl: 'https://video-b.example/v1',
-    modelId: 'doubao-seedance-2-0-260128',
+    modelId: 'video-2-0-standard',
     enabled: true,
-    protocol: 'volcengine-seedance',
+    protocol: 'video-managed',
   },
 ];
 
@@ -30,7 +30,7 @@ describe('video API configuration selection', () => {
     expect(resolveVideoApiConfig(
       videoApis,
       'video-alt',
-      'doubao-seedance-2-0-260128'
+      'video-2-0-standard'
     )).toMatchObject({
       id: 'video-alt',
       apiKey: 'alt-token',
@@ -42,7 +42,7 @@ describe('video API configuration selection', () => {
     expect(resolveVideoApiConfig(
       videoApis,
       undefined,
-      'doubao-seedance-2-0-260128'
+      'video-2-0-standard'
     )?.id).toBe('video-origin');
   });
 
@@ -50,7 +50,7 @@ describe('video API configuration selection', () => {
     expect(resolveVideoApiConfig(
       videoApis,
       'removed-config',
-      'doubao-seedance-2-0-260128'
+      'video-2-0-standard'
     )).toBeUndefined();
   });
 });

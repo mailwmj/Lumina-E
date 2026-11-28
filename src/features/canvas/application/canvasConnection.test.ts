@@ -102,7 +102,7 @@ describe('batch canvas connections', () => {
     );
 
     expect(targetTypes).toContain(CANVAS_NODE_TYPES.imageEdit);
-    expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.seedanceAutoVideo);
+    expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.autoVideo);
     expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.videoFrame);
   });
 
@@ -140,7 +140,7 @@ describe('batch canvas connections', () => {
 
     const targetTypes = getBatchConnectMenuNodeTypes([source.id], [source]);
 
-    expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.seedanceAutoVideo);
+    expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.autoVideo);
     expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.videoSingle);
     expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.sd2VideoGen);
   });
@@ -156,17 +156,17 @@ describe('batch canvas connections', () => {
     );
 
     expect(targetTypes).toContain(CANVAS_NODE_TYPES.imageEdit);
-    expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.seedanceAutoVideo);
+    expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.autoVideo);
   });
 });
 
 describe('typed canvas connections', () => {
-  it('routes text, image, video, and audio sources through the visible Seedance automatic node', () => {
+  it('routes text, image, video, and audio sources through the automatic video node', () => {
     const text = createNode(CANVAS_NODE_TYPES.textGeneration, 'text');
     const image = createNode(CANVAS_NODE_TYPES.upload, 'image');
     const video = createNode(CANVAS_NODE_TYPES.videoUpload, 'video');
     const audio = createNode(CANVAS_NODE_TYPES.audioUpload, 'audio');
-    const automatic = createNode(CANVAS_NODE_TYPES.seedanceAutoVideo, 'automatic');
+    const automatic = createNode(CANVAS_NODE_TYPES.autoVideo, 'automatic');
     const nodes = [text, image, video, audio, automatic];
 
     expect(isCanvasConnectionValid({ source: text.id, target: automatic.id }, nodes, [])).toBe(true);
@@ -175,11 +175,11 @@ describe('typed canvas connections', () => {
     expect(isCanvasConnectionValid({ source: audio.id, target: automatic.id }, nodes, [])).toBe(true);
   });
 
-  it('uses registry input limits for automatic Seedance media references', () => {
+  it('uses registry input limits for automatic video media references', () => {
     const images = Array.from({ length: 10 }, (_, index) =>
       createNode(CANVAS_NODE_TYPES.upload, `image-${index}`)
     );
-    const automatic = createNode(CANVAS_NODE_TYPES.seedanceAutoVideo, 'automatic');
+    const automatic = createNode(CANVAS_NODE_TYPES.autoVideo, 'automatic');
     const edges: CanvasEdge[] = images.slice(0, 9).map((image, index) => ({
       id: `edge-${index}`,
       source: image.id,
@@ -196,11 +196,11 @@ describe('typed canvas connections', () => {
     )).toBe(false);
   });
 
-  it('limits the unified Seedance node to one or two image inputs in first-last mode', () => {
+  it('limits the unified video node to one or two image inputs in first-last mode', () => {
     const images = Array.from({ length: 3 }, (_, index) =>
       createNode(CANVAS_NODE_TYPES.upload, `image-${index}`)
     );
-    const firstLast = createNode(CANVAS_NODE_TYPES.seedanceAutoVideo, 'first-last');
+    const firstLast = createNode(CANVAS_NODE_TYPES.autoVideo, 'first-last');
     firstLast.data = { ...firstLast.data, inputMode: 'first-last' };
     const edges: CanvasEdge[] = images.slice(0, 2).map((image, index) => ({
       id: `image-edge-${index}`,
@@ -218,11 +218,11 @@ describe('typed canvas connections', () => {
     )).toBe(false);
   });
 
-  it('rejects video and audio inputs for the unified Seedance node in first-last mode', () => {
+  it('rejects video and audio inputs for the unified video node in first-last mode', () => {
     const image = createNode(CANVAS_NODE_TYPES.upload, 'image');
     const video = createNode(CANVAS_NODE_TYPES.videoUpload, 'video');
     const audio = createNode(CANVAS_NODE_TYPES.audioUpload, 'audio');
-    const firstLast = createNode(CANVAS_NODE_TYPES.seedanceAutoVideo, 'first-last');
+    const firstLast = createNode(CANVAS_NODE_TYPES.autoVideo, 'first-last');
     firstLast.data = { ...firstLast.data, inputMode: 'first-last' };
     const nodes = [image, video, audio, firstLast];
 

@@ -277,7 +277,7 @@
       "textAnnotation": "文本注释",
       "videoFrame": "视频生成（首尾帧）",
       "videoSingle": "视频生成（单图）",
-      "seedanceAutoVideo": "AI 生视频",
+      "autoVideo": "AI 生视频",
       "sd2VideoGen": "视频生成（SD2）",
       "audioUploadRef": "音频上传",
       "videoUploadRef": "视频上传"
@@ -461,7 +461,7 @@
       "validation": {
         "prompt_required": "请填写提示词或连接包含文本的上游节点",
         "model_required": "请选择视频模型",
-        "seedance_2_model_required": "视频生成仅支持 Seedance 2.0 系列模型",
+        "video_model_required": "视频生成需要选择受支持的视频模型",
         "unsupported_resolution": "当前模型不支持所选分辨率",
         "unsupported_duration": "当前模型不支持所选时长",
         "first_frame_required": "首尾帧视频节点需要连接首帧图片",
@@ -469,9 +469,9 @@
         "strict_frame_requires_images": "首尾帧视频节点只接受图片输入",
         "strict_frame_invalid_handle": "请将图片连接到首帧或尾帧端口",
         "media_url_required": "有一个参考媒体尚未准备完成",
-        "image_limit": "自动 Seedance 视频节点最多连接 9 张参考图片",
-        "video_limit": "自动 Seedance 视频节点最多连接 3 个参考视频",
-        "audio_limit": "自动 Seedance 视频节点最多连接 3 个参考音频",
+        "image_limit": "自动视频节点最多连接 9 张参考图片",
+        "video_limit": "自动视频节点最多连接 3 个参考视频",
+        "audio_limit": "自动视频节点最多连接 3 个参考音频",
         "audio_requires_visual_reference": "参考音频需要同时连接参考图片或参考视频"
       },
       "polishImageRequired": "请先连接图片后再润色",

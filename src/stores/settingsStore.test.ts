@@ -13,10 +13,8 @@ import {
 } from './settingsStore';
 
 describe('prompt polishing settings', () => {
-  it('ships only Seedance 2.0 series video API presets with empty default base URLs', () => {
-    expect(PRESET_VIDEO_APIS).not.toHaveLength(0);
-    expect(PRESET_VIDEO_APIS.every((api) => api.modelId.includes('seedance-2-0'))).toBe(true);
-    expect(PRESET_VIDEO_APIS.every((api) => api.baseUrl === '')).toBe(true);
+  it('ships no preset video APIs while video is hidden in phase 1', () => {
+    expect(PRESET_VIDEO_APIS).toEqual([]);
   });
 
   it('creates an independent empty selection for a new profile', () => {
@@ -152,7 +150,7 @@ describe('prompt polishing settings', () => {
     expect(migrated.lastTextGenerationModelSelection).toBe('studio-text-v1');
   });
 
-  it('migrates old settings-storage with textApis[].apiKey and writes apiKey/baseUrl only under videoApis', async () => {
+  it('migrates old settings-storage with legacy text/image/video presets and writes zero credential or vendor fields', async () => {
     function collectCredentialPaths(value: unknown, prefix = ''): string[] {
       if (!value || typeof value !== 'object') return [];
       if (Array.isArray(value)) {
@@ -194,6 +192,24 @@ describe('prompt polishing settings', () => {
           modelCatalog: null,
           selectedModelIds: [],
         }],
+        videoApis: [{
+          id: 'volc-seedance-2-0',
+          name: 'Seedance 2.0',
+          apiKey: '',
+          baseUrl: '',
+          modelId: 'doubao-seedance-2-0-260128',
+          enabled: true,
+          protocol: 'volcengine-seedance',
+        }, {
+          id: 'volc-seedance-2-0-fast',
+          name: 'Seedance 2.0 Fast',
+          apiKey: '',
+          baseUrl: '',
+          modelId: 'doubao-seedance-2-0-fast-260128',
+          enabled: false,
+          protocol: 'volcengine-seedance',
+        }],
+        activeVideoApiId: 'volc-seedance-2-0',
       },
     }));
     await useSettingsStore.persist.rehydrate();
@@ -209,21 +225,21 @@ describe('prompt polishing settings', () => {
     expect(rawStored).not.toContain('test-key-SENTINEL-custom');
     expect(rawStored).not.toContain('upstream.invalid');
     expect(rawStored).not.toContain('upstream-model-a');
+    expect(rawStored!.toLowerCase()).not.toContain('seedance');
+    expect(rawStored!.toLowerCase()).not.toContain('doubao');
+    expect(rawStored!.toLowerCase()).not.toContain('volcengine');
 
     const stored = JSON.parse(rawStored!) as { version: number; state: Record<string, unknown> };
-    expect(stored.version).toBe(34);
+    expect(stored.version).toBe(35);
     expect(stored.state).not.toHaveProperty('textApis');
     expect(stored.state).not.toHaveProperty('activeTextApiId');
     expect(stored.state).not.toHaveProperty('openAiImageApi');
     expect(stored.state).not.toHaveProperty('customImageApis');
+    expect(stored.state.videoApis).toEqual([]);
+    expect(stored.state.activeVideoApiId).toBeNull();
 
     const paths = collectCredentialPaths(stored.state);
-    expect(paths).toEqual([
-      'videoApis[0].apiKey',
-      'videoApis[0].baseUrl',
-      'videoApis[1].apiKey',
-      'videoApis[1].baseUrl',
-    ]);
+    expect(paths).toEqual([]);
   });
 
   it('keeps only valid persisted image-generation defaults', () => {
@@ -283,7 +299,7 @@ describe('prompt polishing settings', () => {
         name: ' Video Gateway A ',
         apiKey: ' gateway-token ',
         baseUrl: ' https://video-gateway.example/v1 ',
-        modelId: ' doubao-seedance-2-0-260128 ',
+        modelId: ' video-2-0-standard ',
         enabled: true,
       }],
     }, 30) as {
@@ -299,26 +315,67 @@ describe('prompt polishing settings', () => {
     expect(migrated.videoApis.find((api) => api.id === 'custom-video-gateway')).toMatchObject({
       apiKey: 'gateway-token',
       baseUrl: 'https://video-gateway.example/v1',
-      modelId: 'doubao-seedance-2-0-260128',
-      protocol: 'volcengine-seedance',
+      modelId: 'video-2-0-standard',
+      protocol: 'video-managed',
     });
   });
 
-  it('keeps an edited preset instead of adding a second configuration with its original model', () => {
-    const editedPreset = {
-      ...PRESET_VIDEO_APIS[0],
-      modelId: 'doubao-seedance-2-0-260201',
-    };
+  it('strips legacy preset video APIs while keeping custom entries during v35 migration', () => {
     const migrated = migrateSettingsState({
-      videoApis: [editedPreset, PRESET_VIDEO_APIS[1]],
-    }, 31) as {
-      videoApis: Array<{ id: string; modelId: string }>;
+      videoApis: [
+        {
+          id: 'volc-seedance-2-0',
+          name: 'Seedance 2.0',
+          apiKey: '',
+          baseUrl: '',
+          modelId: 'doubao-seedance-2-0-260128',
+          enabled: true,
+          protocol: 'volcengine-seedance',
+        },
+        {
+          id: 'volc-seedance-2-0-fast',
+          name: 'Seedance 2.0 Fast',
+          apiKey: '',
+          baseUrl: '',
+          modelId: 'doubao-seedance-2-0-fast-260128',
+          enabled: false,
+          protocol: 'volcengine-seedance',
+        },
+        {
+          id: 'custom-video-1',
+          name: 'Custom Video',
+          apiKey: 'token-1',
+          baseUrl: 'https://video-gateway.example/v1',
+          modelId: 'video-2-0-standard',
+          enabled: true,
+        },
+      ],
+      activeVideoApiId: 'volc-seedance-2-0',
+    }, 34) as {
+      videoApis: Array<{ id: string; modelId: string; protocol?: string }>;
+      activeVideoApiId: string | null;
     };
 
-    expect(migrated.videoApis).toHaveLength(PRESET_VIDEO_APIS.length);
-    expect(migrated.videoApis.find((api) => api.id === editedPreset.id)).toMatchObject({
-      modelId: 'doubao-seedance-2-0-260201',
+    expect(migrated.videoApis).toHaveLength(1);
+    expect(migrated.videoApis[0]).toMatchObject({
+      id: 'custom-video-1',
+      modelId: 'video-2-0-standard',
+      protocol: 'video-managed',
     });
+    expect(migrated.activeVideoApiId).toBeNull();
+
+    const keptActive = migrateSettingsState({
+      videoApis: [{
+        id: 'custom-video-1',
+        name: 'Custom Video',
+        apiKey: 'token-1',
+        baseUrl: 'https://video-gateway.example/v1',
+        modelId: 'video-2-0-standard',
+        enabled: true,
+      }],
+      activeVideoApiId: 'custom-video-1',
+    }, 34) as { activeVideoApiId: string | null };
+    expect(keptActive.activeVideoApiId).toBe('custom-video-1');
   });
 });
 
