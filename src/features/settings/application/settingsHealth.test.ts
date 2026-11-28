@@ -4,8 +4,8 @@ import type { PublicModel } from '@/commands/managed';
 import {
   DEFAULT_IMAGE_POLISH_PROMPT,
   DEFAULT_TEXT_POLISH_PROMPT,
-  PRESET_VIDEO_APIS,
   createPromptPolishConfig,
+  type VideoApiConfig,
 } from '@/stores/settingsStore';
 
 import {
@@ -47,12 +47,22 @@ describe('settingsHealth', () => {
     ]);
   });
 
-  it('only counts enabled Seedance 2.0 video providers with a connection as ready', () => {
-    const [preset] = PRESET_VIDEO_APIS;
-    expect(videoProviderHealth({ ...preset, apiKey: 'test-key-SENTINEL-vid' })).toBe('ready');
-    expect(videoProviderHealth({ ...preset, apiKey: 'test-key-SENTINEL-vid', enabled: false })).toBe('disabled');
-    expect(videoProviderHealth({ ...preset, apiKey: '' })).toBe('unconfigured');
-    expect(videoProviderHealth({ ...preset, apiKey: 'test-key-SENTINEL-vid', modelId: 'other-model' })).toBe('noModels');
+  it('only counts enabled supported video providers with a connection as ready', () => {
+    const baseConfig: VideoApiConfig = {
+      id: 'custom-video-1',
+      name: 'Video 2.0',
+      apiKey: '',
+      baseUrl: '',
+      modelId: 'video-2-0-standard',
+      enabled: true,
+      protocol: 'video-managed',
+    };
+    const configured = { ...baseConfig, baseUrl: 'https://video-gateway.example/v1', apiKey: 'test-key-SENTINEL-vid' };
+    expect(videoProviderHealth(configured)).toBe('ready');
+    expect(videoProviderHealth({ ...configured, enabled: false })).toBe('disabled');
+    expect(videoProviderHealth({ ...configured, apiKey: '' })).toBe('unconfigured');
+    expect(videoProviderHealth({ ...baseConfig, apiKey: 'test-key-SENTINEL-vid' })).toBe('unconfigured');
+    expect(videoProviderHealth({ ...configured, modelId: 'other-model' })).toBe('noModels');
   });
 
   it('resolves polish to the first managed text model display name when no explicit model is chosen', () => {

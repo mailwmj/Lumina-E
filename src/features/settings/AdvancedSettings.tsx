@@ -26,21 +26,6 @@ export function AdvancedSettings() {
         />
       </SettingsPageSection>
 
-      <SettingsPageSection title={t('settings.sectionUpdates')}>
-        <SettingsCheckboxCard
-          checked={settings.autoCheckAppUpdateOnLaunch}
-          onCheckedChange={settings.setAutoCheckAppUpdateOnLaunch}
-          title={t('settings.autoCheckUpdateOnLaunch')}
-          description={t('settings.autoCheckUpdateOnLaunchDesc')}
-        />
-        <SettingsCheckboxCard
-          checked={settings.enableUpdateDialog}
-          onCheckedChange={settings.setEnableUpdateDialog}
-          title={t('settings.enableUpdateDialog')}
-          description={t('settings.enableUpdateDialogDesc')}
-        />
-      </SettingsPageSection>
-
       <SettingsPageSection title={t('settings.logging')}>
         <LoggingSettings />
       </SettingsPageSection>

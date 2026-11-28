@@ -12,7 +12,7 @@ export const CANVAS_NODE_TYPES = {
   storyboardGen: 'storyboardGenNode',
   videoFrame: 'videoFrameNode',
   videoSingle: 'videoSingleNode',
-  seedanceAutoVideo: 'seedanceAutoVideoNode',
+  autoVideo: 'autoVideoNode',
   exportVideo: 'exportVideoNode',
   // SD 2.0 参考节点
   audioUpload: 'audioUploadNode',
@@ -223,7 +223,7 @@ export interface StoryboardGenNodeData {
 }
 
 export type VideoResolution = '480p' | '720p' | '1080p' | '4k';
-export type SeedanceVideoInputMode = 'automatic' | 'first-last';
+export type AutoVideoInputMode = 'automatic' | 'first-last';
 
 export interface VideoGenNodeData extends NodeDisplayData {
   videoUrl: string | null;
@@ -234,7 +234,7 @@ export interface VideoGenNodeData extends NodeDisplayData {
   resolution?: VideoResolution;
   duration?: number;
   /** Determines whether connected media is passed as general references or as strict first/last frames. */
-  inputMode?: SeedanceVideoInputMode;
+  inputMode?: AutoVideoInputMode;
   referenceImagePrompt?: boolean;
   referenceImages?: string[];
   hasAudio?: boolean;
@@ -456,11 +456,11 @@ export function isVideoGenNode<TNode extends CanvasWorkflowNode>(
   VideoGenNodeData,
   | typeof CANVAS_NODE_TYPES.videoFrame
   | typeof CANVAS_NODE_TYPES.videoSingle
-  | typeof CANVAS_NODE_TYPES.seedanceAutoVideo
+  | typeof CANVAS_NODE_TYPES.autoVideo
 > {
   return node?.type === CANVAS_NODE_TYPES.videoFrame
     || node?.type === CANVAS_NODE_TYPES.videoSingle
-    || node?.type === CANVAS_NODE_TYPES.seedanceAutoVideo;
+    || node?.type === CANVAS_NODE_TYPES.autoVideo;
 }
 
 export function isExportVideoNode<TNode extends CanvasWorkflowNode>(

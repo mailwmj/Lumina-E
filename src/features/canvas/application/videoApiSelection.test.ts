@@ -6,22 +6,22 @@ import { resolveVideoApiConfig } from './videoApiSelection';
 
 const videoApis: VideoApiConfig[] = [
   {
-    id: 'volc-origin',
-    name: 'Volcengine',
-    apiKey: 'origin-key',
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    modelId: 'doubao-seedance-2-0-260128',
+    id: 'video-origin',
+    name: 'Video Gateway A',
+    apiKey: 'origin-token',
+    baseUrl: 'https://video-a.example/v1',
+    modelId: 'video-2-0-standard',
     enabled: true,
-    protocol: 'volcengine-seedance',
+    protocol: 'video-managed',
   },
   {
-    id: 'yunxin-seedance',
-    name: 'NetEase Yunxin',
-    apiKey: 'yunxin-key',
-    baseUrl: 'https://ai.yunxinapi.com/hub/volcengine',
-    modelId: 'doubao-seedance-2-0-260128',
+    id: 'video-alt',
+    name: 'Video Gateway B',
+    apiKey: 'alt-token',
+    baseUrl: 'https://video-b.example/v1',
+    modelId: 'video-2-0-standard',
     enabled: true,
-    protocol: 'volcengine-seedance',
+    protocol: 'video-managed',
   },
 ];
 
@@ -29,12 +29,12 @@ describe('video API configuration selection', () => {
   it('uses the persisted configuration ID when multiple endpoints expose the same model', () => {
     expect(resolveVideoApiConfig(
       videoApis,
-      'yunxin-seedance',
-      'doubao-seedance-2-0-260128'
+      'video-alt',
+      'video-2-0-standard'
     )).toMatchObject({
-      id: 'yunxin-seedance',
-      apiKey: 'yunxin-key',
-      baseUrl: 'https://ai.yunxinapi.com/hub/volcengine',
+      id: 'video-alt',
+      apiKey: 'alt-token',
+      baseUrl: 'https://video-b.example/v1',
     });
   });
 
@@ -42,15 +42,15 @@ describe('video API configuration selection', () => {
     expect(resolveVideoApiConfig(
       videoApis,
       undefined,
-      'doubao-seedance-2-0-260128'
-    )?.id).toBe('volc-origin');
+      'video-2-0-standard'
+    )?.id).toBe('video-origin');
   });
 
   it('does not silently reroute a node whose selected configuration was removed', () => {
     expect(resolveVideoApiConfig(
       videoApis,
       'removed-config',
-      'doubao-seedance-2-0-260128'
+      'video-2-0-standard'
     )).toBeUndefined();
   });
 });

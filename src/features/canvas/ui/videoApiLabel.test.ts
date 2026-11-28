@@ -3,15 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { getVideoApiControlLabel } from './videoApiLabel';
 
 describe('getVideoApiControlLabel', () => {
-  it('uses concise labels for the supported Seedance models', () => {
+  it('uses concise labels for the supported video models', () => {
     expect(getVideoApiControlLabel({
-      name: 'chaomo',
-      modelId: 'doubao-seedance-2-0-260128',
-    })).toBe('SD2.0(chaomo)');
+      name: 'studio-a',
+      modelId: 'video-2-0-standard',
+    })).toBe('SD2.0(studio-a)');
     expect(getVideoApiControlLabel({
-      name: 'volcengine',
-      modelId: 'doubao-seedance-2-0-fast-260128',
-    })).toBe('SD2F(volcengine)');
+      name: 'studio-b',
+      modelId: 'video-2-0-fast',
+    })).toBe('SD2F(studio-b)');
   });
 
   it('uses the model ID when a configured provider has an unknown model', () => {
@@ -24,7 +24,7 @@ describe('getVideoApiControlLabel', () => {
   it('omits empty provider names', () => {
     expect(getVideoApiControlLabel({
       name: ' ',
-      modelId: 'doubao-seedance-2-0-260128',
+      modelId: 'video-2-0-standard',
     })).toBe('SD2.0');
   });
 });

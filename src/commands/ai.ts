@@ -134,14 +134,3 @@ export async function cancelGenerateImageJob(jobId: string): Promise<void> {
 
   await invoke<void>('cancel_generate_image_job', { jobId });
 }
-
-export async function cancelVideoGenerationTask(
-  apiKey: string,
-  baseUrl: string,
-  taskId: string
-): Promise<void> {
-  if (!isTauri()) {
-    throw new Error('当前不是 Tauri 容器环境，请使用 `npm run tauri dev` 启动');
-  }
-  await invoke('cancel_video_generation_task', { apiKey, baseUrl, taskId });
-}

@@ -4,6 +4,8 @@ status: accepted
 
 # 内置 Agent 在 WebView 内用 AI SDK 运行，画布是图片状态的唯一真相源
 
+> 注：本 ADR 确定的“内置 Agent 在 WebView 内用 AI SDK 运行、直接调用画布应用层、画布为唯一真相源”继续生效；其中“经 `@tauri-apps/plugin-http` 直连用户配置文本 API”的传输方式已由 [ADR 0003](./0003-built-in-agent-routes-llm-through-rust-managed-stream.md) 替代为 Rust 托管流式转发。
+
 画布右侧的内置 Agent 面板不走 ADR 0001 的 MCP 桥接。MCP 解决的是“进程外的外部 Agent 如何受控地读写活动画布”，需要 companion、认证、revision 校验和轮询；内置 Agent 与画布同在 WebView 进程内，直接调用画布应用层（`applyAgentChangeSet`、`runImageGenerationNodes`、`buildCanvasAgentNodeImages`、`importCanvasAgentImages`）即可，绕一圈本机桥接只会增加延迟、故障面和状态同步问题。Agent 循环使用 Vercel AI SDK v7 的 `ToolLoopAgent` 与 `DirectChatTransport`，模型经 `@ai-sdk/openai-compatible` 接入用户已配置的文本 API，请求走 `@tauri-apps/plugin-http` 以绕开 CORS；不自写 Agent 循环。生图全自动执行、不逐次确认，护栏是每轮图片额度和停止按钮。
 
 对话中的图片卡片只保存结果节点 ID，渲染时读取节点的实时状态。生成任务属于节点而不属于对话：停止只结束 LLM 流和等待，已提交的任务继续由节点跑完；重启后由画布既有的 `generationJobId` 恢复轮询把节点恢复，卡片自然随之恢复；重试复用节点自己的重试；用户手动修改或删除节点，对话如实反映，并在下一轮通过“当前画布状态”上下文告知模型。由此消息里不保存任何 base64（`view_images` 的预览在持久化前剥离），也不会干扰 `prune_unreferenced_images`。

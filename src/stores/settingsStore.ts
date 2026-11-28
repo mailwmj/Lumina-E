@@ -127,7 +127,7 @@ export interface VideoApiConfig {
   modelId: string;
   enabled: boolean;
   /** Runtime protocol used by this video endpoint. */
-  protocol?: 'volcengine-seedance';
+  protocol?: 'video-managed';
   polishPrompt?: string;
   defaultPolishPrompt?: string;
 }
@@ -175,7 +175,7 @@ export const DEFAULT_VIDEO_API_PROMPT = `你是专业的 AI 视频生成提示�
 AI 适配优化：结合主流 AI 视频生成工具的特性（时长限制、运镜兼容性、动态效果上限、细节渲染能力），优化提示词表述，避免模糊化描述，确保视频生成 AI 能精准解析，减少生成偏差；优先选择视频生成 AI 易实现的动态和光影效果，同时保留核心视觉诉求。
 输出规范：仅输出润色后的完整视频提示词，无任何多余解释、前缀或后缀，语言简洁精准、逻辑清晰，镜头和动态描述连贯，可直接复制用于 AI 视频生成。`;
 
-// Seedance-1.0-pro / pro-fast 提示词润色模板
+// 视频提示词润色模板（标准）
 export const DEFAULT_VIDEO_SD10_POLISH_PROMPT = `一、润色总规则
 1. 按官方逻辑：主体 + 动作 + 镜头语言 + 景别视角 + 风格美感 + 多镜头（可选）+ 特效（可选）
 2. 动作按时序清晰描述，多动作依次写明
@@ -227,8 +227,8 @@ export const DEFAULT_VIDEO_SD10_POLISH_PROMPT = `一、润色总规则
 • 风格前后不一致
 • 描述模糊、笼统、缺失关键信息`;
 
-// Seedance-1.5-pro 提示词润色模板
-export const DEFAULT_VIDEO_SD15_PROMPT = `Seedance-1.5-pro 提示词润色规范（AI 专用）
+// 视频提示词润色模板（扩展）
+export const DEFAULT_VIDEO_SD15_PROMPT = `视频提示词润色规范（AI 专用）
 润色总原则
 按固定结构：主体 + 运动 + 环境 + 运镜 / 切镜 + 美学描述 + 声音
 描述必要信息，描述清晰信息
@@ -272,28 +272,11 @@ BGM：风格、情绪、节奏与画面运动匹配
 描述模糊、笼统、冗余
 多种风格混搭冲突`;
 
-export const PRESET_VIDEO_APIS: VideoApiConfig[] = [
-  {
-    id: 'volc-seedance-2-0',
-    name: 'Seedance 2.0',
-    apiKey: '',
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    modelId: 'doubao-seedance-2-0-260128',
-    enabled: true,
-    protocol: 'volcengine-seedance',
-    defaultPolishPrompt: DEFAULT_VIDEO_SD10_POLISH_PROMPT,
-  },
-  {
-    id: 'volc-seedance-2-0-fast',
-    name: 'Seedance 2.0 Fast',
-    apiKey: '',
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    modelId: 'doubao-seedance-2-0-fast-260128',
-    enabled: false,
-    protocol: 'volcengine-seedance',
-    defaultPolishPrompt: DEFAULT_VIDEO_SD10_POLISH_PROMPT,
-  },
-];
+export const PRESET_VIDEO_APIS: VideoApiConfig[] = [];
+
+function isLegacyPresetVideoApiId(id: string): boolean {
+  return id.toLowerCase().startsWith('volc-');
+}
 
 /**
  * 合并视频API配置，确保所有预设模型都存在
@@ -324,7 +307,7 @@ export function normalizeVideoApiConfigs(input: unknown): VideoApiConfig[] {
       baseUrl: typeof record.baseUrl === 'string' ? record.baseUrl.trim() : '',
       modelId: typeof record.modelId === 'string' ? record.modelId.trim() : '',
       enabled: record.enabled === true,
-      protocol: 'volcengine-seedance',
+      protocol: 'video-managed',
       ...(typeof record.polishPrompt === 'string' ? { polishPrompt: record.polishPrompt } : {}),
       ...(typeof record.defaultPolishPrompt === 'string'
         ? { defaultPolishPrompt: record.defaultPolishPrompt }
@@ -370,8 +353,6 @@ interface SettingsState {
   canvasEdgeRoutingMode: CanvasEdgeRoutingMode;
   snapToGridEnabled: boolean;
   snapGridSize: number;
-  autoCheckAppUpdateOnLaunch: boolean;
-  enableUpdateDialog: boolean;
   externalAgentConnection: ExternalAgentConnectionConfig;
   imagePolishConfig: PromptPolishConfig;
   textPolishConfig: PromptPolishConfig;
@@ -398,8 +379,6 @@ interface SettingsState {
   setCanvasEdgeRoutingMode: (mode: CanvasEdgeRoutingMode) => void;
   setSnapToGridEnabled: (enabled: boolean) => void;
   setSnapGridSize: (size: number) => void;
-  setAutoCheckAppUpdateOnLaunch: (enabled: boolean) => void;
-  setEnableUpdateDialog: (enabled: boolean) => void;
   setExternalAgentConnection: (config: ExternalAgentConnectionConfig) => void;
   setImagePolishConfig: (config: PromptPolishConfig) => void;
   setTextPolishConfig: (config: PromptPolishConfig) => void;
@@ -574,8 +553,6 @@ export function migrateSettingsState(persistedState: unknown, persistedVersion: 
     canvasEdgeRoutingMode?: CanvasEdgeRoutingMode | string;
     snapToGridEnabled?: unknown;
     snapGridSize?: unknown;
-    autoCheckAppUpdateOnLaunch?: unknown;
-    enableUpdateDialog?: unknown;
     externalAgentConnection?: ExternalAgentConnectionConfig;
     textPolishReasoningEffort?: TextReasoningEffort | null;
     imagePolishPrompt?: string;
@@ -607,6 +584,15 @@ export function migrateSettingsState(persistedState: unknown, persistedVersion: 
     ? 72
     : rawSnapGridSize;
 
+  const normalizedVideoApis = mergeVideoApis(state.videoApis);
+  const videoApis = persistedVersion < 35
+    ? normalizedVideoApis.filter((api) => !isLegacyPresetVideoApiId(api.id))
+    : normalizedVideoApis;
+  const rawActiveVideoApiId = typeof state.activeVideoApiId === 'string' ? state.activeVideoApiId : null;
+  const activeVideoApiId = rawActiveVideoApiId && videoApis.some((api) => api.id === rawActiveVideoApiId)
+    ? rawActiveVideoApiId
+    : null;
+
   return {
     isHydrated: true,
     downloadPresetPaths: normalizeDownloadPresetPaths(state.downloadPresetPaths),
@@ -625,8 +611,6 @@ export function migrateSettingsState(persistedState: unknown, persistedVersion: 
     canvasEdgeRoutingMode: normalizeCanvasEdgeRoutingMode(state.canvasEdgeRoutingMode),
     snapToGridEnabled: normalizeBooleanSetting(state.snapToGridEnabled, false),
     snapGridSize,
-    autoCheckAppUpdateOnLaunch: normalizeBooleanSetting(state.autoCheckAppUpdateOnLaunch, true),
-    enableUpdateDialog: normalizeBooleanSetting(state.enableUpdateDialog, true),
     externalAgentConnection: normalizeExternalAgentConnectionConfig(
       state.externalAgentConnection
     ),
@@ -639,8 +623,8 @@ export function migrateSettingsState(persistedState: unknown, persistedVersion: 
       },
       DEFAULT_TEXT_POLISH_PROMPT
     ),
-    videoApis: mergeVideoApis(state.videoApis),
-    activeVideoApiId: typeof state.activeVideoApiId === 'string' ? state.activeVideoApiId : null,
+    videoApis,
+    activeVideoApiId,
     lastImageModelSelection: normalizeImageModelSelection(state.lastImageModelSelection),
     lastBatchAiFillSelection: normalizeBatchAiFillSelection(state.lastBatchAiFillSelection),
     lastImageGenerationOptions: normalizeLastImageGenerationOptions(
@@ -672,8 +656,6 @@ export const useSettingsStore = create<SettingsState>()(
       canvasEdgeRoutingMode: 'spline',
       snapToGridEnabled: false,
       snapGridSize: 72,
-      autoCheckAppUpdateOnLaunch: true,
-      enableUpdateDialog: true,
       externalAgentConnection: createDefaultExternalAgentConnectionConfig(),
       setDownloadPresetPaths: (paths) => {
         set({ downloadPresetPaths: normalizeDownloadPresetPaths(paths) });
@@ -700,8 +682,6 @@ export const useSettingsStore = create<SettingsState>()(
         set({ canvasEdgeRoutingMode: normalizeCanvasEdgeRoutingMode(canvasEdgeRoutingMode) }),
       setSnapToGridEnabled: (enabled: boolean) => set({ snapToGridEnabled: enabled }),
       setSnapGridSize: (size: number) => set({ snapGridSize: Math.max(5, Math.min(100, size)) }),
-      setAutoCheckAppUpdateOnLaunch: (enabled: boolean) => set({ autoCheckAppUpdateOnLaunch: enabled }),
-      setEnableUpdateDialog: (enabled) => set({ enableUpdateDialog: enabled }),
       setExternalAgentConnection: (config) => set({
         externalAgentConnection: normalizeExternalAgentConnectionConfig(config),
       }),
@@ -740,7 +720,7 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'settings-storage',
-      version: 34,
+      version: 35,
       onRehydrateStorage: () => {
         return (_state, error) => {
           if (error) {

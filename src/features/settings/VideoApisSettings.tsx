@@ -28,7 +28,7 @@ function createCustomVideoApiConfig(): VideoApiConfig {
     baseUrl: '',
     modelId: 'custom-video-model',
     enabled: false,
-    protocol: 'volcengine-seedance',
+    protocol: 'video-managed',
     defaultPolishPrompt: DEFAULT_VIDEO_SD10_POLISH_PROMPT,
   };
 }
@@ -100,7 +100,7 @@ export function VideoApisSettings({ apis, onChange, onDetailChange }: VideoApisS
                 <SettingsTextInput
                   value={api.baseUrl}
                   onCommit={(baseUrl) => updateApi(api.id, { ...api, baseUrl })}
-                  placeholder="https://ai.yunxinapi.com/hub/volcengine"
+                  placeholder="https://api.example.com/v1"
                 />
               </label>
 

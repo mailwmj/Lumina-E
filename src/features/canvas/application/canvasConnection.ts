@@ -234,8 +234,8 @@ function isCanvasConnectionValidWithPolicy(
     return false;
   }
 
-  const seedanceInputMode = (targetNode.data as { inputMode?: string }).inputMode ?? 'automatic';
-  if (targetNode.type === CANVAS_NODE_TYPES.seedanceAutoVideo && seedanceInputMode === 'first-last') {
+  const autoVideoInputMode = (targetNode.data as { inputMode?: string }).inputMode ?? 'automatic';
+  if (targetNode.type === CANVAS_NODE_TYPES.autoVideo && autoVideoInputMode === 'first-last') {
     if (valueType === 'video' || valueType === 'audio') {
       return false;
     }

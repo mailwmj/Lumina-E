@@ -1,25 +1,4 @@
 {
-  "note": "Temporary white-label scan allowlist for frontend dist/ hits pending L5/L6b cleanup. Entries may only shrink and must be cleared in L6b.",
-  "entries": [
-    {
-      "glob": "dist/assets/*.js",
-      "term": "volces",
-      "reason": "L6b 删除: 前端 settingsStore 残留的文本/视频预设 baseUrl（ark.cn-beijing.volces.com），待 L5/L6b 清理"
-    },
-    {
-      "glob": "dist/assets/*.js",
-      "term": "ark.cn-beijing",
-      "reason": "L6b 删除: 前端 settingsStore 残留的文本/视频预设 baseUrl（ark.cn-beijing.volces.com），待 L5/L6b 清理"
-    },
-    {
-      "glob": "dist/assets/*.js",
-      "term": "storyboard-copilot",
-      "reason": "L6b 删除: 前端开源更新检查与仓库发布页链接（Storyboard-Copilot-Plus），待 L6b 清理"
-    },
-    {
-      "glob": "dist/assets/*.js",
-      "term": "xujunjiex",
-      "reason": "L6b 删除: 前端开源更新检查与仓库发布页链接（github.com/xujunjiex），待 L6b 清理"
-    }
-  ]
+  "note": "White-label scan allowlist (cleared in L6b; must remain empty and never expand).",
+  "entries": []
 }

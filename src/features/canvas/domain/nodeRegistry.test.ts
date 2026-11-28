@@ -11,7 +11,7 @@ import {
 const HIDDEN_AUDIO_VIDEO_NODE_TYPES: readonly CanvasNodeType[] = [
   CANVAS_NODE_TYPES.videoSingle,
   CANVAS_NODE_TYPES.videoFrame,
-  CANVAS_NODE_TYPES.seedanceAutoVideo,
+  CANVAS_NODE_TYPES.autoVideo,
   CANVAS_NODE_TYPES.sd2VideoGen,
   CANVAS_NODE_TYPES.exportVideo,
   CANVAS_NODE_TYPES.audioUpload,

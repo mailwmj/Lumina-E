@@ -2,10 +2,10 @@
 
 ## 1. 项目目标与技术栈
 
-- 产品目标：基于节点画布进行图片/视频上传、AI 图片/视频生成与编辑、提示词润色及分镜创作流程。
+- 产品目标：Lumina-E 企业托管版，基于节点画布进行图片上传、AI 图片生成与编辑、提示词润色、文本生成、分镜创作与内置 Agent 协作（视频节点一期隐藏）。
 - 前端：React + TypeScript + Zustand + @xyflow/react + TailwindCSS。
 - 后端：Tauri 2 + Rust（命令式接口）+ SQLite（rusqlite，WAL）。
-- 关键原则：解耦、可扩展、可回归验证、自动持久化、交互性能优先。
+- 关键原则：解耦、可扩展、可回归验证、自动持久化、白标隔离、交互性能优先。
 
 ## 2. 代码库浏览顺序
 
@@ -40,11 +40,12 @@
 - `src/features/canvas/ui/tool-editors/*`
 - `src/features/canvas/application/toolProcessor.ts`
 
-5. 模型与供应商适配
-- `src/features/canvas/models/types.ts`
-- `src/features/canvas/models/registry.ts`
-- `src/features/canvas/models/image/*`
-- `src/features/canvas/models/providers/*`
+5. 企业托管、白标目录与上游适配
+- `src/features/managed/*`（托管会话、白标模型目录、登录/改密/账号面板）
+- `src/commands/managed.ts`、`src/commands/ai.ts`
+- `src/features/canvas/models/types.ts`、`availableModels.ts`、`imageGenerationOptions.ts`
+- `src-tauri/src/managed/*`（控制面客户端、会话文件加密持久化、Agent 流式转发）
+- `src-tauri/src/ai/mod.rs`、`src-tauri/src/ai/error.rs`、`src-tauri/src/ai/providers/{openai,gemini,image_input}.rs`（按控制面下发的 `request_profile` 组装上游请求）
 
 6. Tauri 命令与持久化
 - `src/commands/*.ts`
@@ -96,11 +97,12 @@
 - 使用 DTO/纯数据对象，避免双向引用。
 - Store 不应直接承担重业务逻辑；业务逻辑放应用层。
 
-### 4.5 AI Provider 异步任务模式
+### 4.5 AI 托管异步任务模式
 
-- AI 任务采用 `submit -> poll -> get result` 三段式流程，由 `ProviderTaskHandle.task_id` 关联。
-- `supports_task_resume()` 返回 `true` 时可中断后恢复，否则需一次性完成。
-- 参考：`src-tauri/src/ai/mod.rs` 中的 `AIProvider` trait、`ProviderTaskSubmission`、`ProviderTaskPollResult`。
+- AI 生图任务统一通过托管命令 `submit_generate_image_job` -> `get_generate_image_job` / `retry_generate_image_job` / `cancel_generate_image_job` 执行，由 Rust 侧 `ManagedTaskHandle` 关联上游任务。
+- `ai_generation_jobs` 只保存 `public_model_id`、`route_revision`、`output_scope`、上游 task id（及剥离 origin 后的相对 `status_path`/`result_path`）、状态、错误码与本地结果路径，禁止落盘上游域名、密钥或原始报错。
+- 续查时先校验当前会话路由与 `route_revision`：路由变更或模型撤回返回 `route_changed` 且不重复提交；冷启动控制面不可达返回可重试的 `control_plane_unavailable`。
+- 参考：`src-tauri/src/ai/mod.rs` 中的 `ManagedTaskHandle`、`ManagedTaskSubmission`、`ManagedTaskPollResult` 与 `src-tauri/src/commands/ai.rs`。
 
 ### 4.6 节点注册单一真相源
 
@@ -113,11 +115,10 @@
 
 ### 4.7 润色服务架构
 
-- 图片节点和上传节点使用 `image` 模板；视频节点使用 `video` 模板。
-- 所有润色调用 `textApis`，不得改走 `videoApis`；`base_url`、`api_key`、`model_id` 均来自用户配置。
-- 媒体节点润色统一使用设置页选定的全局文本 API、模型与思考等级；图片、分镜和视频节点只触发润色，不持有这些运行时配置。
-- 模板入口为 `src/features/canvas/infrastructure/textPolishService.ts`；后端命令为 `polish_text`。
-- 图片模板使用 `imagePolishPrompt`；视频模板使用对应 `VideoApiConfig.polishPrompt` 或 `defaultPolishPrompt`。
+- 图片/分镜节点与文本生成节点均调用控制面下发的白标文本模型（`capability === 'text'`，传 `public_model_id`）；员工不在客户端配置 `base_url` 或 `api_key`。
+- 设置页分别维护 `imagePolishConfig`（图片/分镜润色）与 `textPolishConfig`（文本节点润色），各含 `publicModelId`、`reasoningEffort` 与系统提示词模板 `prompt`；节点只触发润色，不持有上游连接配置。
+- 前端入口为 `src/features/canvas/infrastructure/textPolishService.ts`，通过 Tauri 命令 `polish_text`（`src-tauri/src/commands/text.rs`）由 Rust 内存路由转发至上游 `openai_chat` 端点，并对返回文本做当前路由密钥与域名脱敏。
+- 视频节点一期隐藏，其润色与生成托管化留待二期处理。
 
 ### 4.8 文档边界
 
@@ -127,7 +128,7 @@
 
 ### 4.9 内置 Agent
 
-- 代码在 `src/features/agent/`（domain / application / infrastructure / stores / ui），决策见 `docs/adr/0002-built-in-agent-runs-in-webview-with-ai-sdk.md`。内置 Agent 在进程内调用画布应用层，不经过 `canvas-agent` 的 MCP 桥接。
+- 代码在 `src/features/agent/`（domain / application / infrastructure / stores / ui），决策见 `docs/adr/0002-built-in-agent-runs-in-webview-with-ai-sdk.md` 与 `docs/adr/0003-built-in-agent-routes-llm-through-rust-managed-stream.md`。内置 Agent 在进程内调用画布应用层，不经过 `canvas-agent` 的 MCP 桥接；LLM 请求经自定义 AI SDK `fetch` 通过 Rust `agent_chat_stream` / `agent_chat_cancel` 与 Tauri IPC `Channel` 转发，不从 WebView 直连上游。
 - 工具只调用画布应用层（`applyAgentChangeSet`、`runImageGenerationNodes`、`buildCanvasAgentNodeImages`、`importCanvasAgentImages` 等），不直接拼装节点或改写 store 字段；生成和修改始终产出新节点，原图不被覆盖。
 - 画布是图片状态的唯一真相源：消息只存节点 ID，图片卡片渲染时读节点实时状态。消息不保存任何 base64，持久化统一经过 `agentThreadRepository` 的序列化。
 - 画布不依赖 agent 模块：节点工具条只发布 `canvasEventBus` 事件（`agent/add-references`、`agent/open-origin`），引用和来源状态从 `canvas/application/agentCanvasIndex.ts` 读取。
@@ -138,6 +139,13 @@
   3. 在 `application/canvasAgent.ts` 注册并按需加入 `activeTools`，在 `agentInstructions.ts` 写明使用时机。
   4. 在 `ui/AgentMessageParts.tsx` 渲染对应的消息 part，文案放在 `agent.*`。
   5. 用 `ai/test` 的 `MockLanguageModelV4` 写覆盖业务意图的测试，参考 `agentChatTransport.test.ts`。
+
+### 4.10 企业托管模式与白标红线
+
+- **会话与路由只在 Rust 内存**：登录态、刷新令牌（AES-256-GCM 加密会话文件持久化）与上游路由（`base_url`、`api_key`、`upstream_model_id`、`extra_headers`、`request_profile`）统一由 `src-tauri/src/managed/` 持有；控制面地址由编译期环境变量 `LUMINA_CONTROL_PLANE_URL` 注入（默认 `https://luminae.wmj.lol`），正式包忽略运行期覆盖。
+- **白标 DTO 与封闭错误码**：前端仅见 `PublicSession`、`PublicModel`、`PublicJob` 与封闭枚举 `ManagedErrorCode`；上游密钥、域名、供应商名、真实模型名及原始报错不得进入 WebView、localStorage、SQLite、日志、项目文件、导出图片元数据或安装包。
+- **正式包加固**：应用标识 `lol.wmj.luminae`，移除 `devtools` feature 与 `@tauri-apps/plugin-http`，关闭 `withGlobalTauri`，启用严格 CSP（前端入口通过 `src/zodConfig.ts` 配置 `z.config({ jitless: true })` 避免触发 `unsafe-eval`），日志统一写入 `app.path().app_log_dir()` 下 `lumina.log`（默认级别 `info`）。
+- **白标防回归**：使用 `npm run check:white-label -- <paths...>`（`scripts/check-white-label.mjs`，支持 UTF-8 与 UTF-16LE 字节级大小写无关扫描）校验 `dist/` 与二进制产物；`scripts/white-label-allowlist.json` 保持 `[]`（脚本强制 0 命中过期条目报错，allowlist 只允许缩小、不得回扩）。
 
 ## 5. UI/交互规范
 
@@ -191,6 +199,9 @@ npx vitest run
 # 前端完整构建
 npm run build
 
+# 白标产物扫描（dist 与 release 二进制）
+npm run check:white-label -- dist
+
 # 触发一次正式发布（会同步版本、提交、打 tag、推送）
 npm run release -- patch --notes-file docs/releases/v0.2.1.md
 ```
@@ -217,21 +228,14 @@ npm run release -- patch --notes-file docs/releases/v0.2.1.md
 
 ### 8.1 新模型接入
 
-- 一模型一文件，放到 `src/features/canvas/models/image/<provider>/`。
-- 在模型定义中声明：
-  - `displayName`
-  - `providerId`
-  - 支持分辨率/比例
-  - 默认参数
-  - 请求映射函数 `resolveRequest`
+- 企业版模型由控制面（tranapi）管理后台统一配置，客户端**不再**维护按模型分文件的静态模型清单。
+- 接入与现有 4 类 adapter（`openai_image`、`openai_image_async`、`gemini_image`、`openai_chat`）兼容的新模型时，只需在后台配置白标信息（`public_model_id`、`display_name`、`capability`、`supports_edit`、`max_reference_images`、`supports_vision`、`supports_tools`、`reasoning_efforts`、`options`、`request_profile`）并绑定供应商与密钥，客户端通过 `managed_catalog` 动态生效，无需发版。
+- 仅当需要新增协议适配器或扩展 `request_profile` 字段时，才在 `src-tauri/src/ai/providers/` 或 `src-tauri/src/managed/` 改动 Rust 代码，并补充覆盖请求构造的差异测试与白标扫描验证。
 
-### 8.2 视频节点体系
+### 8.2 视频节点体系（一期隐藏）
 
-- `videoSingle` 和 `videoFrame` 是视频生成节点；`exportVideo` 是生成流程自动创建的结果节点。
-- `videoFrame` 使用 `target-first` 和 `target-last` 两个输入端口；输入图片解析必须按端口分别收集。
-- 视频任务由 `VideoGenNode` 提交，`Canvas.tsx` 轮询 `exportVideo` 节点的 `generationJobId`，完成后写入结果节点。
-- Provider 解析先处理显式 `provider/model` 前缀，再按各 provider 的 `supports_model()` 匹配；模型路由不得在 UI 层硬编码。
-- 视频生成 API 只接收公网图片 URL；本地图片必须先经过统一的图片规范化/上传流程，已有 `data:` 或 HTTP(S) URL 直接透传。
+- 企业版一期仅开放图片与文本工作流，视频与音频节点在画布菜单、`connectMenu`、`agent.creatable` 及设置页均已隐藏，Rust 侧旧视频取消与 TOS 上传命令已移除。
+- 前端既有视频节点组件与 `videoApis` 状态结构暂留（预设 `baseUrl` 为空，不得调用已删除的 Rust 命令），二期再做企业托管化接入。
 
 ### 8.3 新工具接入
 
