@@ -2,11 +2,13 @@
 
 ## 进行中
 
-- L6b 前端清理与文档同步 → 然后 G 联调验收。
+- G 联调验收（等用户准备测试数据）。
 
 L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；L6/G 需接入 GitHub Actions 打包。
 
 ## 最近完成
+
+- L6b 前端清理与文档 → `1e07d03`（Carbon APPROVE c948a10，小修 3374f81 lead 核对；合并后 tsc、vitest 737、build、白标扫描 0、生产 npm audit 0、cargo check 0 warning、cargo test 151 全绿）。
 
 - L6a 加固 → `560f897`（Carbon APPROVE 87f9f00，小修 1776ebf lead 核对）。
 - L5 前端文本/Agent → `4c86797`（Carbon APPROVE 2372d38 + 增量 APPROVE 775e203；Sol BLOCK 2372d38 → BLOCK 775e203 → 3ff113e lead 核对；合并后 tsc、vitest 736、build、白标扫描、cargo test 151 全绿）。
