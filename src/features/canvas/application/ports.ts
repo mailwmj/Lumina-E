@@ -75,22 +75,14 @@ export interface AiGateway {
 }
 
 export interface GenerateTextPayload {
+  publicModelId: string;
   text: string;
-  referenceImages?: string[];
+  imagePaths?: string[];
   reasoningEffort?: TextReasoningEffort;
 }
 
-export interface TextProviderRuntimeConfig {
-  apiKey: string;
-  baseUrl: string;
-  modelId: string;
-}
-
 export interface TextGenerationGateway {
-  generate: (
-    payload: GenerateTextPayload,
-    provider: TextProviderRuntimeConfig
-  ) => Promise<string>;
+  generate: (payload: GenerateTextPayload) => Promise<string>;
 }
 
 export interface ImageSplitGateway {

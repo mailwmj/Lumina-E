@@ -16,6 +16,24 @@ import {
 export const OMITTED_INLINE_DATA = '[inline data omitted]';
 const INLINE_BASE64 = /^data:[^,]*;base64,/i;
 
+function isReasoningPart(part: unknown): boolean {
+  if (!part || typeof part !== 'object') {
+    return false;
+  }
+  const type = (part as { type?: unknown }).type;
+  if (typeof type !== 'string') {
+    return false;
+  }
+  return type === 'reasoning' || type.startsWith('reasoning-') || type === 'redacted-reasoning';
+}
+
+function stripReasoningParts(parts: unknown): unknown[] {
+  if (!Array.isArray(parts)) {
+    return [];
+  }
+  return parts.filter((part) => !isReasoningPart(part));
+}
+
 /**
  * Transcripts never store pixels: view_images previews and any other inline base64 are
  * dropped. Images are referenced by node id and rendered from the canvas, which also keeps
@@ -49,7 +67,7 @@ export function serializeAgentMessage(
     threadId,
     seq,
     role: message.role,
-    partsJson: JSON.stringify(stripInlineData(message.parts)),
+    partsJson: JSON.stringify(stripInlineData(stripReasoningParts(message.parts))),
     metadataJson: message.metadata === undefined ? null : JSON.stringify(message.metadata),
     createdAt,
   };
@@ -59,7 +77,7 @@ export function deserializeAgentMessage<M extends UIMessage>(record: AgentMessag
   return {
     id: record.id,
     role: record.role,
-    parts: JSON.parse(record.partsJson),
+    parts: stripReasoningParts(JSON.parse(record.partsJson)),
     ...(record.metadataJson ? { metadata: JSON.parse(record.metadataJson) } : {}),
   } as M;
 }

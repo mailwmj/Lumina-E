@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ChevronRight } from '@/components/ui/icons';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import {
   deriveCapabilities,
   type Capability,
@@ -20,16 +21,16 @@ interface SettingsOverviewProps {
 }
 
 function useCapabilities(): Capability[] {
-  const textApis = useSettingsStore((state) => state.textApis);
+  const managedModels = useManagedCatalogStore((state) => state.models);
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
   const textPolishConfig = useSettingsStore((state) => state.textPolishConfig);
 
   return useMemo(() => deriveCapabilities({
-    textApis,
+    managedModels,
     imagePolishConfig,
     textPolishConfig,
   }), [
-    textApis,
+    managedModels,
     imagePolishConfig,
     textPolishConfig,
   ]);

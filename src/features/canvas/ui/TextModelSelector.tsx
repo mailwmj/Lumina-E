@@ -1,9 +1,10 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { UiButton, UiSelect } from '@/components/ui';
+import { UiSelect } from '@/components/ui';
 import {
   listConfiguredTextModels,
+  resolveEffectiveReasoningEffort,
   resolveTextModelSelection,
 } from '@/features/canvas/application/textModelSelection';
 import { NODE_CONTROL_CHIP_CLASS } from '@/features/canvas/ui/nodeControlStyles';
@@ -11,26 +12,17 @@ import {
   TEXT_REASONING_EFFORTS,
   type TextReasoningEffort,
 } from '@/features/canvas/models/types';
-import { openSettingsDialog } from '@/features/settings/settingsEvents';
-import type { TextApiConfig } from '@/stores/settingsStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 
 interface TextModelSelectorProps {
-  textApis: TextApiConfig[];
-  textApiId?: string;
   textModelId?: string;
-  onChange: (selection: { textApiId: string; textModelId: string }) => void;
+  onChange: (publicModelId: string) => void;
   reasoningEffort?: TextReasoningEffort;
   onReasoningEffortChange: (effort: TextReasoningEffort | undefined) => void;
   className?: string;
 }
 
-function optionValue(apiId: string, modelId: string): string {
-  return JSON.stringify([apiId, modelId]);
-}
-
 export function TextModelSelector({
-  textApis,
-  textApiId,
   textModelId,
   onChange,
   reasoningEffort,
@@ -38,41 +30,33 @@ export function TextModelSelector({
   className = '',
 }: TextModelSelectorProps) {
   const { t } = useTranslation();
-  const options = useMemo(() => listConfiguredTextModels(textApis), [textApis]);
+  const managedModels = useManagedCatalogStore((state) => state.models);
+  const options = useMemo(() => listConfiguredTextModels(managedModels), [managedModels]);
   const resolved = useMemo(
-    () => resolveTextModelSelection(textApis, textApiId, textModelId),
-    [textApiId, textApis, textModelId]
+    () => resolveTextModelSelection(managedModels, textModelId),
+    [managedModels, textModelId]
   );
-  const hasExplicitSelection = Boolean(textApiId || textModelId);
-  const requestedValue = hasExplicitSelection && textApiId && textModelId
-    ? optionValue(textApiId, textModelId)
-    : '';
-  const resolvedValue = resolved ? optionValue(resolved.apiId, resolved.modelId) : '';
-  const value = hasExplicitSelection ? requestedValue : resolvedValue;
+  const requestedModelId = textModelId?.trim() ?? '';
+  const hasExplicitSelection = Boolean(requestedModelId);
+  const value = hasExplicitSelection ? requestedModelId : (resolved?.publicModelId ?? '');
   const hasUnavailableSelection = hasExplicitSelection && !resolved;
+  const reasoningEfforts = resolved ? resolved.reasoningEfforts : [...TEXT_REASONING_EFFORTS];
+  const effectiveReasoningEffort = resolveEffectiveReasoningEffort(reasoningEffort, resolved) ?? '';
 
   if (options.length === 0 && !hasUnavailableSelection) {
     return (
-      <UiButton
-        variant="muted"
-        size="sm"
-        className={`nodrag nowheel shrink-0 ${NODE_CONTROL_CHIP_CLASS} ${className}`}
-        onMouseDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation();
-          openSettingsDialog({ category: 'services', providerKind: 'text' });
-        }}
+      <span
+        className={`nodrag nowheel inline-flex shrink-0 items-center rounded-md border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-2 text-text-muted opacity-70 ${NODE_CONTROL_CHIP_CLASS} ${className}`}
       >
         {t('node.textModel.configure')}
-      </UiButton>
+      </span>
     );
   }
 
   const selectedLabel = resolved
-    ? `${resolved.apiName} / ${resolved.modelId}`
+    ? resolved.displayName
     : t('node.textModel.unavailable', {
-      apiId: textApiId || '—',
-      modelId: textModelId || '—',
+      modelId: requestedModelId || '—',
     });
 
   return (
@@ -86,23 +70,24 @@ export function TextModelSelector({
           aria-label={t('node.textModel.select')}
           value={value}
           onChange={(event) => {
-            const option = options.find((candidate) =>
-              optionValue(candidate.apiId, candidate.modelId) === event.target.value
-            );
+            const option = options.find((candidate) => candidate.publicModelId === event.target.value);
             if (option) {
-              onChange({ textApiId: option.apiId, textModelId: option.modelId });
+              onChange(option.publicModelId);
+              if (reasoningEffort && !option.reasoningEfforts.includes(reasoningEffort)) {
+                onReasoningEffortChange(undefined);
+              }
             }
           }}
           className={`nodrag nowheel !w-full font-mono text-text-dark ${NODE_CONTROL_CHIP_CLASS}`}
         >
           {hasUnavailableSelection && (
-            <option value={requestedValue} disabled>
+            <option value={requestedModelId} disabled>
               {selectedLabel}
             </option>
           )}
           {options.map((option) => (
-            <option key={optionValue(option.apiId, option.modelId)} value={optionValue(option.apiId, option.modelId)}>
-              {`${option.apiName} / ${option.modelId}`}
+            <option key={option.publicModelId} value={option.publicModelId}>
+              {option.displayName}
             </option>
           ))}
         </UiSelect>
@@ -114,14 +99,15 @@ export function TextModelSelector({
       >
         <UiSelect
           aria-label={t('node.textModel.reasoningEffort')}
-          value={reasoningEffort ?? ''}
+          value={effectiveReasoningEffort}
           onChange={(event) => onReasoningEffortChange(
             event.target.value ? event.target.value as TextReasoningEffort : undefined
           )}
+          disabled={reasoningEfforts.length === 0}
           className={`nodrag nowheel !w-full font-mono text-text-dark ${NODE_CONTROL_CHIP_CLASS}`}
         >
           <option value="">{t('node.textModel.reasoningDefault')}</option>
-          {TEXT_REASONING_EFFORTS.map((effort) => (
+          {reasoningEfforts.map((effort) => (
             <option key={effort} value={effort}>
               {t(`node.textModel.reasoning.${effort}`)}
             </option>

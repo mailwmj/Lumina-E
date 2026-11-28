@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as aiCommands from './ai';
 import {
   cancelGenerateImageJob,
+  generateText,
   getGenerateImageJob,
   normalizeGeneratedTextResponse,
   retryGenerateImageJob,
@@ -31,9 +32,35 @@ describe('text generation command response', () => {
 });
 
 describe('managed image generation IPC commands', () => {
-  it('removes legacy setApiKey and discoverImageModels exports', () => {
+  it('removes legacy setApiKey, discoverImageModels, and discoverTextModels exports', () => {
     expect('setApiKey' in aiCommands).toBe(false);
     expect('discoverImageModels' in aiCommands).toBe(false);
+    expect('discoverTextModels' in aiCommands).toBe(false);
+  });
+
+  it('invokes generate_text with only white-label fields and local image paths', async () => {
+    tauri.invoke.mockResolvedValueOnce('白标文本输出');
+
+    const result = await generateText({
+      public_model_id: 'studio-text-v1',
+      text: '描述画面',
+      image_paths: ['/projects/p1/uploads/ref.png'],
+      reasoning_effort: 'medium',
+    });
+
+    expect(result).toBe('白标文本输出');
+    expect(tauri.invoke).toHaveBeenCalledWith('generate_text', {
+      request: {
+        public_model_id: 'studio-text-v1',
+        text: '描述画面',
+        image_paths: ['/projects/p1/uploads/ref.png'],
+        reasoning_effort: 'medium',
+      },
+    });
+    const sent = tauri.invoke.mock.calls[0][1].request as Record<string, unknown>;
+    for (const forbidden of ['api_key', 'base_url', 'model', 'reference_images']) {
+      expect(sent).not.toHaveProperty(forbidden);
+    }
   });
 
   it('submits ImageJobInput for project scope without legacy credential or provider fields', async () => {

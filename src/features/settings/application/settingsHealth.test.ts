@@ -1,37 +1,34 @@
 import { describe, expect, it } from 'vitest';
 
+import type { PublicModel } from '@/commands/managed';
 import {
   DEFAULT_IMAGE_POLISH_PROMPT,
   DEFAULT_TEXT_POLISH_PROMPT,
   PRESET_VIDEO_APIS,
   createPromptPolishConfig,
-  type TextApiConfig,
 } from '@/stores/settingsStore';
 
 import {
   deriveCapabilities,
-  textProviderHealth,
   videoProviderHealth,
   type SettingsHealthInput,
 } from './settingsHealth';
 
-function textApi(overrides: Partial<TextApiConfig> = {}): TextApiConfig {
+function textModel(overrides: Partial<PublicModel> = {}): PublicModel {
   return {
-    id: 'relay',
-    name: 'Relay',
-    apiKey: 'test-key-SENTINEL-text-1',
-    baseUrl: 'https://upstream.invalid/v1',
-    modelId: '',
-    modelCatalog: null,
-    selectedModelIds: ['upstream-model-a'],
-    enabled: false,
+    public_model_id: 'studio-text-1',
+    display_name: 'Studio Text 1',
+    capability: 'text',
+    sort_order: 1,
+    supports_vision: true,
+    supports_tools: true,
     ...overrides,
   };
 }
 
 function emptySettings(overrides: Partial<SettingsHealthInput> = {}): SettingsHealthInput {
   return {
-    textApis: [],
+    managedModels: [],
     imagePolishConfig: createPromptPolishConfig(DEFAULT_IMAGE_POLISH_PROMPT),
     textPolishConfig: createPromptPolishConfig(DEFAULT_TEXT_POLISH_PROMPT),
     ...overrides,
@@ -43,10 +40,10 @@ function capability(input: SettingsHealthInput, key: string) {
 }
 
 describe('settingsHealth', () => {
-  it('reports only polish capabilities (omitting managed image and hidden video entries)', () => {
-    expect(deriveCapabilities(emptySettings()).map((item) => [item.key, item.level])).toEqual([
-      ['imagePolish', 'missing'],
-      ['textPolish', 'missing'],
+  it('reports polish capabilities as missing and routed to generation when no managed text models exist', () => {
+    expect(deriveCapabilities(emptySettings())).toEqual([
+      expect.objectContaining({ key: 'imagePolish', level: 'missing', target: { kind: 'generation' } }),
+      expect.objectContaining({ key: 'textPolish', level: 'missing', target: { kind: 'generation' } }),
     ]);
   });
 
@@ -58,32 +55,22 @@ describe('settingsHealth', () => {
     expect(videoProviderHealth({ ...preset, apiKey: 'test-key-SENTINEL-vid', modelId: 'other-model' })).toBe('noModels');
   });
 
-  it('does not count a text provider without a key as usable for polish', () => {
-    const settings = emptySettings({ textApis: [textApi({ apiKey: '' })] });
-
-    expect(textProviderHealth(settings.textApis[0])).toBe('unconfigured');
-    expect(capability(settings, 'imagePolish')).toMatchObject({
-      level: 'missing',
-      target: { kind: 'services', providerKind: 'text' },
-    });
-  });
-
-  it('resolves polish to the fallback text model when no explicit model is chosen', () => {
-    const settings = emptySettings({ textApis: [textApi()] });
+  it('resolves polish to the first managed text model display name when no explicit model is chosen', () => {
+    const settings = emptySettings({ managedModels: [textModel()] });
 
     expect(capability(settings, 'textPolish')).toMatchObject({
       level: 'ready',
-      polishModelLabel: 'Relay / upstream-model-a',
+      target: { kind: 'generation' },
+      polishModelLabel: 'Studio Text 1',
     });
   });
 
-  it('warns when the explicitly chosen polish model is no longer selected on its provider', () => {
+  it('warns when the explicitly chosen polish model is no longer in the managed catalog', () => {
     const settings = emptySettings({
-      textApis: [textApi()],
+      managedModels: [textModel()],
       imagePolishConfig: {
         ...createPromptPolishConfig(DEFAULT_IMAGE_POLISH_PROMPT),
-        textApiId: 'relay',
-        textModelId: 'removed-model',
+        publicModelId: 'removed-model',
       },
     });
 

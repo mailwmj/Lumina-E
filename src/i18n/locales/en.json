@@ -41,7 +41,7 @@
       "resolution": "Resolution",
       "noToolSupport": "No tool calling",
       "visionUnsupported": "This model cannot see images, so the Agent cannot check results.",
-      "noTextModel": "Configure a text API in Settings first",
+      "noTextModel": "No text model available",
       "noImageModel": "No image model available",
       "probeFailed": "Model check failed: {{message}}"
     },
@@ -292,8 +292,8 @@
     },
     "textModel": {
       "select": "Select text model",
-      "configure": "Configure text models",
-      "unavailable": "Model unavailable: {{apiId}} / {{modelId}}",
+      "configure": "No text model available",
+      "unavailable": "Model unavailable: {{modelId}}",
       "required": "Select an available text model for this node first",
       "reasoningEffort": "Reasoning effort",
       "reasoningDefault": "Default",
@@ -831,8 +831,8 @@
     "promptPolish": "Prompt Polishing",
     "promptPolishRuntime": "Polishing Model",
     "promptPolishRuntimeDesc": "Choose the text API, model, and reasoning effort used for all prompt polishing. Each polish request calls one model.",
-    "promptPolishModel": "Text API / Model",
-    "promptPolishModelEmpty": "Configure and select an available model under Text APIs first",
+    "promptPolishModel": "Text model",
+    "promptPolishModelEmpty": "No text models available",
     "videoPolishPromptTemplate": "Video Prompt Polishing Template",
     "videoPolishPromptPlaceholder": "Set the prompt polishing template used by the selected video model.",
     "addTextApi": "Add API",
@@ -910,7 +910,7 @@
       "media_missing": "No provider set up yet",
       "polishReady": "Using {{model}}",
       "polish_warn": "The chosen polish model is no longer available. Pick another one.",
-      "polish_missing": "Set up a text provider first"
+      "polish_missing": "No text model available"
     },
     "serviceKind": {
       "image": "Image",

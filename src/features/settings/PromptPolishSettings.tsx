@@ -2,21 +2,24 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { UiSelect } from '@/components/ui';
-import { listConfiguredTextModels } from '@/features/canvas/application/textModelSelection';
+import {
+  listConfiguredTextModels,
+  resolveEffectiveReasoningEffort,
+  resolveTextModelSelection,
+} from '@/features/canvas/application/textModelSelection';
 import { SettingsTextArea } from '@/features/settings/SettingsTextField';
 import {
   TEXT_REASONING_EFFORTS,
   type TextReasoningEffort,
 } from '@/features/canvas/models/types';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import {
   DEFAULT_IMAGE_POLISH_PROMPT,
   DEFAULT_TEXT_POLISH_PROMPT,
   type PromptPolishConfig,
-  type TextApiConfig,
 } from '@/stores/settingsStore';
 
 interface PromptPolishSettingsProps {
-  textApis: TextApiConfig[];
   imagePolishConfig: PromptPolishConfig;
   textPolishConfig: PromptPolishConfig;
   onImagePolishConfigChange: (config: PromptPolishConfig) => void;
@@ -29,13 +32,8 @@ interface PolishProfileSectionProps {
   templateTitle: string;
   templateDescription: string;
   defaultPrompt: string;
-  textApis: TextApiConfig[];
   config: PromptPolishConfig;
   onChange: (config: PromptPolishConfig) => void;
-}
-
-function textModelValue(apiId: string, modelId: string): string {
-  return JSON.stringify([apiId, modelId]);
 }
 
 function PolishProfileSection({
@@ -44,26 +42,33 @@ function PolishProfileSection({
   templateTitle,
   templateDescription,
   defaultPrompt,
-  textApis,
   config,
   onChange,
 }: PolishProfileSectionProps) {
   const { t } = useTranslation();
-  const textModels = useMemo(() => listConfiguredTextModels(textApis), [textApis]);
-  const hasExplicitSelection = Boolean(config.textApiId || config.textModelId);
-  const selectedValue = config.textApiId && config.textModelId
-    ? textModelValue(config.textApiId, config.textModelId)
-    : '';
-  const hasUnavailableSelection = hasExplicitSelection && !textModels.some((model) =>
-    model.apiId === config.textApiId && model.modelId === config.textModelId
+  const managedModels = useManagedCatalogStore((state) => state.models);
+  const textModels = useMemo(() => listConfiguredTextModels(managedModels), [managedModels]);
+  const resolved = useMemo(
+    () => resolveTextModelSelection(managedModels, config.publicModelId),
+    [managedModels, config.publicModelId]
   );
+  const requestedModelId = config.publicModelId?.trim() ?? '';
+  const hasExplicitSelection = Boolean(requestedModelId);
+  const selectedValue = hasExplicitSelection ? requestedModelId : (resolved?.publicModelId ?? '');
+  const hasUnavailableSelection = hasExplicitSelection && !resolved;
   const unavailableLabel = t('node.textModel.unavailable', {
-    apiId: config.textApiId || '—',
-    modelId: config.textModelId || '—',
+    modelId: requestedModelId || '—',
   });
+  const reasoningEfforts = resolved
+    ? resolved.reasoningEfforts
+    : [...TEXT_REASONING_EFFORTS];
+  const effectiveReasoningEffort = resolveEffectiveReasoningEffort(
+    config.reasoningEffort,
+    resolved,
+  ) ?? '';
 
   return (
-    <section className="border-b border-[var(--ui-border-soft)] py-4">
+    <section className="border-b border-[var(--ui-border-soft)] py-4 last:border-b-0">
       <h3 className="text-sm font-medium text-text-dark">{title}</h3>
       <p className="mt-1 text-xs text-text-muted">{description}</p>
 
@@ -75,20 +80,22 @@ function PolishProfileSection({
           <UiSelect
             value={selectedValue}
             onChange={(event) => {
-              const selected = textModels.find((model) =>
-                textModelValue(model.apiId, model.modelId) === event.target.value
-              );
+              const selected = textModels.find((model) => model.publicModelId === event.target.value);
               if (!selected) return;
+              const nextReasoningEffort = config.reasoningEffort
+                && selected.reasoningEfforts.includes(config.reasoningEffort)
+                ? config.reasoningEffort
+                : null;
               onChange({
                 ...config,
-                textApiId: selected.apiId,
-                textModelId: selected.modelId,
+                publicModelId: selected.publicModelId,
+                reasoningEffort: nextReasoningEffort,
               });
             }}
             disabled={textModels.length === 0}
             className="h-9 w-full text-sm disabled:opacity-50"
           >
-            {(!hasExplicitSelection || hasUnavailableSelection) && (
+            {(hasUnavailableSelection || textModels.length === 0) && (
               <option value={selectedValue} disabled>
                 {hasUnavailableSelection
                   ? unavailableLabel
@@ -96,11 +103,8 @@ function PolishProfileSection({
               </option>
             )}
             {textModels.map((model) => (
-              <option
-                key={textModelValue(model.apiId, model.modelId)}
-                value={textModelValue(model.apiId, model.modelId)}
-              >
-                {model.apiName} / {model.modelId}
+              <option key={model.publicModelId} value={model.publicModelId}>
+                {model.displayName}
               </option>
             ))}
           </UiSelect>
@@ -111,17 +115,18 @@ function PolishProfileSection({
             {t('settings.textApiReasoningEffort')}
           </span>
           <UiSelect
-            value={config.reasoningEffort ?? ''}
+            value={effectiveReasoningEffort}
             onChange={(event) => onChange({
               ...config,
               reasoningEffort: event.target.value
                 ? event.target.value as TextReasoningEffort
                 : null,
             })}
-            className="h-9 w-full text-sm"
+            disabled={reasoningEfforts.length === 0}
+            className="h-9 w-full text-sm disabled:opacity-50"
           >
             <option value="">{t('node.textModel.reasoningDefault')}</option>
-            {TEXT_REASONING_EFFORTS.map((effort) => (
+            {reasoningEfforts.map((effort) => (
               <option key={effort} value={effort}>
                 {t(`node.textModel.reasoning.${effort}`)}
               </option>
@@ -153,7 +158,6 @@ function PolishProfileSection({
 }
 
 export function PromptPolishSettings({
-  textApis,
   imagePolishConfig,
   textPolishConfig,
   onImagePolishConfigChange,
@@ -169,7 +173,6 @@ export function PromptPolishSettings({
         templateTitle={t('settings.imagePolishPromptTemplate')}
         templateDescription={t('settings.imagePolishPromptPlaceholder')}
         defaultPrompt={DEFAULT_IMAGE_POLISH_PROMPT}
-        textApis={textApis}
         config={imagePolishConfig}
         onChange={onImagePolishConfigChange}
       />
@@ -180,12 +183,9 @@ export function PromptPolishSettings({
         templateTitle={t('settings.textPolishPromptTemplate')}
         templateDescription={t('settings.textPolishPromptPlaceholder')}
         defaultPrompt={DEFAULT_TEXT_POLISH_PROMPT}
-        textApis={textApis}
         config={textPolishConfig}
         onChange={onTextPolishConfigChange}
       />
-
-      <p className="py-4 text-xs text-text-muted">{t('settings.videoPolishMovedHint')}</p>
     </>
   );
 }

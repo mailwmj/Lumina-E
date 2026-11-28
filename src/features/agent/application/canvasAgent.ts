@@ -1,6 +1,8 @@
 import { isStepCount, ToolLoopAgent, type InferAgentUIMessage, type LanguageModel } from 'ai';
 
 import type { AgentMessageMetadata, AgentTurnBudget } from '@/features/agent/domain/types';
+import { extractAgentManagedError } from '@/features/agent/infrastructure/agentModelFactory';
+import { logger } from '@/lib/logger';
 import { buildAgentInstructions } from './agentInstructions';
 import { pruneHistoryImages } from './historyImagePruning';
 import { createAskUserTool } from './tools/askUserTool';
@@ -19,7 +21,7 @@ export interface CanvasAgentConfig {
   requestedImageCount: number | null;
   /** Nodes earlier generate_image calls of this conversation created. */
   threadNodeIds: readonly string[];
-  /** False for models whose capability probe rejected images. */
+  /** Derived from the managed text model catalog's supports_vision flag. */
   vision: boolean;
 }
 
@@ -45,16 +47,39 @@ export function createCanvasAgent(config: CanvasAgentConfig) {
     ? ['generate_image', 'view_images', 'ask_user']
     : ['generate_image', 'ask_user'];
 
-  return new ToolLoopAgent({
+  const agent = new ToolLoopAgent({
     model: config.model,
     instructions: buildAgentInstructions(config),
     tools: createAgentTools(config),
     // Keeps one tool set (and one message type) while hiding view_images from text-only models.
     activeTools,
+    maxRetries: 0,
     stopWhen: isStepCount(MAX_STEPS_PER_RUN),
     providerOptions: config.providerOptions,
     prepareStep: ({ messages }) => ({ messages: pruneHistoryImages(messages) }),
   });
+
+  // ToolLoopAgent forwards extra stream options to streamText; injecting onError suppresses
+  // AI SDK's default console.error(error) so raw upstream payloads never leak into logs.
+  const originalStream = agent.stream.bind(agent);
+  type StreamOptions = Parameters<typeof originalStream>[0];
+  type StreamOptionsWithError = StreamOptions & {
+    onError?: (event: { error: unknown }) => void;
+  };
+  const streamWithErrorHandler = originalStream as (
+    options: StreamOptionsWithError
+  ) => ReturnType<typeof originalStream>;
+
+  agent.stream = (options: StreamOptions) =>
+    streamWithErrorHandler({
+      onError: ({ error }) => {
+        const managed = extractAgentManagedError(error);
+        logger.warn('[Agent] stream error', { code: managed?.code ?? 'upstream_error' });
+      },
+      ...options,
+    });
+
+  return agent;
 }
 
 export type CanvasAgentUIMessage = InferAgentUIMessage<ReturnType<typeof createCanvasAgent>, AgentMessageMetadata>;

@@ -75,16 +75,6 @@ export function normalizeExternalAgentUrl(input: unknown): string | null {
     return null;
   }
 }
-export interface DiscoveredImageModel {
-  id: string;
-  label?: string;
-}
-
-export interface ImageModelCatalog {
-  models: DiscoveredImageModel[];
-  refreshedAt: number;
-}
-
 export interface ImageModelSelection {
   providerId: string;
   modelId: string;
@@ -119,45 +109,14 @@ export type LastImageGenerationOptionsPatch = Omit<
   extraParams?: Record<string, unknown>;
 };
 
-export interface TextGenerationModelSelection {
-  apiId: string;
-  modelId: string;
-}
-
 /**
- * A persisted reference to a configured text API and model used for prompt
- * polishing. It deliberately stores no credentials: the selected API remains
- * the single source of truth for connection details.
+ * A persisted reference to a managed text model used for prompt polishing.
+ * Stores only the white-label public_model_id; routing and credentials live in Rust.
  */
 export interface PromptPolishConfig {
-  textApiId: string | null;
-  textModelId: string | null;
+  publicModelId: string | null;
   reasoningEffort: TextReasoningEffort | null;
   prompt: string;
-}
-
-export interface TextApiConfig {
-  id: string;
-  name: string;
-  apiKey: string;
-  baseUrl: string;
-  modelId: string;
-  modelCatalog: ImageModelCatalog | null;
-  selectedModelIds: string[];
-  enabled: boolean;
-}
-
-export function createTextApiConfig(): TextApiConfig {
-  return {
-    id: `custom-${crypto.randomUUID()}`,
-    name: '',
-    apiKey: '',
-    baseUrl: '',
-    modelId: '',
-    modelCatalog: null,
-    selectedModelIds: [],
-    enabled: false,
-  };
 }
 
 export interface VideoApiConfig {
@@ -172,29 +131,6 @@ export interface VideoApiConfig {
   polishPrompt?: string;
   defaultPolishPrompt?: string;
 }
-
-export const PRESET_TEXT_APIS: TextApiConfig[] = [
-  {
-    id: 'volc-coding-plan',
-    name: '火山引擎 Coding Plan (Chat)',
-    apiKey: '',
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/coding',
-    modelId: 'doubao-seed-2.0-pro',
-    modelCatalog: null,
-    selectedModelIds: ['doubao-seed-2.0-pro'],
-    enabled: false,
-  },
-  {
-    id: 'volc-responses-api',
-    name: '火山引擎 Responses API',
-    apiKey: '',
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    modelId: 'doubao-seed-2-0-pro-260215',
-    modelCatalog: null,
-    selectedModelIds: ['doubao-seed-2-0-pro-260215'],
-    enabled: false,
-  },
-];
 
 export const DEFAULT_IMAGE_POLISH_PROMPT = `你是专业的AI绘画提示词润色专家。我将为你提供待优化的原始AI绘画提示词（可能包含参考图片的@引用标记），请按照以下要求进行深度优化：
 
@@ -216,8 +152,7 @@ export const DEFAULT_TEXT_POLISH_PROMPT = `你是专业的文本提示词润色�
 
 export function createPromptPolishConfig(prompt: string): PromptPolishConfig {
   return {
-    textApiId: null,
-    textModelId: null,
+    publicModelId: null,
     reasoningEffort: null,
     prompt,
   };
@@ -438,8 +373,6 @@ interface SettingsState {
   autoCheckAppUpdateOnLaunch: boolean;
   enableUpdateDialog: boolean;
   externalAgentConnection: ExternalAgentConnectionConfig;
-  textApis: TextApiConfig[];
-  activeTextApiId: string | null;
   imagePolishConfig: PromptPolishConfig;
   textPolishConfig: PromptPolishConfig;
   videoApis: VideoApiConfig[];
@@ -447,13 +380,11 @@ interface SettingsState {
   lastImageModelSelection: ImageModelSelection | null;
   lastBatchAiFillSelection: BatchAiFillSelection | null;
   lastImageGenerationOptions: LastImageGenerationOptions;
-  lastTextGenerationModelSelection: TextGenerationModelSelection | null;
+  lastTextGenerationModelSelection: string | null;
   setLastImageModelSelection: (selection: ImageModelSelection | null) => void;
   setLastBatchAiFillSelection: (selection: BatchAiFillSelection | null) => void;
   updateLastImageGenerationOptions: (options: LastImageGenerationOptionsPatch) => void;
-  setLastTextGenerationModelSelection: (
-    selection: TextGenerationModelSelection | null
-  ) => void;
+  setLastTextGenerationModelSelection: (publicModelId: string | null) => void;
   setDownloadPresetPaths: (paths: string[]) => void;
   setLastDownloadDirectory: (path: string | null) => void;
   setUseUploadFilenameAsNodeTitle: (enabled: boolean) => void;
@@ -470,8 +401,6 @@ interface SettingsState {
   setAutoCheckAppUpdateOnLaunch: (enabled: boolean) => void;
   setEnableUpdateDialog: (enabled: boolean) => void;
   setExternalAgentConnection: (config: ExternalAgentConnectionConfig) => void;
-  setTextApis: (apis: TextApiConfig[]) => void;
-  setActiveTextApiId: (id: string | null) => void;
   setImagePolishConfig: (config: PromptPolishConfig) => void;
   setTextPolishConfig: (config: PromptPolishConfig) => void;
   setVideoApis: (apis: VideoApiConfig[]) => void;
@@ -480,79 +409,6 @@ interface SettingsState {
 
 function normalizeApiKey(input: string): string {
   return input.trim();
-}
-
-function normalizeDiscoveredImageModels(input: unknown): DiscoveredImageModel[] {
-  if (!Array.isArray(input)) {
-    return [];
-  }
-
-  const modelById = new Map<string, DiscoveredImageModel>();
-  input.forEach((item) => {
-    if (!item || typeof item !== 'object') {
-      return;
-    }
-    const record = item as Record<string, unknown>;
-    const id = typeof record.id === 'string' ? record.id.trim() : '';
-    if (!id || modelById.has(id)) {
-      return;
-    }
-    const label = typeof record.label === 'string' ? record.label.trim() : '';
-    modelById.set(id, label ? { id, label } : { id });
-  });
-
-  return Array.from(modelById.values());
-}
-
-function normalizeImageModelCatalog(input: unknown): ImageModelCatalog | null {
-  if (!input || typeof input !== 'object') {
-    return null;
-  }
-  const record = input as Record<string, unknown>;
-  const models = normalizeDiscoveredImageModels(record.models);
-  const refreshedAt = typeof record.refreshedAt === 'number' && Number.isFinite(record.refreshedAt)
-    ? record.refreshedAt
-    : Date.now();
-
-  return { models, refreshedAt };
-}
-
-export function normalizeTextApiConfigs(input: unknown): TextApiConfig[] {
-  const source = Array.isArray(input) ? input : PRESET_TEXT_APIS;
-  const seenIds = new Set<string>();
-
-  return source.flatMap((item) => {
-    if (!item || typeof item !== 'object') {
-      return [];
-    }
-    const record = item as Record<string, unknown>;
-    const id = typeof record.id === 'string' ? record.id.trim() : '';
-    if (!id || seenIds.has(id)) {
-      return [];
-    }
-    seenIds.add(id);
-
-    const modelId = typeof record.modelId === 'string' ? record.modelId.trim() : '';
-    const selectedModelIds = Array.from(new Set([
-      ...(Array.isArray(record.selectedModelIds)
-        ? record.selectedModelIds
-          .filter((value): value is string => typeof value === 'string')
-          .map((value) => value.trim())
-          .filter(Boolean)
-        : []),
-      ...(modelId ? [modelId] : []),
-    ]));
-    return [{
-      id,
-      name: typeof record.name === 'string' ? record.name.trim() : '',
-      apiKey: normalizeApiKey(typeof record.apiKey === 'string' ? record.apiKey : ''),
-      baseUrl: typeof record.baseUrl === 'string' ? record.baseUrl.trim() : '',
-      modelId: modelId || selectedModelIds[0] || '',
-      modelCatalog: normalizeImageModelCatalog(record.modelCatalog),
-      selectedModelIds,
-      enabled: record.enabled === true,
-    }];
-  });
 }
 
 function normalizeImageModelSelection(input: unknown): ImageModelSelection | null {
@@ -646,16 +502,12 @@ export function normalizeLastImageGenerationOptions(input: unknown): LastImageGe
   };
 }
 
-function normalizeTextGenerationModelSelection(
-  input: unknown
-): TextGenerationModelSelection | null {
-  if (!input || typeof input !== 'object') {
+function normalizeTextGenerationModelSelection(input: unknown): string | null {
+  if (typeof input !== 'string') {
     return null;
   }
-  const record = input as Record<string, unknown>;
-  const apiId = typeof record.apiId === 'string' ? record.apiId.trim() : '';
-  const modelId = typeof record.modelId === 'string' ? record.modelId.trim() : '';
-  return apiId && modelId ? { apiId, modelId } : null;
+  const trimmed = input.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 export function normalizePromptPolishConfig(
@@ -666,51 +518,17 @@ export function normalizePromptPolishConfig(
     return createPromptPolishConfig(defaultPrompt);
   }
   const record = input as Record<string, unknown>;
-  const textApiId = typeof record.textApiId === 'string' && record.textApiId.trim()
-    ? record.textApiId.trim()
-    : null;
-  const textModelId = typeof record.textModelId === 'string' && record.textModelId.trim()
-    ? record.textModelId.trim()
+  const publicModelId = typeof record.publicModelId === 'string' && record.publicModelId.trim()
+    ? record.publicModelId.trim()
     : null;
   const reasoningEffort = typeof record.reasoningEffort === 'string'
     && TEXT_REASONING_EFFORTS.includes(record.reasoningEffort as TextReasoningEffort)
     ? record.reasoningEffort as TextReasoningEffort
     : null;
   return {
-    textApiId,
-    textModelId,
+    publicModelId,
     reasoningEffort,
     prompt: typeof record.prompt === 'string' ? record.prompt : defaultPrompt,
-  };
-}
-
-function resolveLegacyPromptPolishSelection(
-  textApis: TextApiConfig[]
-): TextGenerationModelSelection | null {
-  const api = textApis.find((candidate) => candidate.enabled);
-  if (!api) {
-    return null;
-  }
-  const modelIds = api.selectedModelIds.length > 0
-    ? api.selectedModelIds
-    : api.modelId ? [api.modelId] : [];
-  const modelId = modelIds.includes(api.modelId) ? api.modelId : modelIds[0];
-  return modelId ? { apiId: api.id, modelId } : null;
-}
-
-function createLegacyImagePolishConfig(
-  textApis: TextApiConfig[],
-  reasoningEffort: TextReasoningEffort | null | undefined,
-  prompt: string | undefined
-): PromptPolishConfig {
-  const selection = resolveLegacyPromptPolishSelection(textApis);
-  return {
-    textApiId: selection?.apiId ?? null,
-    textModelId: selection?.modelId ?? null,
-    reasoningEffort: reasoningEffort && TEXT_REASONING_EFFORTS.includes(reasoningEffort)
-      ? reasoningEffort
-      : null,
-    prompt: prompt ?? DEFAULT_IMAGE_POLISH_PROMPT,
   };
 }
 
@@ -759,8 +577,6 @@ export function migrateSettingsState(persistedState: unknown, persistedVersion: 
     autoCheckAppUpdateOnLaunch?: unknown;
     enableUpdateDialog?: unknown;
     externalAgentConnection?: ExternalAgentConnectionConfig;
-    textApis?: TextApiConfig[];
-    activeTextApiId?: string | null;
     textPolishReasoningEffort?: TextReasoningEffort | null;
     imagePolishPrompt?: string;
     imagePolishConfig?: PromptPolishConfig;
@@ -770,15 +586,16 @@ export function migrateSettingsState(persistedState: unknown, persistedVersion: 
     lastImageModelSelection?: ImageModelSelection | null;
     lastBatchAiFillSelection?: BatchAiFillSelection | null;
     lastImageGenerationOptions?: LastImageGenerationOptions;
-    lastTextGenerationModelSelection?: TextGenerationModelSelection | null;
+    lastTextGenerationModelSelection?: string | null;
   };
 
-  const textApis = normalizeTextApiConfigs(state.textApis);
-  const legacyImagePolishConfig = createLegacyImagePolishConfig(
-    textApis,
-    state.textPolishReasoningEffort,
-    state.imagePolishPrompt
-  );
+  const legacyImagePolishConfig: PromptPolishConfig = {
+    publicModelId: null,
+    reasoningEffort: state.textPolishReasoningEffort && TEXT_REASONING_EFFORTS.includes(state.textPolishReasoningEffort)
+      ? state.textPolishReasoningEffort
+      : null,
+    prompt: state.imagePolishPrompt ?? DEFAULT_IMAGE_POLISH_PROMPT,
+  };
   const imagePolishConfig = normalizePromptPolishConfig(
     state.imagePolishConfig ?? legacyImagePolishConfig,
     DEFAULT_IMAGE_POLISH_PROMPT
@@ -813,13 +630,10 @@ export function migrateSettingsState(persistedState: unknown, persistedVersion: 
     externalAgentConnection: normalizeExternalAgentConnectionConfig(
       state.externalAgentConnection
     ),
-    textApis,
-    activeTextApiId: typeof state.activeTextApiId === 'string' ? state.activeTextApiId : null,
     imagePolishConfig,
     textPolishConfig: normalizePromptPolishConfig(
       state.textPolishConfig ?? {
-        textApiId: imagePolishConfig.textApiId,
-        textModelId: imagePolishConfig.textModelId,
+        publicModelId: imagePolishConfig.publicModelId,
         reasoningEffort: imagePolishConfig.reasoningEffort,
         prompt: DEFAULT_TEXT_POLISH_PROMPT,
       },
@@ -891,10 +705,6 @@ export const useSettingsStore = create<SettingsState>()(
       setExternalAgentConnection: (config) => set({
         externalAgentConnection: normalizeExternalAgentConnectionConfig(config),
       }),
-      textApis: PRESET_TEXT_APIS,
-      activeTextApiId: null,
-      setTextApis: (apis) => set({ textApis: normalizeTextApiConfigs(apis) }),
-      setActiveTextApiId: (id) => set({ activeTextApiId: id }),
       imagePolishConfig: createPromptPolishConfig(DEFAULT_IMAGE_POLISH_PROMPT),
       textPolishConfig: createPromptPolishConfig(DEFAULT_TEXT_POLISH_PROMPT),
       setImagePolishConfig: (config) => set({
@@ -920,8 +730,8 @@ export const useSettingsStore = create<SettingsState>()(
           },
         })),
       lastTextGenerationModelSelection: null,
-      setLastTextGenerationModelSelection: (selection) => set({
-        lastTextGenerationModelSelection: normalizeTextGenerationModelSelection(selection),
+      setLastTextGenerationModelSelection: (publicModelId) => set({
+        lastTextGenerationModelSelection: normalizeTextGenerationModelSelection(publicModelId),
       }),
       setVideoApis: (apis) => {
         set({ videoApis: mergeVideoApis(apis) });
@@ -930,7 +740,7 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'settings-storage',
-      version: 33,
+      version: 34,
       onRehydrateStorage: () => {
         return (_state, error) => {
           if (error) {

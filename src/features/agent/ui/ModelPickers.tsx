@@ -4,21 +4,25 @@ import { useTranslation } from 'react-i18next';
 
 import type { AgentThreadRecord } from '@/commands/agentThreads';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/beui/motion/select';
-import { agentModelCapabilityKey, useAgentSettingsStore, type AgentModelChoice } from '@/features/agent/stores/agentSettingsStore';
+import type { AgentModelChoice } from '@/features/agent/stores/agentSettingsStore';
 import { listConfiguredTextModels } from '@/features/canvas/application/textModelSelection';
-import { listConfiguredImageModels } from '@/features/canvas/models/availableModels';
-import { IMAGE_GENERATION_RESOLUTION_OPTIONS, resolveImageGenerationResolution } from '@/features/canvas/models/imageGenerationOptions';
-import { useSettingsStore } from '@/stores/settingsStore';
+import {
+  listConfiguredImageModels,
+  resolveImageModelResolution,
+} from '@/features/canvas/models/availableModels';
+import {
+  IMAGE_GENERATION_RESOLUTION_OPTIONS,
+  resolveImageGenerationResolution,
+} from '@/features/canvas/models/imageGenerationOptions';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 
 const TRIGGER_CLASS = 'h-8 w-full min-w-0 max-w-[125px] rounded-xl border-0 bg-transparent px-2 py-0 text-xs hover:bg-muted focus-visible:ring-2';
-const SEPARATOR = '\u0000';
 
 export function threadModelChoice(thread: AgentThreadRecord): AgentModelChoice {
   return {
-    llm: thread.llmApiId && thread.llmModelId ? { apiId: thread.llmApiId, modelId: thread.llmModelId } : null,
+    llmModelId: thread.llmApiId ? null : thread.llmModelId,
     imageModelId: thread.imageModelId,
-    imageResolution: resolveImageGenerationResolution(thread.imageResolution ?? undefined).value,
+    imageResolution: thread.imageResolution?.trim() || resolveImageGenerationResolution(undefined).value,
   };
 }
 
@@ -29,33 +33,26 @@ export function ModelPickers({ thread, disabled, onChange }: {
 }) {
   const { t } = useTranslation();
   const [openId, setOpenId] = useState<'llm' | 'image' | 'resolution' | null>(null);
-  const textApis = useSettingsStore((state) => state.textApis);
-  const capabilities = useAgentSettingsStore((state) => state.modelCapabilities);
-  const textModels = useMemo(() => listConfiguredTextModels(textApis), [textApis]);
   const managedModels = useManagedCatalogStore((state) => state.models);
+  const textModels = useMemo(() => listConfiguredTextModels(managedModels), [managedModels]);
   const imageModels = useMemo(
     () => listConfiguredImageModels({ managedModels }),
     [managedModels],
   );
-  const ambiguousModelIds = useMemo(() => {
-    const seen = new Set<string>();
-    const repeated = new Set<string>();
-    for (const model of textModels) (seen.has(model.modelId) ? repeated : seen).add(model.modelId);
-    return repeated;
-  }, [textModels]);
   const choice = threadModelChoice(thread);
-  const llmValue = choice.llm ? `${choice.llm.apiId}${SEPARATOR}${choice.llm.modelId}` : '';
-  const llmLabel = textModels.find((model) => model.apiId === choice.llm?.apiId && model.modelId === choice.llm?.modelId);
+  const llmValue = choice.llmModelId ?? '';
+  const llmLabel = textModels.find((model) => model.publicModelId === choice.llmModelId);
   const imageLabel = imageModels.find((model) => model.id === choice.imageModelId);
+  const resolutionOptions = imageLabel ? imageLabel.resolutions : IMAGE_GENERATION_RESOLUTION_OPTIONS;
+  const effectiveResolution = imageLabel
+    ? resolveImageModelResolution(imageLabel, choice.imageResolution).value
+    : choice.imageResolution;
 
   return (
     <div className="flex min-w-0 items-center">
       <Select
         value={llmValue}
-        onValueChange={(value) => {
-          const [apiId, modelId] = value.split(SEPARATOR);
-          onChange({ ...choice, llm: { apiId, modelId } });
-        }}
+        onValueChange={(llmModelId) => onChange({ ...choice, llmModelId })}
         disabled={disabled || textModels.length === 0}
         open={openId === 'llm'}
         onOpenChange={(open) => setOpenId(open ? 'llm' : null)}
@@ -64,18 +61,17 @@ export function ModelPickers({ thread, disabled, onChange }: {
         <SelectTrigger hideChevron className={TRIGGER_CLASS}>
           <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
             <BrainCircuit className="size-3.5 shrink-0" />
-            <span className="truncate">{llmLabel?.modelId ?? t(textModels.length ? 'agent.models.chooseModel' : 'agent.models.noTextModel')}</span>
+            <span className="truncate">{llmLabel?.displayName ?? t(textModels.length ? 'agent.models.chooseModel' : 'agent.models.noTextModel')}</span>
           </span>
         </SelectTrigger>
         <SelectContent className="right-auto w-56 shadow-none">
           {textModels.map((model) => {
-            const noTools = capabilities[agentModelCapabilityKey(model)]?.tools === false;
-            const note = noTools ? t('agent.models.noToolSupport') : ambiguousModelIds.has(model.modelId) ? model.apiName : null;
+            const noTools = !model.supportsTools;
             return (
-              <SelectItem key={`${model.apiId}${SEPARATOR}${model.modelId}`} value={`${model.apiId}${SEPARATOR}${model.modelId}`} disabled={noTools} className="py-2">
+              <SelectItem key={model.publicModelId} value={model.publicModelId} disabled={noTools} className="py-2">
                 <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span className="truncate text-sm text-foreground">{model.modelId}</span>
-                  {note ? <span className="shrink-0 text-xs text-muted-foreground">{note}</span> : null}
+                  <span className="truncate text-sm text-foreground">{model.displayName}</span>
+                  {noTools ? <span className="shrink-0 text-xs text-muted-foreground">{t('agent.models.noToolSupport')}</span> : null}
                 </span>
               </SelectItem>
             );
@@ -84,7 +80,13 @@ export function ModelPickers({ thread, disabled, onChange }: {
       </Select>
       <Select
         value={choice.imageModelId ?? ''}
-        onValueChange={(imageModelId) => onChange({ ...choice, imageModelId })}
+        onValueChange={(imageModelId) => {
+          const nextImage = imageModels.find((model) => model.id === imageModelId);
+          const nextResolution = nextImage
+            ? resolveImageModelResolution(nextImage, choice.imageResolution).value
+            : choice.imageResolution;
+          onChange({ ...choice, imageModelId, imageResolution: nextResolution });
+        }}
         disabled={disabled || imageModels.length === 0}
         open={openId === 'image'}
         onOpenChange={(open) => setOpenId(open ? 'image' : null)}
@@ -105,7 +107,7 @@ export function ModelPickers({ thread, disabled, onChange }: {
         </SelectContent>
       </Select>
       <Select
-        value={choice.imageResolution}
+        value={effectiveResolution}
         onValueChange={(imageResolution) => onChange({ ...choice, imageResolution })}
         disabled={disabled || !imageLabel}
         open={openId === 'resolution'}
@@ -114,10 +116,10 @@ export function ModelPickers({ thread, disabled, onChange }: {
       >
         <SelectTrigger hideChevron className={TRIGGER_CLASS}>
           <span className="sr-only">{t('agent.models.resolution')}</span>
-          <span className="text-muted-foreground">{choice.imageResolution}</span>
+          <span className="text-muted-foreground">{effectiveResolution}</span>
         </SelectTrigger>
         <SelectContent className="left-auto w-24 shadow-none">
-          {IMAGE_GENERATION_RESOLUTION_OPTIONS.map((option) => (
+          {resolutionOptions.map((option) => (
             <SelectItem key={option.value} value={option.value} className="py-2">
               {option.label}
             </SelectItem>

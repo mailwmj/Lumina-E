@@ -9,9 +9,11 @@ import { cn } from '@/components/beui/lib/utils';
 import { readAgentImageState } from '@/features/agent/application/agentImageState';
 import type { GenerateImageInput, GenerateImageOutput } from '@/features/agent/domain/agentTools';
 import type { AgentImageStatus } from '@/features/agent/domain/types';
+import { extractManagedError } from '@/commands/managed';
 import { showErrorDialog } from '@/features/canvas/application/errorDialog';
 import { ImageGenerationRunError } from '@/features/canvas/application/imageGenerationRun';
 import { retryImageGenerationResult } from '@/features/canvas/application/imageGenerationRetry';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { nodeThumbnail } from './agentDraftRefs';
 
@@ -24,7 +26,8 @@ const CARD_STATUS: Record<AgentImageStatus, ImageGenerationStatus> = {
 
 const RETRY_ERROR_KEYS: Record<string, string> = {
   MODEL_REQUIRED: 'node.imageEdit.modelRequired',
-  API_KEY_REQUIRED: 'node.imageEdit.apiKeyRequired',
+  EDIT_UNSUPPORTED: 'node.imageEdit.editUnsupported',
+  TOO_MANY_REFERENCE_IMAGES: 'node.imageEdit.maxReferenceImagesExceeded',
   PROMPT_REQUIRED: 'node.imageEdit.promptRequired',
   REFERENCE_IMAGES_UNAVAILABLE: 'node.textGeneration.imageUnavailable',
   SOURCE_NODE_NOT_FOUND: 'node.imageNode.retrySourceMissing',
@@ -51,8 +54,9 @@ export function AgentImageGrid({ part, onLocate, onContinue }: {
   const prompt = part.input?.prompt ?? '';
 
   if (output && output.status !== 'completed') {
+    const managedOutputError = output.status === 'failed' ? extractManagedError(output.error) : null;
     const message = output.status === 'failed'
-      ? output.error
+      ? (managedOutputError ? getManagedErrorMessage(t, managedOutputError) : output.error)
       : t(output.code === 'no_image_model' ? 'agent.image.noImageModel' : 'agent.image.refused');
     return <p className="text-xs text-muted-foreground">{message}</p>;
   }
@@ -67,8 +71,19 @@ export function AgentImageGrid({ part, onLocate, onContinue }: {
     try {
       await retryImageGenerationResult(nodeId, { fallbackResultTitle: t('node.imageEdit.resultTitle'), fallbackErrorMessage: t('ai.error') });
     } catch (failure) {
-      const code = failure instanceof ImageGenerationRunError ? failure.code : '';
-      void showErrorDialog(t(RETRY_ERROR_KEYS[code] ?? 'node.imageNode.retryUnavailable'), t('common.error'));
+      const managedError = extractManagedError(failure);
+      if (managedError) {
+        void showErrorDialog(getManagedErrorMessage(t, managedError), t('common.error'));
+        return;
+      }
+      if (failure instanceof ImageGenerationRunError) {
+        const message = failure.code === 'TOO_MANY_REFERENCE_IMAGES'
+          ? t('node.imageEdit.maxReferenceImagesExceeded', { max: failure.meta?.maxReferenceImages ?? 0 })
+          : t(RETRY_ERROR_KEYS[failure.code] ?? 'node.imageNode.retryUnavailable');
+        void showErrorDialog(message, t('common.error'));
+        return;
+      }
+      void showErrorDialog(t('node.imageNode.retryUnavailable'), t('common.error'));
     }
   };
 

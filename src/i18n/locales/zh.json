@@ -39,7 +39,7 @@
       "resolution": "分辨率",
       "noToolSupport": "不支持工具调用",
       "visionUnsupported": "当前模型不能看图，Agent 无法查看生成结果。",
-      "noTextModel": "请先在设置中配置文本 API",
+      "noTextModel": "暂无可用文本模型",
       "noImageModel": "暂无可用生图模型",
       "probeFailed": "模型检测失败：{{message}}"
     },
@@ -289,8 +289,8 @@
     },
     "textModel": {
       "select": "选择文本模型",
-      "configure": "配置文本模型",
-      "unavailable": "模型不可用：{{apiId}} / {{modelId}}",
+      "configure": "暂无可用文本模型",
+      "unavailable": "模型不可用：{{modelId}}",
       "required": "请先为当前节点选择一个可用的文本模型",
       "reasoningEffort": "思考等级",
       "reasoningDefault": "默认",
@@ -824,8 +824,8 @@
     "promptPolish": "提示词润色",
     "promptPolishRuntime": "润色模型",
     "promptPolishRuntimeDesc": "选择提示词润色统一使用的文本 API、模型和思考等级。一次润色只调用一个模型。",
-    "promptPolishModel": "文本 API / 模型",
-    "promptPolishModelEmpty": "请先在“文本API”中配置并选择可用模型",
+    "promptPolishModel": "文本模型",
+    "promptPolishModelEmpty": "暂无可用文本模型",
     "videoPolishPromptTemplate": "视频提示词润色模板",
     "videoPolishPromptPlaceholder": "设置所选视频模型使用的提示词润色模板。",
     "addTextApi": "添加API",
@@ -903,7 +903,7 @@
       "media_missing": "还没有可用的服务",
       "polishReady": "使用 {{model}}",
       "polish_warn": "所选润色模型已不可用，请重新选择",
-      "polish_missing": "需要先配置一个文本服务"
+      "polish_missing": "暂无可用文本模型"
     },
     "serviceKind": {
       "image": "图片",

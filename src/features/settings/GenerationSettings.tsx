@@ -14,7 +14,6 @@ export function GenerationSettings() {
     <div>
       <SettingsPageSection title={t('settings.sectionPromptPolish')}>
         <PromptPolishSettings
-          textApis={settings.textApis}
           imagePolishConfig={settings.imagePolishConfig}
           textPolishConfig={settings.textPolishConfig}
           onImagePolishConfigChange={settings.setImagePolishConfig}

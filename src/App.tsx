@@ -313,7 +313,6 @@ function App() {
           isOpen={showSettings}
           onClose={() => setShowSettings(false)}
           initialCategory={settingsTarget.category}
-          initialProviderKind={settingsTarget.providerKind}
         />
         <UpdateAvailableDialog
           isOpen={showUpdateDialog}

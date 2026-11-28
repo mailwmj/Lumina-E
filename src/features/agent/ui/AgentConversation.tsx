@@ -2,7 +2,7 @@ import type { Chat } from '@ai-sdk/react';
 import { useChat } from '@ai-sdk/react';
 import { Sparkles } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { AgentThreadRecord } from '@/commands/agentThreads';
@@ -11,15 +11,17 @@ import { MessageBubble, MessageBubbleContent } from '@/components/beui/agents/me
 import { MessageScroller } from '@/components/beui/agents/message-scroller';
 import { EASE_OUT, SPRING_LAYOUT } from '@/components/beui/lib/ease';
 import { cn } from '@/components/beui/lib/utils';
-import { ensureAgentModelCapabilities } from '@/features/agent/application/agentModelCapabilities';
 import { prepareAgentMessage, updateAgentThreadModels } from '@/features/agent/application/agentThreadActions';
 import { pendingQuestionCallId } from '@/features/agent/application/agentChatTransport';
 import type { CanvasAgentUIMessage } from '@/features/agent/application/canvasAgent';
 import { ASK_USER_ANSWERED_IN_CHAT } from '@/features/agent/domain/agentTools';
 import { collectAgentNodeIds } from '@/features/agent/application/referenceContext';
 import type { AgentDraftRef } from '@/features/agent/domain/types';
-import { agentModelCapabilityKey, useAgentSettingsStore } from '@/features/agent/stores/agentSettingsStore';
+import { extractAgentManagedError } from '@/features/agent/infrastructure/agentModelFactory';
 import { useAgentUiStore } from '@/features/agent/stores/agentUiStore';
+import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { draftRefFromNode } from './agentDraftRefs';
 import { AgentComposer } from './AgentComposer';
@@ -97,19 +99,15 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
   const { reveal, locate } = useAgentCanvasCamera();
   const highlightId = useMessageFocus(thread.id);
   const [sendError, setSendError] = useState<string | null>(null);
+  const managedModels = useManagedCatalogStore((state) => state.models);
   const choice = threadModelChoice(thread);
-  const vision = useAgentSettingsStore((state) => (choice.llm ? state.modelCapabilities[agentModelCapabilityKey(choice.llm)]?.vision : undefined));
+  const selectedTextModel = useMemo(
+    () => (choice.llmModelId ? resolveTextModelSelection(managedModels, choice.llmModelId) : null),
+    [choice.llmModelId, managedModels],
+  );
+  const vision = selectedTextModel?.supportsVision;
   const busy = status === 'submitted' || status === 'streaming';
   useRevealNewResults(messages, reveal);
-
-  // Probe a model the first time it is used; cached verdicts return immediately.
-  const llmApiId = choice.llm?.apiId;
-  const llmModelId = choice.llm?.modelId;
-  useEffect(() => {
-    if (!llmApiId || !llmModelId) return;
-    ensureAgentModelCapabilities({ apiId: llmApiId, modelId: llmModelId })
-      .catch((failure: unknown) => setSendError(t('agent.models.probeFailed', { message: failure instanceof Error ? failure.message : String(failure) })));
-  }, [llmApiId, llmModelId, t]);
 
   const send = async (text: string, refs: AgentDraftRef[]): Promise<boolean> => {
     setSendError(null);
@@ -122,7 +120,8 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
       void chat.sendMessage({ text: prepared.text, metadata: prepared.metadata });
       return true;
     } catch (failure) {
-      setSendError(t('agent.composer.sendFailed', { message: failure instanceof Error ? failure.message : String(failure) }));
+      const managed = extractAgentManagedError(failure);
+      setSendError(getManagedErrorMessage(t, managed));
       return false;
     }
   };
@@ -134,7 +133,8 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
   };
 
   const lastMessage = messages[messages.length - 1];
-  const notice = sendError ?? (error ? t('agent.panel.error', { message: error.message }) : null)
+  const chatErrorNotice = error ? getManagedErrorMessage(t, extractAgentManagedError(error)) : null;
+  const notice = sendError ?? chatErrorNotice
     ?? (vision === false ? t('agent.models.visionUnsupported') : null);
 
   return (
