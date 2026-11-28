@@ -2,12 +2,13 @@
 
 ## 进行中
 
-- G 联调验收（Sol，方案 B：管理 API 建测试数据）。
-- 待用户决定：Lumina-E 现为 public，文档与历史含供应商信息（建议改回 private）。
-
-L2 评审+探针；L4 文本/Agent 流；L3a 前端图片（含原 L3b）；L6/G 需接入 GitHub Actions 打包。
+- 待用户收尾：
+  - Windows / macOS 安装包人工核对（Actions run `46109710345`：F12 禁用、登录与强制改密界面、画布生图、Agent 对话、停用后 60s 缓存到期踢回登录页）。
+  - 安全收尾：将 `mailwmj/Lumina-E` 改回 private；离线备份 `/etc/tranapi/env` 主密钥并修改超管密码；决定是否保留/清理 `card/G-e2e` 分支（`c0e9bd8`）。
 
 ## 最近完成
+
+- G 联调验收 + 路由 TTL 缩短 → Sol 报告 `worktrees/Lumina-E/G/.reports/G.md`（11 项中 8 PASS / 2 BLOCKED[真实 502 未触发、Windows NSIS 本机无解包工具，均已有单测/CI 扫描覆盖] / 1 FAIL[停用后热缓存期内仍可用]）；用户决策改短服务端 `ttl_seconds`（`900 → 60` 秒），`tranapi` `main` `0c2dde5` 已部署上线（31 测试全绿、healthz 200），无需重打客户端安装包；Actions run `46109710345` 双端产物已构建并通过常规白标扫描。
 
 - L6b 前端清理与文档 → `1e07d03`（Carbon APPROVE c948a10，小修 3374f81 lead 核对；合并后 tsc、vitest 737、build、白标扫描 0、生产 npm audit 0、cargo check 0 warning、cargo test 151 全绿）。
 
