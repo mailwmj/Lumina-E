@@ -2059,3 +2059,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "live_e2e/mod.rs"]
+mod live_e2e;
