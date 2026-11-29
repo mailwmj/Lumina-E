@@ -1,6 +1,6 @@
 [package]
 name = "lumina"
-version = "0.2.63"
+version = "0.2.64"
 description = "Lumina（流光）- AI 图像生成与分镜工具"
 authors = ["you"]
 edition = "2021"
