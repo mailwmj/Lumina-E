@@ -66,14 +66,17 @@ fn open_outbox_db(db_path: &Path) -> Result<Connection, String> {
     )
     .map_err(|e| format!("init managed_usage_outbox failed: {e}"))?;
 
-    let mut stmt = conn
-        .prepare("PRAGMA table_info(managed_usage_outbox)")
-        .map_err(|e| format!("inspect managed_usage_outbox schema failed: {e}"))?;
-    let columns = stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|e| format!("read managed_usage_outbox schema failed: {e}"))?
-        .collect::<Result<HashSet<_>, _>>()
-        .map_err(|e| format!("collect managed_usage_outbox schema failed: {e}"))?;
+    let columns = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(managed_usage_outbox)")
+            .map_err(|e| format!("inspect managed_usage_outbox schema failed: {e}"))?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("read managed_usage_outbox schema failed: {e}"))?
+            .collect::<Result<HashSet<_>, _>>()
+            .map_err(|e| format!("collect managed_usage_outbox schema failed: {e}"))?;
+        columns
+    };
 
     if !columns.contains("owner_user_id") {
         conn.execute_batch(
