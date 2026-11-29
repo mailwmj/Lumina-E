@@ -106,6 +106,10 @@ struct GenerationJobRecord {
     job_id: String,
     public_model_id: Option<String>,
     route_revision: Option<String>,
+    owner_user_id: Option<String>,
+    key_id: Option<i64>,
+    usage_action: Option<String>,
+    usage_resolution: Option<String>,
     output_scope: Option<String>,
     status: String,
     resumable: bool,
@@ -267,6 +271,10 @@ fn ensure_generation_jobs_table(conn: &Connection) -> Result<(), String> {
         ("recovery_error", "TEXT"),
         ("public_model_id", "TEXT"),
         ("route_revision", "TEXT"),
+        ("owner_user_id", "TEXT"),
+        ("key_id", "INTEGER"),
+        ("usage_action", "TEXT"),
+        ("usage_resolution", "TEXT"),
         ("output_scope", "TEXT"),
         ("error_retryable", "INTEGER"),
     ] {
@@ -375,6 +383,94 @@ fn insert_generation_job(
     )
     .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
     Ok(())
+}
+
+fn save_generation_job_usage_meta(
+    db_path: &Path,
+    job_id: &str,
+    owner_user_id: Option<&str>,
+    key_id: Option<i64>,
+    action: &str,
+    resolution: &str,
+) {
+    let Ok(conn) = open_db_at(db_path) else {
+        return;
+    };
+    let _ = conn.execute(
+        "UPDATE ai_generation_jobs SET owner_user_id = ?1, key_id = ?2, usage_action = ?3, usage_resolution = ?4 WHERE job_id = ?5",
+        params![owner_user_id, key_id, action, resolution, job_id],
+    );
+}
+
+fn upgrade_generation_job_to_queued(
+    db_path: &Path,
+    job_id: &str,
+    external_task_id: &str,
+    external_task_meta_json: Option<&str>,
+) -> Result<(), ManagedError> {
+    if let Some(meta_json) = external_task_meta_json {
+        validate_persisted_task_meta_json(meta_json)?;
+    }
+    let conn = open_db_at(db_path)?;
+    conn.execute(
+        r#"
+        UPDATE ai_generation_jobs
+        SET
+          resumable = 1,
+          external_task_id = ?1,
+          external_task_meta_json = ?2,
+          updated_at = ?3
+        WHERE job_id = ?4 AND status = 'running'
+        "#,
+        params![external_task_id, external_task_meta_json, now_ms(), job_id],
+    )
+    .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
+    Ok(())
+}
+
+fn usage_status_for_submit_error(err: &ManagedError) -> &'static str {
+    if err.code == ManagedErrorCode::UpstreamTimeout
+        || (err.code == ManagedErrorCode::UpstreamError && err.retryable)
+    {
+        "uncertain"
+    } else {
+        "failed"
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_image_usage_and_spawn_flush(
+    db_path: &Path,
+    app: Option<&AppHandle>,
+    job_id: &str,
+    owner_user_id: Option<&str>,
+    key_id: Option<i64>,
+    public_model_id: &str,
+    route_revision: &str,
+    action: &str,
+    resolution: &str,
+    status: &str,
+    upstream_task_id: Option<&str>,
+    error_code: Option<&str>,
+) {
+    let Some(key_id) = key_id else {
+        return;
+    };
+    let item = crate::managed::usage::build_image_usage_event(
+        job_id,
+        key_id,
+        public_model_id,
+        route_revision,
+        action,
+        resolution,
+        status,
+        upstream_task_id,
+        error_code,
+    );
+    crate::managed::usage::enqueue_usage_event(db_path, owner_user_id, &item);
+    if let Some(app_handle) = app {
+        crate::managed::usage::spawn_usage_outbox_flush(app_handle, db_path.to_path_buf());
+    }
 }
 
 fn update_generation_job_terminal_if_running(
@@ -487,6 +583,10 @@ fn get_generation_job(
               job_id,
               public_model_id,
               route_revision,
+              owner_user_id,
+              key_id,
+              usage_action,
+              usage_resolution,
               output_scope,
               status,
               resumable,
@@ -507,23 +607,27 @@ fn get_generation_job(
         .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))?;
 
     let result = stmt.query_row(params![job_id], |row| {
-        let error_retryable_raw: Option<i64> = row.get(10)?;
+        let error_retryable_raw: Option<i64> = row.get(14)?;
         Ok(GenerationJobRecord {
             job_id: row.get(0)?,
             public_model_id: row.get(1)?,
             route_revision: row.get(2)?,
-            output_scope: row.get(3)?,
-            status: row.get(4)?,
-            resumable: row.get::<_, i64>(5)? != 0,
-            external_task_id: row.get(6)?,
-            external_task_meta_json: row.get(7)?,
-            result: row.get(8)?,
-            error: row.get(9)?,
+            owner_user_id: row.get(3)?,
+            key_id: row.get(4)?,
+            usage_action: row.get(5)?,
+            usage_resolution: row.get(6)?,
+            output_scope: row.get(7)?,
+            status: row.get(8)?,
+            resumable: row.get::<_, i64>(9)? != 0,
+            external_task_id: row.get(10)?,
+            external_task_meta_json: row.get(11)?,
+            result: row.get(12)?,
+            error: row.get(13)?,
             error_retryable: error_retryable_raw.map(|v| v != 0),
-            poll_retry_count: row.get::<_, i64>(11)?.clamp(0, i64::from(u32::MAX)) as u32,
-            next_poll_at: row.get(12)?,
-            recovery_requires_manual_requery: row.get::<_, i64>(13)? != 0,
-            recovery_error: row.get(14)?,
+            poll_retry_count: row.get::<_, i64>(15)?.clamp(0, i64::from(u32::MAX)) as u32,
+            next_poll_at: row.get(16)?,
+            recovery_requires_manual_requery: row.get::<_, i64>(17)? != 0,
+            recovery_error: row.get(18)?,
         })
     });
 
@@ -582,9 +686,33 @@ fn finish_job_auth_expired_if_running(
     db_path: &Path,
     job_id: &str,
 ) -> Result<PublicJob, ManagedError> {
+    let prev = get_generation_job(db_path, job_id).ok().flatten();
     let err = ManagedError::retryable(ManagedErrorCode::AuthExpired);
     let updated =
         update_generation_job_terminal_if_running(db_path, job_id, "failed", None, Some(&err))?;
+    if updated {
+        if let Some(rec) = prev {
+            if let (Some(public_model_id), Some(route_revision)) = (
+                rec.public_model_id.as_deref(),
+                rec.route_revision.as_deref(),
+            ) {
+                record_image_usage_and_spawn_flush(
+                    db_path,
+                    None,
+                    rec.job_id.as_str(),
+                    rec.owner_user_id.as_deref(),
+                    rec.key_id,
+                    public_model_id,
+                    route_revision,
+                    rec.usage_action.as_deref().unwrap_or("generate"),
+                    rec.usage_resolution.as_deref().unwrap_or(""),
+                    "uncertain",
+                    rec.external_task_id.as_deref(),
+                    Some(ManagedErrorCode::AuthExpired.as_str()),
+                );
+            }
+        }
+    }
     let fallback = PublicJob {
         job_id: job_id.to_string(),
         status: "failed".to_string(),
@@ -630,6 +758,7 @@ fn public_job_from_record(record: &GenerationJobRecord) -> PublicJob {
 
 fn recover_generation_job_after_transient_poll_failure(
     db_path: &Path,
+    app: Option<&AppHandle>,
     record: &mut GenerationJobRecord,
     err: ManagedError,
 ) -> Result<PublicJob, ManagedError> {
@@ -660,6 +789,27 @@ fn recover_generation_job_after_transient_poll_failure(
     record.next_poll_at = recovery.next_poll_at;
     record.recovery_requires_manual_requery = recovery.requires_manual_requery;
     record.recovery_error = recovery.last_error;
+    if record.recovery_requires_manual_requery {
+        if let (Some(public_model_id), Some(route_revision)) = (
+            record.public_model_id.as_deref(),
+            record.route_revision.as_deref(),
+        ) {
+            record_image_usage_and_spawn_flush(
+                db_path,
+                app,
+                record.job_id.as_str(),
+                record.owner_user_id.as_deref(),
+                record.key_id,
+                public_model_id,
+                route_revision,
+                record.usage_action.as_deref().unwrap_or("generate"),
+                record.usage_resolution.as_deref().unwrap_or(""),
+                "uncertain",
+                record.external_task_id.as_deref(),
+                Some(code_str),
+            );
+        }
+    }
     Ok(public_job_from_record(record))
 }
 
@@ -711,6 +861,14 @@ pub(crate) async fn submit_generate_image_job_with_env(
         "submitting managed image job"
     );
 
+    let owner_user_id = state.session().map(|s| s.account.user_id);
+    let usage_action = if input.reference_images.is_empty() {
+        "generate".to_string()
+    } else {
+        "edit".to_string()
+    };
+    let usage_resolution = input.resolution.clone();
+
     let req = ManagedImageRequest {
         job_id: job_id.clone(),
         prompt: input.prompt,
@@ -735,12 +893,23 @@ pub(crate) async fn submit_generate_image_job_with_env(
                 None,
                 None,
             )?;
+            save_generation_job_usage_meta(
+                &env.db_path,
+                job_id.as_str(),
+                owner_user_id.as_deref(),
+                route.key_id,
+                usage_action.as_str(),
+                usage_resolution.as_str(),
+            );
 
             let spawned_env = env.clone();
             let spawned_job_id = job_id.clone();
             let spawned_public_model_id = snapshot.public_model_id.clone();
             let spawned_scope = input.output_scope.clone();
             let spawned_app = app.clone();
+            let spawned_owner_user_id = owner_user_id.clone();
+            let spawned_action = usage_action.clone();
+            let spawned_resolution = usage_resolution.clone();
             let submitted_epoch = snapshot.epoch;
             let dispatch = tracing::dispatcher::get_default(|d| d.clone());
 
@@ -749,17 +918,27 @@ pub(crate) async fn submit_generate_image_job_with_env(
                 async move {
                     let submit_result = async {
                         let client = build_upstream_client(spawned_env.sync_timeout)?;
-                        match submit_managed_openai_image(&client, &route, &req).await? {
-                            ManagedTaskSubmission::Succeeded(image_source) => Ok(image_source),
-                            ManagedTaskSubmission::Queued(_) => Err(ManagedError::retryable(
-                                ManagedErrorCode::UpstreamError,
-                            )),
-                        }
+                        submit_managed_openai_image(&client, &route, &req).await
                     }
                     .await;
 
                     match submit_result {
-                        Ok(image_source) => {
+                        Ok(ManagedTaskSubmission::Succeeded(image_source)) => {
+                            // Upstream returned a valid image and billed this key; record before local download/cancel checks.
+                            record_image_usage_and_spawn_flush(
+                                &spawned_env.db_path,
+                                spawned_app.as_ref(),
+                                spawned_job_id.as_str(),
+                                spawned_owner_user_id.as_deref(),
+                                route.key_id,
+                                spawned_public_model_id.as_str(),
+                                route.revision.as_str(),
+                                spawned_action.as_str(),
+                                spawned_resolution.as_str(),
+                                "succeeded",
+                                None,
+                                None,
+                            );
                             if !is_job_still_running(&spawned_env.db_path, spawned_job_id.as_str())
                                 .unwrap_or(false)
                             {
@@ -854,7 +1033,48 @@ pub(crate) async fn submit_generate_image_job_with_env(
                                 }
                             }
                         }
+                        Ok(ManagedTaskSubmission::Queued(handle)) => {
+                            record_image_usage_and_spawn_flush(
+                                &spawned_env.db_path,
+                                spawned_app.as_ref(),
+                                spawned_job_id.as_str(),
+                                spawned_owner_user_id.as_deref(),
+                                route.key_id,
+                                spawned_public_model_id.as_str(),
+                                route.revision.as_str(),
+                                spawned_action.as_str(),
+                                spawned_resolution.as_str(),
+                                "uncertain",
+                                Some(handle.task_id.as_str()),
+                                Some("unexpected_async_receipt"),
+                            );
+                            let err = ManagedError::retryable(ManagedErrorCode::UpstreamError);
+                            let _ = update_generation_job_terminal_if_running(
+                                &spawned_env.db_path,
+                                spawned_job_id.as_str(),
+                                "failed",
+                                None,
+                                Some(&err),
+                            );
+                        }
                         Err(err) => {
+                            if err.code != ManagedErrorCode::InvalidInput {
+                                let usage_status = usage_status_for_submit_error(&err);
+                                record_image_usage_and_spawn_flush(
+                                    &spawned_env.db_path,
+                                    spawned_app.as_ref(),
+                                    spawned_job_id.as_str(),
+                                    spawned_owner_user_id.as_deref(),
+                                    route.key_id,
+                                    spawned_public_model_id.as_str(),
+                                    route.revision.as_str(),
+                                    spawned_action.as_str(),
+                                    spawned_resolution.as_str(),
+                                    usage_status,
+                                    None,
+                                    Some(err.code.as_str()),
+                                );
+                            }
                             let _ = update_generation_job_terminal_if_running(
                                 &spawned_env.db_path,
                                 spawned_job_id.as_str(),
@@ -887,19 +1107,119 @@ pub(crate) async fn submit_generate_image_job_with_env(
         Adapter::OpenaiImageAsync | Adapter::GeminiImage => {
             let expected_epoch = snapshot.epoch;
             let client = build_upstream_client(env.async_timeout)?;
-            let submission = match route.adapter {
-                Adapter::OpenaiImageAsync => submit_managed_openai_image(&client, &route, &req).await?,
-                Adapter::GeminiImage => submit_managed_gemini_image(&client, &route, &req).await?,
+            // Persist a running job record BEFORE sending the HTTP request so a mid-flight app
+            // close or crash leaves a recoverable/auditable row instead of silently losing billing.
+            insert_generation_job(
+                &env.db_path,
+                job_id.as_str(),
+                snapshot.public_model_id.as_str(),
+                route.revision.as_str(),
+                output_scope_json.as_str(),
+                "running",
+                false,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            save_generation_job_usage_meta(
+                &env.db_path,
+                job_id.as_str(),
+                owner_user_id.as_deref(),
+                route.key_id,
+                usage_action.as_str(),
+                usage_resolution.as_str(),
+            );
+
+            let submission_result = match route.adapter {
+                Adapter::OpenaiImageAsync => submit_managed_openai_image(&client, &route, &req).await,
+                Adapter::GeminiImage => submit_managed_gemini_image(&client, &route, &req).await,
                 _ => unreachable!(),
+            };
+            let submission = match submission_result {
+                Ok(submission) => submission,
+                Err(err) => {
+                    if err.code != ManagedErrorCode::InvalidInput {
+                        let usage_status = usage_status_for_submit_error(&err);
+                        record_image_usage_and_spawn_flush(
+                            &env.db_path,
+                            app.as_ref(),
+                            job_id.as_str(),
+                            owner_user_id.as_deref(),
+                            route.key_id,
+                            snapshot.public_model_id.as_str(),
+                            route.revision.as_str(),
+                            usage_action.as_str(),
+                            usage_resolution.as_str(),
+                            usage_status,
+                            None,
+                            Some(err.code.as_str()),
+                        );
+                    }
+                    let _ = update_generation_job_terminal_if_running(
+                        &env.db_path,
+                        job_id.as_str(),
+                        "failed",
+                        None,
+                        Some(&err),
+                    );
+                    return Err(err);
+                }
             };
 
             match submission {
                 ManagedTaskSubmission::Queued(handle) => {
                     if let Some(status_path) = handle.status_path.as_deref() {
-                        assert_origin_free_path(status_path)?;
+                        if let Err(err) = assert_origin_free_path(status_path) {
+                            record_image_usage_and_spawn_flush(
+                                &env.db_path,
+                                app.as_ref(),
+                                job_id.as_str(),
+                                owner_user_id.as_deref(),
+                                route.key_id,
+                                snapshot.public_model_id.as_str(),
+                                route.revision.as_str(),
+                                usage_action.as_str(),
+                                usage_resolution.as_str(),
+                                "uncertain",
+                                Some(handle.task_id.as_str()),
+                                Some(err.code.as_str()),
+                            );
+                            let _ = update_generation_job_terminal_if_running(
+                                &env.db_path,
+                                job_id.as_str(),
+                                "failed",
+                                None,
+                                Some(&err),
+                            );
+                            return Err(err);
+                        }
                     }
                     if let Some(result_path) = handle.result_path.as_deref() {
-                        assert_origin_free_path(result_path)?;
+                        if let Err(err) = assert_origin_free_path(result_path) {
+                            record_image_usage_and_spawn_flush(
+                                &env.db_path,
+                                app.as_ref(),
+                                job_id.as_str(),
+                                owner_user_id.as_deref(),
+                                route.key_id,
+                                snapshot.public_model_id.as_str(),
+                                route.revision.as_str(),
+                                usage_action.as_str(),
+                                usage_resolution.as_str(),
+                                "uncertain",
+                                Some(handle.task_id.as_str()),
+                                Some(err.code.as_str()),
+                            );
+                            let _ = update_generation_job_terminal_if_running(
+                                &env.db_path,
+                                job_id.as_str(),
+                                "failed",
+                                None,
+                                Some(&err),
+                            );
+                            return Err(err);
+                        }
                     }
                     let meta = PersistedTaskMeta {
                         status_path: handle.status_path,
@@ -910,24 +1230,40 @@ pub(crate) async fn submit_generate_image_job_with_env(
                     } else {
                         None
                     };
-                    insert_generation_job(
+                    upgrade_generation_job_to_queued(
                         &env.db_path,
                         job_id.as_str(),
-                        snapshot.public_model_id.as_str(),
-                        route.revision.as_str(),
-                        output_scope_json.as_str(),
-                        "running",
-                        true,
-                        Some(handle.task_id.as_str()),
+                        handle.task_id.as_str(),
                         meta_json.as_deref(),
-                        None,
-                        None,
                     )?;
                     Ok(job_id)
                 }
                 ManagedTaskSubmission::Succeeded(image_source) => {
+                    // Upstream already returned an image and billed this key; record before epoch/download checks.
+                    record_image_usage_and_spawn_flush(
+                        &env.db_path,
+                        app.as_ref(),
+                        job_id.as_str(),
+                        owner_user_id.as_deref(),
+                        route.key_id,
+                        snapshot.public_model_id.as_str(),
+                        route.revision.as_str(),
+                        usage_action.as_str(),
+                        usage_resolution.as_str(),
+                        "succeeded",
+                        None,
+                        None,
+                    );
                     if state.epoch() != expected_epoch {
-                        return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                        let auth_err = ManagedError::non_retryable(ManagedErrorCode::AuthExpired);
+                        let _ = update_generation_job_terminal_if_running(
+                            &env.db_path,
+                            job_id.as_str(),
+                            "failed",
+                            None,
+                            Some(&auth_err),
+                        );
+                        return Err(auth_err);
                     }
                     let prepared = match crate::commands::image::download_and_prepare_generated_image(
                         &route,
@@ -939,16 +1275,10 @@ pub(crate) async fn submit_generate_image_job_with_env(
                     {
                         Ok(img) => img,
                         Err(err) => {
-                            let _ = insert_generation_job(
+                            let _ = update_generation_job_terminal_if_running(
                                 &env.db_path,
                                 job_id.as_str(),
-                                snapshot.public_model_id.as_str(),
-                                route.revision.as_str(),
-                                output_scope_json.as_str(),
                                 "failed",
-                                true,
-                                None,
-                                None,
                                 None,
                                 Some(&err),
                             );
@@ -956,10 +1286,33 @@ pub(crate) async fn submit_generate_image_job_with_env(
                         }
                     };
                     if state.epoch() != expected_epoch {
-                        return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                        let auth_err = ManagedError::non_retryable(ManagedErrorCode::AuthExpired);
+                        let _ = update_generation_job_terminal_if_running(
+                            &env.db_path,
+                            job_id.as_str(),
+                            "failed",
+                            None,
+                            Some(&auth_err),
+                        );
+                        return Err(auth_err);
                     }
-                    let output_dir =
-                        resolve_output_dir_for_job(&env, app.as_ref(), &input.output_scope)?;
+                    let output_dir = match resolve_output_dir_for_job(
+                        &env,
+                        app.as_ref(),
+                        &input.output_scope,
+                    ) {
+                        Ok(dir) => dir,
+                        Err(err) => {
+                            let _ = update_generation_job_terminal_if_running(
+                                &env.db_path,
+                                job_id.as_str(),
+                                "failed",
+                                None,
+                                Some(&err),
+                            );
+                            return Err(err);
+                        }
+                    };
                     match crate::commands::image::persist_prepared_generated_image(
                         prepared,
                         output_dir,
@@ -971,36 +1324,31 @@ pub(crate) async fn submit_generate_image_job_with_env(
                         Ok(local_path) => {
                             if state.epoch() != expected_epoch {
                                 let _ = std::fs::remove_file(&local_path);
-                                return Err(ManagedError::non_retryable(
-                                    ManagedErrorCode::AuthExpired,
-                                ));
+                                let auth_err =
+                                    ManagedError::non_retryable(ManagedErrorCode::AuthExpired);
+                                let _ = update_generation_job_terminal_if_running(
+                                    &env.db_path,
+                                    job_id.as_str(),
+                                    "failed",
+                                    None,
+                                    Some(&auth_err),
+                                );
+                                return Err(auth_err);
                             }
-                            insert_generation_job(
+                            let _ = update_generation_job_terminal_if_running(
                                 &env.db_path,
                                 job_id.as_str(),
-                                snapshot.public_model_id.as_str(),
-                                route.revision.as_str(),
-                                output_scope_json.as_str(),
                                 "succeeded",
-                                true,
-                                None,
-                                None,
                                 Some(local_path.as_str()),
                                 None,
                             )?;
                             Ok(job_id)
                         }
                         Err(err) => {
-                            let _ = insert_generation_job(
+                            let _ = update_generation_job_terminal_if_running(
                                 &env.db_path,
                                 job_id.as_str(),
-                                snapshot.public_model_id.as_str(),
-                                route.revision.as_str(),
-                                output_scope_json.as_str(),
                                 "failed",
-                                true,
-                                None,
-                                None,
                                 None,
                                 Some(&err),
                             );
@@ -1061,6 +1409,25 @@ pub(crate) async fn get_generate_image_job_with_env(
         }
 
         let err = ManagedError::retryable(ManagedErrorCode::UpstreamError);
+        if let (Some(public_model_id), Some(route_revision)) = (
+            record.public_model_id.as_deref(),
+            record.route_revision.as_deref(),
+        ) {
+            record_image_usage_and_spawn_flush(
+                &env.db_path,
+                app.as_ref(),
+                record.job_id.as_str(),
+                record.owner_user_id.as_deref(),
+                record.key_id,
+                public_model_id,
+                route_revision,
+                record.usage_action.as_deref().unwrap_or("generate"),
+                record.usage_resolution.as_deref().unwrap_or(""),
+                "uncertain",
+                None,
+                Some("sync_interrupted"),
+            );
+        }
         let updated = update_generation_job_terminal_if_running(
             &env.db_path,
             record.job_id.as_str(),
@@ -1159,6 +1526,20 @@ pub(crate) async fn get_generate_image_job_with_env(
                 code = ManagedErrorCode::RouteChanged.as_str(),
                 "route revision changed during poll"
             );
+            record_image_usage_and_spawn_flush(
+                &env.db_path,
+                app.as_ref(),
+                record.job_id.as_str(),
+                record.owner_user_id.as_deref(),
+                record.key_id,
+                public_model_id.as_str(),
+                route_revision.as_str(),
+                record.usage_action.as_deref().unwrap_or("generate"),
+                record.usage_resolution.as_deref().unwrap_or(""),
+                "uncertain",
+                Some(task_id.as_str()),
+                Some(ManagedErrorCode::RouteChanged.as_str()),
+            );
             let rc_err = ManagedError::non_retryable(ManagedErrorCode::RouteChanged);
             let updated = update_generation_job_terminal_if_running(
                 &env.db_path,
@@ -1185,6 +1566,7 @@ pub(crate) async fn get_generate_image_job_with_env(
         {
             return recover_generation_job_after_transient_poll_failure(
                 &env.db_path,
+                app.as_ref(),
                 &mut record,
                 err,
             );
@@ -1240,6 +1622,21 @@ pub(crate) async fn get_generate_image_job_with_env(
             Ok(public_job_from_record(&record))
         }
         Ok(ManagedTaskPollResult::Succeeded(image_source)) => {
+            // Upstream marked the task succeeded and billed this key; record before epoch/cancel/download checks.
+            record_image_usage_and_spawn_flush(
+                &env.db_path,
+                app.as_ref(),
+                record.job_id.as_str(),
+                record.owner_user_id.as_deref(),
+                record.key_id.or(snapshot.route.key_id),
+                public_model_id.as_str(),
+                route_revision.as_str(),
+                record.usage_action.as_deref().unwrap_or("generate"),
+                record.usage_resolution.as_deref().unwrap_or(""),
+                "succeeded",
+                Some(handle.task_id.as_str()),
+                None,
+            );
             // Pre-download check: verify session epoch and job still running before downloading or writing.
             if state.epoch() != expected_epoch {
                 return defer_job_after_epoch_change(&env.db_path, &mut record);
@@ -1384,6 +1781,20 @@ pub(crate) async fn get_generate_image_job_with_env(
             }
         }
         Ok(ManagedTaskPollResult::Failed(err)) => {
+            record_image_usage_and_spawn_flush(
+                &env.db_path,
+                app.as_ref(),
+                record.job_id.as_str(),
+                record.owner_user_id.as_deref(),
+                record.key_id.or(snapshot.route.key_id),
+                public_model_id.as_str(),
+                route_revision.as_str(),
+                record.usage_action.as_deref().unwrap_or("generate"),
+                record.usage_resolution.as_deref().unwrap_or(""),
+                "failed",
+                Some(handle.task_id.as_str()),
+                Some(err.code.as_str()),
+            );
             let updated = update_generation_job_terminal_if_running(
                 &env.db_path,
                 record.job_id.as_str(),
@@ -1404,10 +1815,27 @@ pub(crate) async fn get_generate_image_job_with_env(
                 current_job_or_fallback(&env.db_path, record.job_id.as_str(), fallback)
             })
         }
-        Err(err) if err.retryable => {
-            recover_generation_job_after_transient_poll_failure(&env.db_path, &mut record, err)
-        }
+        Err(err) if err.retryable => recover_generation_job_after_transient_poll_failure(
+            &env.db_path,
+            app.as_ref(),
+            &mut record,
+            err,
+        ),
         Err(err) => {
+            record_image_usage_and_spawn_flush(
+                &env.db_path,
+                app.as_ref(),
+                record.job_id.as_str(),
+                record.owner_user_id.as_deref(),
+                record.key_id.or(snapshot.route.key_id),
+                public_model_id.as_str(),
+                route_revision.as_str(),
+                record.usage_action.as_deref().unwrap_or("generate"),
+                record.usage_resolution.as_deref().unwrap_or(""),
+                "uncertain",
+                Some(handle.task_id.as_str()),
+                Some(err.code.as_str()),
+            );
             let updated = update_generation_job_terminal_if_running(
                 &env.db_path,
                 record.job_id.as_str(),
@@ -1486,6 +1914,27 @@ pub(crate) async fn cancel_generate_image_job_with_env(
         return Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
     }
 
+    // Local cancellation does not abort upstream execution; record uncertain so billing can be verified.
+    if let (Some(public_model_id), Some(route_revision)) = (
+        record.public_model_id.as_deref(),
+        record.route_revision.as_deref(),
+    ) {
+        record_image_usage_and_spawn_flush(
+            &env.db_path,
+            None,
+            record.job_id.as_str(),
+            record.owner_user_id.as_deref(),
+            record.key_id,
+            public_model_id,
+            route_revision,
+            record.usage_action.as_deref().unwrap_or("generate"),
+            record.usage_resolution.as_deref().unwrap_or(""),
+            "uncertain",
+            record.external_task_id.as_deref(),
+            Some(ManagedErrorCode::Cancelled.as_str()),
+        );
+    }
+
     if let Some(entry) = active_sync_jobs().write().await.remove(job_id.as_str()) {
         entry.abort_handle.abort();
     }
@@ -1530,7 +1979,9 @@ pub async fn cancel_generate_image_job(
     job_id: String,
 ) -> Result<(), ManagedError> {
     let env = JobRuntimeEnv::from_app(&app)?;
-    cancel_generate_image_job_with_env(&env, job_id).await
+    cancel_generate_image_job_with_env(&env, job_id).await?;
+    crate::managed::usage::spawn_usage_outbox_flush(&app, env.db_path);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1577,6 +2028,10 @@ mod tests {
             "recovery_error",
             "public_model_id",
             "route_revision",
+            "owner_user_id",
+            "key_id",
+            "usage_action",
+            "usage_resolution",
             "output_scope",
             "error_retryable",
         ] {
@@ -1593,6 +2048,10 @@ mod tests {
             job_id: "local-job-1".to_string(),
             public_model_id: Some("studio-image-1".to_string()),
             route_revision: Some("rev-1".to_string()),
+            owner_user_id: Some("7".to_string()),
+            key_id: Some(1),
+            usage_action: Some("generate".to_string()),
+            usage_resolution: Some("2K".to_string()),
             output_scope: Some(r#"{"type":"project","project_id":"p1"}"#.to_string()),
             status: "running".to_string(),
             resumable: true,

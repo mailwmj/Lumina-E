@@ -1049,6 +1049,7 @@ mod tests {
     ) -> Route {
         Route {
             revision: "rev-1".to_string(),
+            key_id: Some(1),
             adapter,
             base_url: Url::parse(base_url).unwrap(),
             auth,

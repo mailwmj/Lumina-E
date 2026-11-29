@@ -3790,6 +3790,7 @@ mod tests {
 
         let route = Route {
             revision: "rev-v6".to_string(),
+            key_id: Some(1),
             adapter: Adapter::OpenaiImageAsync,
             base_url: Url::parse(&format!("{}/v1", server.url())).unwrap(),
             auth: AuthType::Bearer,
@@ -3931,6 +3932,7 @@ mod tests {
 
             let route = Route {
                 revision: "rev-r".to_string(),
+                key_id: Some(1),
                 adapter: Adapter::OpenaiImageAsync,
                 base_url: Url::parse(&format!("{}/v1", origin_a.url())).unwrap(),
                 auth,

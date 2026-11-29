@@ -1,7 +1,7 @@
 use crate::managed::secret::Secret;
 use crate::managed::types::{
     Adapter, ControlPlaneErrorEnvelope, ManagedError, ManagedErrorCode, RuntimeConfigResponse,
-    TokensResponse,
+    TokensResponse, UsageReportItem, UsageReportResponse,
 };
 use reqwest::header::{HeaderValue, AUTHORIZATION, CACHE_CONTROL};
 use reqwest::StatusCode;
@@ -433,6 +433,76 @@ impl ControlPlaneClient {
             status = status.as_u16(),
             code = err.code.as_str(),
             "managed runtime_config failed"
+        );
+        Err(AuthedCallError::Managed(err))
+    }
+
+    pub(crate) async fn report_usage(
+        &self,
+        access_token: &Secret,
+        events: &[UsageReportItem],
+    ) -> Result<UsageReportResponse, AuthedCallError> {
+        const EVENT: &str = "managed.control_plane.usage_report";
+        let auth = bearer_header(access_token).map_err(AuthedCallError::Managed)?;
+        #[derive(Serialize)]
+        struct UsageReportBody<'a> {
+            events: &'a [UsageReportItem],
+        }
+        let response = self
+            .http
+            .post(self.endpoint("/usage/report"))
+            .header(AUTHORIZATION, auth)
+            .header(CACHE_CONTROL, HeaderValue::from_static("no-store"))
+            .json(&UsageReportBody { events })
+            .send()
+            .await
+            .map_err(|err| AuthedCallError::Managed(map_transport_error(EVENT, &err)))?;
+
+        let status = response.status();
+        if status.is_success() {
+            info!(
+                event = EVENT,
+                status = status.as_u16(),
+                count = events.len(),
+                "managed usage_report ok"
+            );
+            return response.json::<UsageReportResponse>().await.map_err(|_| {
+                let err = ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable);
+                warn!(
+                    event = EVENT,
+                    status = status.as_u16(),
+                    code = err.code.as_str(),
+                    "managed usage_report decode failed"
+                );
+                AuthedCallError::Managed(err)
+            });
+        }
+
+        if status == StatusCode::UNAUTHORIZED {
+            let _ = read_error_code(response).await;
+            warn!(
+                event = EVENT,
+                status = status.as_u16(),
+                code = ManagedErrorCode::AuthExpired.as_str(),
+                "managed usage_report access unauthorized"
+            );
+            return Err(AuthedCallError::AccessUnauthorized);
+        }
+
+        let wire_code = read_error_code(response).await;
+        let err = match status {
+            StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE => {
+                ManagedError::non_retryable(ManagedErrorCode::InvalidInput)
+            }
+            StatusCode::FORBIDDEN => map_forbidden_code(wire_code.as_deref(), true),
+            StatusCode::TOO_MANY_REQUESTS => ManagedError::retryable(ManagedErrorCode::RateLimited),
+            _ => ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable),
+        };
+        warn!(
+            event = EVENT,
+            status = status.as_u16(),
+            code = err.code.as_str(),
+            "managed usage_report failed"
         );
         Err(AuthedCallError::Managed(err))
     }

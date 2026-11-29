@@ -6,7 +6,7 @@ use crate::managed::session_file::{LoadOutcome, PersistedSession, SessionFileSto
 use crate::managed::types::{
     parse_expires_at, ManagedError, ManagedErrorCode, PublicAccount, PublicModel, PublicSession,
     Route, RouteSnapshot, RuntimeConfigResponse, SessionChangedEvent, SessionChangedReason,
-    TokensResponse,
+    TokensResponse, UsageReportItem, UsageReportResponse,
 };
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
@@ -308,6 +308,80 @@ impl ManagedState {
         };
         self.persist_session_if_epoch(new_epoch, &persisted);
         Ok(public)
+    }
+
+    pub async fn report_usage(
+        &self,
+        events: &[UsageReportItem],
+    ) -> Result<UsageReportResponse, ManagedError> {
+        if events.is_empty() {
+            return Ok(UsageReportResponse {
+                accepted: 0,
+                duplicates: 0,
+                rejected: Vec::new(),
+            });
+        }
+
+        let (start_epoch, mut access, access_expired) = {
+            let guard = self.session.read().expect("managed session lock poisoned");
+            let Some(session) = guard.as_ref() else {
+                return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+            };
+            (
+                self.epoch(),
+                session.access.clone(),
+                session.access_is_expired(),
+            )
+        };
+
+        let mut already_refreshed = false;
+        if access_expired {
+            access = self
+                .single_flight_refresh_tokens(start_epoch, &access)
+                .await?;
+            already_refreshed = true;
+        }
+
+        let response = match self.client.report_usage(&access, events).await {
+            Ok(resp) => Ok(resp),
+            Err(AuthedCallError::AccessUnauthorized) if !already_refreshed => {
+                if self.epoch.load(Ordering::SeqCst) != start_epoch {
+                    return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                }
+                let refreshed_access = self
+                    .single_flight_refresh_tokens(start_epoch, &access)
+                    .await?;
+                if self.epoch.load(Ordering::SeqCst) != start_epoch {
+                    return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
+                }
+                match self.client.report_usage(&refreshed_access, events).await {
+                    Ok(resp) => Ok(resp),
+                    Err(AuthedCallError::AccessUnauthorized) => {
+                        self.clear_session_if_epoch(start_epoch, SessionChangedReason::Expired);
+                        Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired))
+                    }
+                    Err(AuthedCallError::Managed(err)) => Err(err),
+                }
+            }
+            Err(AuthedCallError::AccessUnauthorized) => {
+                self.clear_session_if_epoch(start_epoch, SessionChangedReason::Expired);
+                Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired))
+            }
+            Err(AuthedCallError::Managed(err)) => Err(err),
+        };
+
+        if let Err(ref err) = response {
+            if matches!(
+                err.code,
+                ManagedErrorCode::AccountDisabled
+                    | ManagedErrorCode::EnterpriseSuspended
+                    | ManagedErrorCode::EnterpriseExpired
+            ) {
+                self.clear_session_if_epoch(start_epoch, SessionChangedReason::Disabled);
+            }
+        }
+
+        response
     }
 
     pub async fn logout(&self) -> Result<(), ManagedError> {

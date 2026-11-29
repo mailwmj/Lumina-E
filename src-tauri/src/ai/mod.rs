@@ -181,6 +181,7 @@ mod managed_helpers_tests {
         ] {
             let route = Route {
                 revision: "rev-1".to_string(),
+                key_id: Some(1),
                 adapter: Adapter::OpenaiImageAsync,
                 base_url: Url::parse("https://upstream.invalid/v1").unwrap(),
                 auth,

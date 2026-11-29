@@ -4,13 +4,29 @@ use crate::managed::types::{AgentStreamEvent, ManagedError, PublicModel, PublicS
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
+fn usage_db_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("projects.db"))
+}
+
+fn spawn_usage_outbox_flush(app: &AppHandle) {
+    if let Some(db_path) = usage_db_path(app) {
+        crate::managed::usage::spawn_usage_outbox_flush(app, db_path);
+    }
+}
+
 #[tauri::command]
 pub async fn managed_login(
+    app: AppHandle,
     state: State<'_, ManagedState>,
     username: String,
     password: String,
 ) -> Result<PublicSession, ManagedError> {
-    state.login(&username, &password).await
+    let session = state.login(&username, &password).await?;
+    spawn_usage_outbox_flush(&app);
+    Ok(session)
 }
 
 #[tauri::command]
@@ -23,7 +39,11 @@ pub async fn managed_restore(
             state.set_session_store(SessionFileStore::new(app_data_dir.join(SESSION_FILE_NAME)));
         }
     }
-    state.restore().await
+    let session = state.restore().await?;
+    if session.is_some() {
+        spawn_usage_outbox_flush(&app);
+    }
+    Ok(session)
 }
 
 #[tauri::command]
@@ -34,19 +54,32 @@ pub async fn managed_session(
 }
 
 #[tauri::command]
-pub async fn managed_logout(state: State<'_, ManagedState>) -> Result<(), ManagedError> {
+pub async fn managed_logout(
+    app: AppHandle,
+    state: State<'_, ManagedState>,
+) -> Result<(), ManagedError> {
+    if let Some(db_path) = usage_db_path(&app) {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            crate::managed::usage::flush_usage_outbox(&db_path, &state),
+        )
+        .await;
+    }
     state.logout().await
 }
 
 #[tauri::command]
 pub async fn managed_change_password(
+    app: AppHandle,
     state: State<'_, ManagedState>,
     current_password: String,
     new_password: String,
 ) -> Result<PublicSession, ManagedError> {
-    state
+    let session = state
         .change_password(&current_password, &new_password)
-        .await
+        .await?;
+    spawn_usage_outbox_flush(&app);
+    Ok(session)
 }
 
 #[tauri::command]

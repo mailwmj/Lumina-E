@@ -135,6 +135,7 @@ pub enum AuthType {
 #[derive(Clone)]
 pub struct Route {
     pub revision: String,
+    pub key_id: Option<i64>,
     pub adapter: Adapter,
     pub base_url: Url,
     pub auth: AuthType,
@@ -318,6 +319,8 @@ fn default_request_profile() -> serde_json::Value {
 #[derive(Deserialize)]
 pub(crate) struct RouteWire {
     pub revision: String,
+    #[serde(default)]
+    pub key_id: Option<i64>,
     pub adapter_type: Adapter,
     pub base_url: String,
     pub auth_type: AuthType,
@@ -327,6 +330,37 @@ pub(crate) struct RouteWire {
     pub extra_headers: BTreeMap<String, Secret>,
     #[serde(default = "default_request_profile")]
     pub request_profile: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageReportItem {
+    pub event_id: String,
+    pub key_id: i64,
+    pub public_model_id: String,
+    pub route_revision: String,
+    pub action: String,
+    pub resolution: String,
+    pub status: String,
+    pub billable_units: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    pub occurred_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct UsageReportRejectedItem {
+    pub event_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct UsageReportResponse {
+    pub accepted: u32,
+    pub duplicates: u32,
+    #[serde(default)]
+    pub rejected: Vec<UsageReportRejectedItem>,
 }
 
 impl RuntimeConfigModelWire {
@@ -354,6 +388,7 @@ impl RuntimeConfigModelWire {
 
         let route = Route {
             revision: self.route.revision,
+            key_id: self.route.key_id,
             adapter: self.route.adapter_type,
             base_url,
             auth: self.route.auth_type,

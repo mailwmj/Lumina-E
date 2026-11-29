@@ -405,6 +405,7 @@ mod tests {
     fn make_gemini_route(base_url: &str, api_key: &str) -> Route {
         Route {
             revision: "rev-g1".to_string(),
+            key_id: Some(1),
             adapter: Adapter::GeminiImage,
             base_url: Url::parse(base_url).unwrap(),
             auth: AuthType::XGoogApiKey,
