@@ -11,7 +11,6 @@ import { useCanvasStore } from '@/stores/canvasStore';
 export const MODEL3D_VIEW_ORDER: readonly View3d[] = [
   'front', 'back', 'left', 'right', 'left_front', 'right_front', 'top', 'bottom',
 ] as const;
-export const MODEL3D_MAX_VIEWS = MODEL3D_VIEW_ORDER.length;
 
 const MODEL3D_VIEW_SET = new Set<string>(MODEL3D_VIEW_ORDER);
 const UPLOAD_TARGET_SIZE = { width: 200, height: 200 };

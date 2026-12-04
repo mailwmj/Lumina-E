@@ -91,8 +91,6 @@ const ERROR_I18N_KEYS: Partial<Record<Model3dGenerationRunErrorCode, string>> = 
   SOURCE_NODE_NOT_FOUND: 'model3d.error.retrySourceMissing',
 };
 
-export const isModel3dGenerationNodeInFlight = (sourceNodeId: string) => inFlightSourceIds.has(sourceNodeId);
-
 export function isRelayJobCurrent(nodeId: string, jobId: string): boolean {
   const data = useCanvasStore.getState().nodes.find((n) => n.id === nodeId)?.data as Record<string, unknown> | undefined;
   return data?.relayJobId === jobId && data.isGenerating === true;

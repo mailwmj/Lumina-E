@@ -14,6 +14,7 @@ import {
   getNodeTargetDataTypes,
 } from '@/features/canvas/domain/nodeRegistry';
 import {
+  getBatchConnectMenuNodeTypes,
   isCanvasConnectionValid,
 } from '@/features/canvas/application/canvasConnection';
 import { canvasNodeFactory } from '@/features/canvas/application/canvasServices';
@@ -68,6 +69,13 @@ describe('model3d registry, connectivity, and managed catalog mapping', () => {
     const model3dRecommended = fromSource.filter((type) => getNodeTargetDataTypes(type).includes('model3d'));
     expect(imageRecommended).toContain(CANVAS_NODE_TYPES.model3dGen);
     expect(model3dRecommended).toContain(CANVAS_NODE_TYPES.model3dSplit);
+
+    // Drag-out recommendations: an image source offers 3D model, a 3D result source offers split.
+    const img = createNode(CANVAS_NODE_TYPES.upload, 'menu-img', { x: 0, y: 0 }, { imageUrl: '/p.png' });
+    const res = createNode(CANVAS_NODE_TYPES.model3dResult, 'menu-res');
+    expect(getBatchConnectMenuNodeTypes([img.id], [img])).toContain(CANVAS_NODE_TYPES.model3dGen);
+    expect(getBatchConnectMenuNodeTypes([img.id], [img])).not.toContain(CANVAS_NODE_TYPES.model3dSplit);
+    expect(getBatchConnectMenuNodeTypes([res.id], [res])).toContain(CANVAS_NODE_TYPES.model3dSplit);
 
     const agentCreatable = getAgentCreatableNodeTypes();
     for (const type of [
