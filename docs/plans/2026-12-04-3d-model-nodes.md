@@ -65,7 +65,7 @@
 - **参数**：两列网格，按条件显隐而不是灰掉——白模隐藏全部纹理项；环境光遮蔽只在多视图出现；风格只在文生 3D 出现。只有术语项（严格面数、减少接缝、保留原图光照、环境光遮蔽）带 ⓘ Tooltip，其余不加说明文字。数值用等宽字体。范围、选项与默认值来自 tranapi 下发的模型 `options`。
 - **节点可折叠参数区**（标题行折叠按钮，状态存节点数据），折叠后只剩视图条 + 一行参数摘要，方便大画布排布。
 - **底部**沿用 `NODE_CONTROL_FOOTER_CLASS`：模型、数量（1–3，每个数量一个独立任务与结果节点）、生成。不显示积分。
-- 生成中/失败/续查沿用 `NodeProgressOverlay`、`resolveNodeStatusSurfaceClass`、`NodeInlineError`。
+- **生成中显示在产物节点上，与生图一致**（`ImageNode.tsx:262`）：点生成后立即在右侧按数量创建「3D 结果」占位节点并连线，进度遮罩 `NodeProgressOverlay`、失败态 `resolveNodeStatusSurfaceClass` 与重试/错误报告（`ImageGenerationFailureActions`）都在结果节点上；生成节点只在提交瞬间显示「提交中」，随后恢复可编辑、可再次生成。生成节点自身只承载输入校验错误（`NodeInlineError`）。组件拆分同理。
 
 ### 4.2 「3D 结果」节点 `model3dResult`
 
