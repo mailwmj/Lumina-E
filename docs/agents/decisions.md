@@ -23,3 +23,11 @@
 - 派工路由更新：独立规划师用 `codex gpt-6.2-sol`（`xhigh`），文案顾问用 `agy gemini-4-hydrogen`（`high`），测试与常驻文书/杂项任务均用 `pi tb-ds/deepseek-flash`（`high`）；移除卡片提交强制 `Co-Authored-By` 要求；简单卡不强制评审（仅中/复杂卡或触及核心安全敏感区时评审）。
 - 安装包构建统一使用 GitHub Actions。
 - `Lumina-E` 与 `tranapi` 保持独立维护（各自拥有完整的 `docs/` 与 `docs/agents/`），同时在 `AGENTS.md`、`SPEC.md`、`ARCHITECTURE.md`、`DISPATCH.md` 与 `tracker.md` 建立双向契约锚点，以 `../tranapi/docs/contract.md` 与 `../tranapi/docs/model-profiles.md` 保证客户端与控制面同步演进。
+
+## 2026-12-04 3D 模型与组件拆分节点
+
+- 新增画布节点「3D 模型」与「3D 组件拆分」，上游只接腾讯 TokenHub 的 Hy3D（3D 模型用 3.6，拆分用组件模型）；方案见 `docs/plans/2026-12-04-3d-model-nodes.md`。
+- 交互按 UX 重做：支持多视图（8 视角）、去除背景、自动压缩大图等延伸能力，不照搬 Lumina 现有生图节点的紧凑形态。
+- 3D 与去背景 API 统一托管到 tranapi（服务端中转，上游 Key 不下发客户端）。
+- 用户提供的 TokenHub API Key 只放在 `worktrees/Lumina-E/S0/.env.spike`（0600，gitignore），用于上游实测。
+- 正式实现分工：后端（Rust 与 tranapi）`codex gpt-6.2-sol`；前端 `agy gemini-4-neon`；`pi tb-ds/deepseek-flash` 做独立测试与其余杂项（调研、探针、构建、文书）。评审仍用 `agy gemini-4-carbon`；后端敏感区的独立探针由 deepseek 承担（与 Sol 异族）。
