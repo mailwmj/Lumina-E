@@ -76,6 +76,10 @@ pub struct ManagedState {
     file_lock: std::sync::Mutex<()>,
 }
 
+fn relay_auth_expired() -> ManagedError {
+    ManagedError::non_retryable(ManagedErrorCode::AuthExpired)
+}
+
 impl ManagedState {
     pub fn new() -> Self {
         Self::with_base_url(resolve_control_plane_base_url())
@@ -382,6 +386,74 @@ impl ManagedState {
         }
 
         response
+    }
+
+    pub(crate) fn relay_owner(&self) -> Result<(u64, String), ManagedError> {
+        let guard = self.session.read().expect("managed session lock poisoned");
+        let session = guard.as_ref().ok_or_else(relay_auth_expired)?;
+        Ok((self.epoch(), session.account.user_id.clone()))
+    }
+
+    pub(crate) fn with_relay_session<T>(
+        &self,
+        epoch: u64,
+        owner: &str,
+        commit: impl FnOnce() -> Result<T, ManagedError>,
+    ) -> Result<T, ManagedError> {
+        // Keep login/logout from advancing the epoch during result publication.
+        let guard = self.session.read().expect("managed session lock poisoned");
+        if self.epoch() != epoch || !guard.as_ref().is_some_and(|s| s.account.user_id == owner) {
+            return Err(relay_auth_expired());
+        }
+        commit()
+    }
+
+    pub(crate) async fn relay_call(
+        &self,
+        epoch: u64,
+        owner: &str,
+        method: reqwest::Method,
+        job_path: Option<&str>,
+        body: Option<&serde_json::Value>,
+    ) -> Result<reqwest::Response, ManagedError> {
+        let (mut access, expired) = {
+            let guard = self.session.read().expect("managed session lock poisoned");
+            let session = guard.as_ref().filter(|s| s.account.user_id == owner)
+                .ok_or_else(relay_auth_expired)?;
+            if self.epoch() != epoch {
+                return Err(relay_auth_expired());
+            }
+            (session.access.clone(), session.access_is_expired())
+        };
+        if expired {
+            access = self.single_flight_refresh_tokens(epoch, &access).await?;
+        }
+        self.with_relay_session(epoch, owner, || Ok(()))?;
+        let mut response = self.client.relay(method.clone(), job_path, &access, body).await;
+        if matches!(response, Err(AuthedCallError::AccessUnauthorized)) && !expired {
+            access = self.single_flight_refresh_tokens(epoch, &access).await?;
+            self.with_relay_session(epoch, owner, || Ok(()))?;
+            response = self.client.relay(method, job_path, &access, body).await;
+        }
+        match response {
+            Ok(response) => self.with_relay_session(epoch, owner, || Ok(response)),
+            Err(AuthedCallError::AccessUnauthorized) => {
+                self.clear_session_if_epoch(epoch, SessionChangedReason::Expired);
+                Err(relay_auth_expired())
+            }
+            Err(AuthedCallError::Managed(error)) => {
+                let reason = match error.code {
+                    ManagedErrorCode::PasswordChangeRequired => Some(SessionChangedReason::PasswordChangeRequired),
+                    ManagedErrorCode::AccountDisabled | ManagedErrorCode::EnterpriseExpired
+                    | ManagedErrorCode::EnterpriseSuspended => Some(SessionChangedReason::Disabled),
+                    _ => None,
+                };
+                if let Some(reason) = reason {
+                    self.clear_session_if_epoch(epoch, reason);
+                }
+                Err(error)
+            }
+        }
     }
 
     pub async fn logout(&self) -> Result<(), ManagedError> {
@@ -806,7 +878,9 @@ impl ManagedState {
         let mut routes = HashMap::with_capacity(config.models.len());
         for wire in config.models {
             let (public_model, route) = wire.into_public_and_route()?;
-            routes.insert(public_model.public_model_id.clone(), route);
+            if let Some(route) = route {
+                routes.insert(public_model.public_model_id.clone(), route);
+            }
             models.push(public_model);
         }
         models.sort_by_key(|m| m.sort_order);

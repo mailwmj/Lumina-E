@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -167,10 +167,22 @@ fn collect_image_paths_from_nodes(
             None => continue,
         };
 
-        for key in ["imageUrl", "previewImageUrl", "referenceImageUrl"] {
+        for key in ["imageUrl", "previewImageUrl", "referenceImageUrl", "modelUrl"] {
             if let Some(raw_value) = data.get(key).and_then(|value| value.as_str()) {
                 if let Some(path) = resolve_image_ref(raw_value, image_pool) {
                     paths.insert(path);
+                }
+            }
+        }
+
+        for key in ["extraFiles", "parts"] {
+            if let Some(files) = data.get(key).and_then(|value| value.as_array()) {
+                for file in files {
+                    if let Some(path) = file.get("path").and_then(|value| value.as_str())
+                        .and_then(|path| resolve_image_ref(path, image_pool))
+                    {
+                        paths.insert(path);
+                    }
                 }
             }
         }
@@ -407,9 +419,16 @@ pub async fn upsert_project_record(app: AppHandle, record: ProjectRecord) -> Res
 }
 
 fn upsert_project_record_sync(app: &AppHandle, record: ProjectRecord) -> Result<(), String> {
-    let image_paths = extract_project_image_paths(&record.nodes_json, &record.history_json);
     let _write_guard = lock_project_writes();
     let mut conn = open_db(app)?;
+    if store_project_record(&mut conn, record)? {
+        prune_unreferenced_images(app, &conn)?;
+    }
+    Ok(())
+}
+
+fn store_project_record(conn: &mut Connection, record: ProjectRecord) -> Result<bool, String> {
+    let image_paths = extract_project_image_paths(&record.nodes_json, &record.history_json);
     let tx = conn
         .transaction()
         .map_err(|e| format!("Failed to begin transaction: {}", e))?;
@@ -477,10 +496,7 @@ fn upsert_project_record_sync(app: &AppHandle, record: ProjectRecord) -> Result<
     tx.commit()
         .map_err(|e| format!("Failed to commit upsert transaction: {}", e))?;
 
-    if image_refs_changed {
-        prune_unreferenced_images(app, &conn)?;
-    }
-    Ok(())
+    Ok(image_refs_changed)
 }
 
 #[tauri::command]
@@ -496,8 +512,12 @@ fn create_project_dirs_sync(app: &AppHandle, project_id: String, project_name: S
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app data dir: {}", e))?;
-    let project_base = app_data_dir.join("projects").join(&project_id);
-    for subdir in &["uploads", "outputs/images", "outputs/videos"] {
+    create_project_dirs_at(&app_data_dir, &project_id, &project_name)
+}
+
+fn create_project_dirs_at(app_data_dir: &Path, project_id: &str, project_name: &str) -> Result<(), String> {
+    let project_base = app_data_dir.join("projects").join(project_id);
+    for subdir in ["uploads", "outputs/images", "outputs/videos", "outputs/models"] {
         let dir = project_base.join(subdir);
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Failed to create directory {}: {}", dir.display(), e))?;
@@ -685,5 +705,30 @@ mod tests {
         assert_eq!(paths.len(), 6);
         assert!(paths.contains("node-reference"));
         assert!(paths.contains("frame-reference"));
+    }
+}
+
+#[cfg(test)]
+mod model_reference_tests {
+    use super::*;
+
+    #[test]
+    fn saves_model_references_and_creates_model_output_directory() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        ensure_projects_table(&conn).unwrap();
+        assert!(store_project_record(&mut conn, ProjectRecord {
+            id: "p".into(), name: "Project".into(), created_at: 0, updated_at: 0,
+            node_count: 1, thumbnail_url: None,
+            nodes_json: r#"[{"data":{"modelUrl":"/main.glb","previewImageUrl":"__img_ref__:0","extraFiles":[{"path":"/extra.fbx"}],"parts":[{"path":"/part.glb"}]}}]"#.into(),
+            history_json: r#"{"imagePool":["/preview.png"]}"#.into(),
+            edges_json: "[]".into(), viewport_json: "{}".into(),
+        }).unwrap());
+        assert_eq!(load_project_image_refs(&conn,"p").unwrap(),
+            ["/main.glb","/preview.png","/extra.fbx","/part.glb"].map(str::to_string).into());
+        let root = std::env::temp_dir().join(format!("lumina-project-test-{}", uuid::Uuid::new_v4()));
+        create_project_dirs_at(&root, "p", "Project").unwrap();
+        let exists = root.join("projects/p/outputs/models").is_dir();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(exists);
     }
 }

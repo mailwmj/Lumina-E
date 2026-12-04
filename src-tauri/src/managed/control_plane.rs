@@ -4,7 +4,7 @@ use crate::managed::types::{
     TokensResponse, UsageReportItem, UsageReportResponse,
 };
 use reqwest::header::{HeaderValue, AUTHORIZATION, CACHE_CONTROL};
-use reqwest::StatusCode;
+use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use std::time::Duration;
 use tracing::{info, warn};
@@ -13,6 +13,7 @@ pub const DEFAULT_CONTROL_PLANE_URL: &str = "https://luminae.wmj.lol";
 const CLIENT_API_PREFIX: &str = "/api/v1/client";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const RELAY_SUBMIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Pure resolver for the control plane base URL.
 /// When `is_release` is `true` (corresponding to `cfg!(not(debug_assertions))`),
@@ -133,6 +134,24 @@ fn map_transport_error(event: &'static str, error: &reqwest::Error) -> ManagedEr
         "managed control plane transport error"
     );
     err
+}
+
+pub(crate) fn relay_error(code: Option<&str>) -> ManagedError {
+    use ManagedErrorCode::*;
+    match code {
+        Some("invalid_input") => ManagedError::non_retryable(InvalidInput),
+        Some("input_too_large") => ManagedError::non_retryable(InputTooLarge),
+        Some("queue_full") => ManagedError::retryable(QueueFull),
+        Some("source_expired") => ManagedError::non_retryable(SourceExpired),
+        Some("source_not_found") => ManagedError::non_retryable(SourceNotFound),
+        Some("quota_exceeded") => ManagedError::non_retryable(QuotaExceeded),
+        Some("upstream_rejected") => ManagedError::non_retryable(UpstreamRejected),
+        Some("upstream_failed") => ManagedError::non_retryable(UpstreamFailed),
+        Some("upstream_unavailable") => ManagedError::retryable(UpstreamUnavailable),
+        Some("model_unavailable") => ManagedError::non_retryable(ModelUnavailable),
+        Some("job_not_found") => ManagedError::non_retryable(JobNotFound),
+        _ => ManagedError::retryable(ControlPlaneUnavailable),
+    }
 }
 
 impl ControlPlaneClient {
@@ -435,6 +454,55 @@ impl ControlPlaneClient {
             "managed runtime_config failed"
         );
         Err(AuthedCallError::Managed(err))
+    }
+
+    pub(crate) fn relay_request(
+        &self,
+        method: Method,
+        job_path: Option<&str>,
+        access_token: &Secret,
+        body: Option<&serde_json::Value>,
+    ) -> Result<RequestBuilder, ManagedError> {
+        let url = self.endpoint(&format!("/relay-jobs{}", job_path.unwrap_or_default()));
+        let mut request = self.http.request(method, url)
+            .header(AUTHORIZATION, bearer_header(access_token)?)
+            .header(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if let Some(body) = body {
+            request = request.timeout(RELAY_SUBMIT_TIMEOUT).json(body);
+        }
+        Ok(request)
+    }
+
+    pub(crate) async fn relay(
+        &self,
+        method: Method,
+        job_path: Option<&str>,
+        access_token: &Secret,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Response, AuthedCallError> {
+        const EVENT: &str = "managed.control_plane.relay";
+        let response = self.relay_request(method, job_path, access_token, body)
+            .map_err(AuthedCallError::Managed)?
+            .send().await
+            .map_err(|error| AuthedCallError::Managed(map_transport_error(EVENT, &error)))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(AuthedCallError::AccessUnauthorized);
+        }
+        let code = read_error_code(response).await;
+        let error = match status {
+            StatusCode::FORBIDDEN => map_forbidden_code(code.as_deref(), true),
+            StatusCode::TOO_MANY_REQUESTS => ManagedError::retryable(ManagedErrorCode::RateLimited),
+            StatusCode::PAYLOAD_TOO_LARGE => ManagedError::non_retryable(ManagedErrorCode::InputTooLarge),
+            StatusCode::NOT_FOUND if job_path.is_some() => {
+                ManagedError::non_retryable(ManagedErrorCode::JobNotFound)
+            }
+            _ => relay_error(code.as_deref()),
+        };
+        Err(AuthedCallError::Managed(error))
     }
 
     pub(crate) async fn report_usage(

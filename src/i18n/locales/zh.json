@@ -919,6 +919,14 @@
       "enterprise_expired": "企业服务已过期",
       "weak_password": "新密码强度不足",
       "wrong_password": "当前密码错误",
+      "input_too_large": "输入文件过大",
+      "queue_full": "队列已满，请稍后重试",
+      "source_expired": "源任务已过期",
+      "source_not_found": "找不到源任务",
+      "upstream_rejected": "请求被拒绝",
+      "upstream_failed": "任务失败",
+      "upstream_unavailable": "服务暂时不可用",
+      "job_not_found": "找不到任务",
       "unknown": "操作失败，请稍后重试"
     }
   }

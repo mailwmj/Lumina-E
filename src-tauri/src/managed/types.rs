@@ -29,6 +29,14 @@ pub enum ManagedErrorCode {
     EnterpriseExpired,
     WeakPassword,
     WrongPassword,
+    InputTooLarge,
+    QueueFull,
+    SourceExpired,
+    SourceNotFound,
+    UpstreamRejected,
+    UpstreamFailed,
+    UpstreamUnavailable,
+    JobNotFound,
 }
 
 impl ManagedErrorCode {
@@ -53,6 +61,14 @@ impl ManagedErrorCode {
             Self::EnterpriseExpired => "enterprise_expired",
             Self::WeakPassword => "weak_password",
             Self::WrongPassword => "wrong_password",
+            Self::InputTooLarge => "input_too_large",
+            Self::QueueFull => "queue_full",
+            Self::SourceExpired => "source_expired",
+            Self::SourceNotFound => "source_not_found",
+            Self::UpstreamRejected => "upstream_rejected",
+            Self::UpstreamFailed => "upstream_failed",
+            Self::UpstreamUnavailable => "upstream_unavailable",
+            Self::JobNotFound => "job_not_found",
         }
     }
 }
@@ -118,7 +134,7 @@ impl Adapter {
     }
 
     pub const fn query_value() -> &'static str {
-        "openai_image,openai_image_async,gemini_image,openai_chat"
+        "openai_image,openai_image_async,gemini_image,openai_chat,relay"
     }
 }
 
@@ -212,10 +228,13 @@ pub struct PublicSession {
 pub enum ModelCapability {
     Image,
     Text,
+    Model3d,
+    Model3dSplit,
+    ImageMatting,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct PublicModelOptions {
+pub struct PublicImageModelOptions {
     #[serde(default)]
     pub aspect_ratios: Vec<String>,
     #[serde(default)]
@@ -227,6 +246,37 @@ pub struct PublicModelOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicModel3dOptions {
+    pub inputs: Vec<String>,
+    pub generate_types: Vec<String>,
+    pub face_count: FaceCountOptions,
+    pub styles: Vec<String>,
+    pub tex_resolutions: Vec<String>,
+    pub tex_formats: Vec<String>,
+    pub model_formats: Vec<String>,
+    pub max_outputs: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FaceCountOptions {
+    pub min: u32,
+    pub max: u32,
+    pub default: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmptyModelOptions {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PublicModelOptions {
+    Model3d(PublicModel3dOptions),
+    Empty(EmptyModelOptions),
+    Image(PublicImageModelOptions),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PublicModel {
     pub public_model_id: String,
     pub display_name: String,
@@ -308,8 +358,9 @@ pub(crate) struct RuntimeConfigModelWire {
     #[serde(default)]
     pub reasoning_efforts: Option<Vec<String>>,
     #[serde(default)]
-    pub options: Option<PublicModelOptions>,
-    pub route: RouteWire,
+    pub options: Option<serde_json::Value>,
+    pub delivery: Option<String>,
+    pub route: Option<RouteWire>,
 }
 
 fn default_request_profile() -> serde_json::Value {
@@ -364,14 +415,17 @@ pub struct UsageReportResponse {
 }
 
 impl RuntimeConfigModelWire {
-    pub(crate) fn into_public_and_route(self) -> Result<(PublicModel, Route), ManagedError> {
-        let base_url = Url::parse(&self.route.base_url)
-            .map_err(|_| ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable))?;
-        if base_url.scheme() != "http" && base_url.scheme() != "https" {
-            return Err(ManagedError::retryable(
-                ManagedErrorCode::ControlPlaneUnavailable,
-            ));
-        }
+    pub(crate) fn into_public_and_route(self) -> Result<(PublicModel, Option<Route>), ManagedError> {
+        let unavailable = || ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable);
+        let options = self.options.map(|value| match self.capability {
+            ModelCapability::Model3d => serde_json::from_value(value).map(PublicModelOptions::Model3d),
+            ModelCapability::Model3dSplit | ModelCapability::ImageMatting => {
+                serde_json::from_value(value).map(PublicModelOptions::Empty)
+            }
+            ModelCapability::Image | ModelCapability::Text => {
+                serde_json::from_value(value).map(PublicModelOptions::Image)
+            }
+        }).transpose().map_err(|_| unavailable())?;
 
         let public_model = PublicModel {
             public_model_id: self.public_model_id,
@@ -383,22 +437,31 @@ impl RuntimeConfigModelWire {
             supports_vision: self.supports_vision,
             supports_tools: self.supports_tools,
             reasoning_efforts: self.reasoning_efforts,
-            options: self.options,
+            options,
         };
 
+        if self.delivery.as_deref() == Some("relay") {
+            return Ok((public_model, None));
+        }
+
+        let route = self.route.ok_or_else(unavailable)?;
+        let base_url = Url::parse(&route.base_url).map_err(|_| unavailable())?;
+        if !matches!(base_url.scheme(), "http" | "https") {
+            return Err(unavailable());
+        }
         let route = Route {
-            revision: self.route.revision,
-            key_id: self.route.key_id,
-            adapter: self.route.adapter_type,
+            revision: route.revision,
+            key_id: route.key_id,
+            adapter: route.adapter_type,
             base_url,
-            auth: self.route.auth_type,
-            api_key: self.route.api_key,
-            upstream_model_id: self.route.upstream_model_id,
-            extra_headers: self.route.extra_headers.into_iter().collect(),
-            request_profile: self.route.request_profile,
+            auth: route.auth_type,
+            api_key: route.api_key,
+            upstream_model_id: route.upstream_model_id,
+            extra_headers: route.extra_headers.into_iter().collect(),
+            request_profile: route.request_profile,
         };
 
-        Ok((public_model, route))
+        Ok((public_model, Some(route)))
     }
 }
 
@@ -503,7 +566,7 @@ mod tests {
             }
         }
 
-        let route_debug = format!("{:?}", route);
+        let route_debug = format!("{:?}", route.unwrap());
         assert!(!route_debug.contains(sentinel_key));
         assert!(!route_debug.contains(sentinel_header));
         assert!(route_debug.contains("rev-1"));
@@ -533,6 +596,7 @@ mod tests {
         });
         let wire: RuntimeConfigModelWire = serde_json::from_value(raw_runtime_model).unwrap();
         let (_, route) = wire.into_public_and_route().unwrap();
+        let route = route.unwrap();
         let snapshot = RouteSnapshot {
             route: route.clone(),
             public_model_id: "studio-image-pro".to_string(),

@@ -41,7 +41,7 @@ fn active_sync_jobs() -> &'static Arc<RwLock<HashMap<String, ActiveSyncJob>>> {
     ACTIVE_SYNC_JOBS.get_or_init(|| Arc::new(RwLock::new(HashMap::new())))
 }
 
-fn job_poll_lock(job_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+pub(crate) fn job_poll_lock(job_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     static JOB_POLL_LOCKS: std::sync::OnceLock<
         Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     > = std::sync::OnceLock::new();
@@ -134,7 +134,7 @@ pub(crate) struct JobRuntimeEnv {
 }
 
 impl JobRuntimeEnv {
-    fn from_app(app: &AppHandle) -> Result<Self, ManagedError> {
+    pub(crate) fn from_app(app: &AppHandle) -> Result<Self, ManagedError> {
         let app_data_dir = app
             .path()
             .app_data_dir()
@@ -182,7 +182,7 @@ impl JobRuntimeEnv {
     }
 }
 
-fn validate_project_id(project_id: &str) -> Result<(), ManagedError> {
+pub(crate) fn validate_project_id(project_id: &str) -> Result<(), ManagedError> {
     if project_id.is_empty()
         || project_id.len() > 128
         || !project_id
@@ -216,7 +216,7 @@ fn validate_output_scope(scope: &OutputScope) -> Result<(), ManagedError> {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -232,6 +232,8 @@ fn ensure_generation_jobs_table(conn: &Connection) -> Result<(), String> {
           public_model_id TEXT,
           route_revision TEXT,
           output_scope TEXT,
+          job_kind TEXT NOT NULL DEFAULT 'image',
+          owner_user_id TEXT,
           status TEXT NOT NULL,
           resumable INTEGER NOT NULL DEFAULT 0,
           external_task_id TEXT,
@@ -271,6 +273,7 @@ fn ensure_generation_jobs_table(conn: &Connection) -> Result<(), String> {
         ("recovery_error", "TEXT"),
         ("public_model_id", "TEXT"),
         ("route_revision", "TEXT"),
+        ("job_kind", "TEXT NOT NULL DEFAULT 'image'"),
         ("owner_user_id", "TEXT"),
         ("key_id", "INTEGER"),
         ("usage_action", "TEXT"),
@@ -289,7 +292,7 @@ fn ensure_generation_jobs_table(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn open_db_at(db_path: &Path) -> Result<Connection, ManagedError> {
+pub(crate) fn open_db_at(db_path: &Path) -> Result<Connection, ManagedError> {
     if let Some(parent) = db_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -600,7 +603,7 @@ fn get_generation_job(
               recovery_requires_manual_requery,
               recovery_error
             FROM ai_generation_jobs
-            WHERE job_id = ?1
+            WHERE job_id = ?1 AND job_kind = 'image'
             LIMIT 1
             "#,
         )
@@ -642,8 +645,14 @@ fn is_terminal_status(status: &str) -> bool {
     matches!(status, "succeeded" | "failed" | "cancelled")
 }
 
-fn is_job_still_running(db_path: &Path, job_id: &str) -> Result<bool, ManagedError> {
-    Ok(get_generation_job(db_path, job_id)?.is_some_and(|record| record.status == "running"))
+pub(crate) fn is_job_still_running(db_path: &Path, job_id: &str) -> Result<bool, ManagedError> {
+    open_db_at(db_path)?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM ai_generation_jobs WHERE job_id = ?1 AND status = 'running')",
+            [job_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::UpstreamError))
 }
 
 fn current_job_or_fallback(db_path: &Path, job_id: &str, fallback: PublicJob) -> PublicJob {
