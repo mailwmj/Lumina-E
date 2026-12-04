@@ -93,6 +93,7 @@ async function run() {
     });
     await shot('scene-E-dark.png', '?scene=E&theme=dark');
     await shot('scene-F-dark.png', '?scene=F&theme=dark');
+    await shot('scene-F-splitting-dark.png', '?scene=F&theme=dark&split=splitting');
     await shot('scene-F-viewer-dark.png', '?scene=F&theme=dark', (p) => p.getByRole('button', { name: '查看' }).click());
     await shot('scene-C-light.png', '?scene=C&theme=light');
     await shot('scene-F-light.png', '?scene=F&theme=light');

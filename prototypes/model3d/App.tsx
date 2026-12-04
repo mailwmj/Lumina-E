@@ -16,6 +16,7 @@ interface SceneState {
   paramsCollapsed: boolean; modelName: string; outputCount: number;
   leftImages: DemoImageNodeData[]; mattedAdded: boolean;
 }
+type SplitStage = 'before' | 'splitting' | 'done';
 
 const mkView = (id: string, label: string, src: string, cutoutSrc: string, transparent: boolean): ViewSlotItem =>
   ({ sourceNodeId: id, label, src, cutoutSrc, transparent });
@@ -63,28 +64,31 @@ function createInitialScene(scene: ScenarioId): SceneState {
   };
 }
 
-const RUNNING_VIEWS: ViewSlotsMap = {
-  front: mkView('r-1', '正视', ASSETS.frontCutout, ASSETS.frontCutout, true),
-  back: mkView('r-2', '后视', ASSETS.backCutout, ASSETS.backCutout, true),
-  left: mkView('r-3', '左视', ASSETS.leftCutout, ASSETS.leftCutout, true),
-  right: mkView('r-4', '右视', ASSETS.rightCutout, ASSETS.rightCutout, true),
-};
+function createSceneERunNode(): SceneState {
+  return {
+    views: {
+      front: mkView('er-1', '正视', ASSETS.frontCutout, ASSETS.frontCutout, true),
+      back: mkView('er-2', '后视', ASSETS.backCutout, ASSETS.backCutout, true),
+      left: mkView('er-3', '左视', ASSETS.leftCutout, ASSETS.leftCutout, true),
+      right: mkView('er-4', '右视', ASSETS.rightCutout, ASSETS.rightCutout, true),
+    },
+    prompt: '', style: '无',
+    params: { ...DEFAULT_MODEL3D_PARAMS, faceCount: 1000000, aoStrength: 0.3 },
+    paramsCollapsed: false, modelName: '3D 标准版', outputCount: 2, leftImages: [], mattedAdded: false,
+  };
+}
 
 const bezier = (x1: number, y1: number, x2: number, y2: number) => {
   const dx = Math.max(48, Math.abs(x2 - x1) * 0.5);
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 };
-const noop = () => undefined;
-const NOOP_GEN_HANDLERS = {
-  onPromptChange: noop, onStyleChange: noop, onParamsChange: noop, onToggleParamsCollapse: noop,
-  onModelChange: noop, onCountChange: noop, onRemoveAllBackgrounds: noop, onRemoveSlotBackground: noop,
-  onLocateSource: noop, onRemoveSlot: noop, onSwapSlots: noop, onPickFromCanvas: noop, onLocalUpload: noop,
-};
 
 function parseInit() {
   const sp = new URLSearchParams(window.location.search);
   const s = sp.get('scene')?.toUpperCase() as ScenarioId | undefined;
-  return { scene: (s && SCENARIOS.some((x) => x.id === s) ? s : 'C') as ScenarioId, dark: sp.get('theme') !== 'light' };
+  const rawSplit = sp.get('split');
+  const splitStage: SplitStage = rawSplit === 'before' || rawSplit === 'splitting' ? rawSplit : 'done';
+  return { scene: (s && SCENARIOS.some((x) => x.id === s) ? s : 'C') as ScenarioId, dark: sp.get('theme') !== 'light', splitStage };
 }
 
 export function App() {
@@ -92,11 +96,17 @@ export function App() {
   const [scene, setScene] = useState<ScenarioId>(init.scene);
   const [isDark, setIsDark] = useState(init.dark);
   const [state, setState] = useState<SceneState>(() => createInitialScene(init.scene));
+  const [eRunState, setERunState] = useState<SceneState>(createSceneERunNode);
+  const [eSubmitting, setESubmitting] = useState(false);
+  const [eFailedRetried, setEFailedRetried] = useState(false);
+  const [mainSubmitting, setMainSubmitting] = useState(false);
+  const [mainPendingCount, setMainPendingCount] = useState(0);
   const [locatedId, setLocatedId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [fSel, setFSel] = useState<'result' | 'split' | 'splitResult'>('result');
+  const [splitStage, setSplitStage] = useState<SplitStage>(init.splitStage);
   const [splitModel, setSplitModel] = useState('组件拆分 标准版');
-  const [isSplitting, setIsSplitting] = useState(false);
+  const [splitSubmitting, setSplitSubmitting] = useState(false);
   const [chatAdded, setChatAdded] = useState<Record<string, boolean>>({});
   const [viewer, setViewer] = useState({ open: false, title: 'model-a7f2c1-parts.glb', previewSrc: ASSETS.resultSplit });
   const [bgConfirmOpen, setBgConfirmOpen] = useState(false);
@@ -109,7 +119,9 @@ export function App() {
     window.setTimeout(() => setToast((p) => (p === msg ? null : p)), 2400);
   };
   const switchScene = (next: ScenarioId) => {
-    setScene(next); setState(createInitialScene(next)); setLocatedId(null); setFSel('result');
+    setScene(next); setState(createInitialScene(next)); setERunState(createSceneERunNode());
+    setEFailedRetried(false); setMainPendingCount(0); setMainSubmitting(false); setESubmitting(false);
+    setLocatedId(null); setFSel('result'); setSplitStage('done');
     setViewer((p) => ({ ...p, open: false })); setBgConfirmOpen(false); setBgConfirmed(false);
   };
   const handleLocate = (id: string) => {
@@ -162,33 +174,30 @@ export function App() {
     showToast('已批量去除所有未透明视角的背景');
   };
 
-  const genHandlers = {
-    onPromptChange: (prompt: string) => setState((p) => ({ ...p, prompt })),
-    onStyleChange: (style: StyleOption) => setState((p) => ({ ...p, style })),
-    onParamsChange: (patch: Partial<Model3DParams>) => setState((p) => ({ ...p, params: { ...p.params, ...patch } })),
-    onToggleParamsCollapse: () => setState((p) => ({ ...p, paramsCollapsed: !p.paramsCollapsed })),
-    onModelChange: (modelName: string) => setState((p) => ({ ...p, modelName })),
-    onCountChange: (outputCount: number) => setState((p) => ({ ...p, outputCount })),
-    onRemoveAllBackgrounds: removeAllBg,
-    onRemoveSlotBackground: removeSlotBg,
+  const makeGenHandlers = (setter: React.Dispatch<React.SetStateAction<SceneState>>, isMain: boolean) => ({
+    onPromptChange: (prompt: string) => setter((p) => ({ ...p, prompt })),
+    onStyleChange: (style: StyleOption) => setter((p) => ({ ...p, style })),
+    onParamsChange: (patch: Partial<Model3DParams>) => setter((p) => ({ ...p, params: { ...p.params, ...patch } })),
+    onToggleParamsCollapse: () => setter((p) => ({ ...p, paramsCollapsed: !p.paramsCollapsed })),
+    onModelChange: (modelName: string) => setter((p) => ({ ...p, modelName })),
+    onCountChange: (outputCount: number) => setter((p) => ({ ...p, outputCount })),
+    onRemoveAllBackgrounds: isMain ? removeAllBg : () => undefined,
+    onRemoveSlotBackground: isMain ? removeSlotBg : () => undefined,
     onLocateSource: handleLocate,
-    onRemoveSlot: (slot: ViewSlotKey) => setState((p) => { const next = { ...p.views }; delete next[slot]; return { ...p, views: next }; }),
-    onSwapSlots: (a: ViewSlotKey, b: ViewSlotKey) => setState((p) => {
-      const next = { ...p.views };
-      const va = next[a]; const vb = next[b];
-      va ? (next[b] = va) : delete next[b];
-      vb ? (next[a] = vb) : delete next[a];
+    onRemoveSlot: (slot: ViewSlotKey) => setter((p) => { const next = { ...p.views }; delete next[slot]; return { ...p, views: next }; }),
+    onSwapSlots: (a: ViewSlotKey, b: ViewSlotKey) => setter((p) => {
+      const next = { ...p.views }; const va = next[a]; const vb = next[b];
+      va ? (next[b] = va) : delete next[b]; vb ? (next[a] = vb) : delete next[a];
       return { ...p, views: next };
     }),
     onPickFromCanvas: (slot: ViewSlotKey, opt: CanvasPickOption) =>
-      setState((p) => ({ ...p, views: { ...p.views, [slot]: mkView(opt.id, opt.label, opt.src, opt.cutoutSrc, opt.transparent) } })),
+      setter((p) => ({ ...p, views: { ...p.views, [slot]: mkView(opt.id, opt.label, opt.src, opt.cutoutSrc, opt.transparent) } })),
     onLocalUpload: (slot: ViewSlotKey) => {
-      setState((p) => ({ ...p, views: { ...p.views, [slot]: mkView(`up-${slot}`, '本地上传', ASSETS.frontCutout, ASSETS.frontCutout, true) } }));
+      setter((p) => ({ ...p, views: { ...p.views, [slot]: mkView(`up-${slot}`, '本地上传', ASSETS.frontCutout, ASSETS.frontCutout, true) } }));
       showToast('已从本地上传并自动连线到视图槽');
     },
-  };
+  });
 
-  // Left node placements & SVG edges
   const leftNodes: { node: DemoImageNodeData; left: number; top: number; size: number }[] = [];
   if (scene === 'B') {
     if (!state.mattedAdded && state.leftImages[0]) leftNodes.push({ node: state.leftImages[0], left: 72, top: 360, size: 176 });
@@ -201,22 +210,42 @@ export function App() {
 
   const genLeft = scene === 'A' ? 190 : scene === 'C' ? 340 : 348;
   const resLeft = scene === 'A' ? 840 : scene === 'C' ? 976 : 980;
-  const edges: { id: string; d: string; active?: boolean; subtle?: boolean }[] = [];
+  const stageHeight = scene === 'E' ? 800 : 720;
+
+  const edges: { id: string; d: string; active?: boolean; processing?: boolean; subtle?: boolean }[] = [];
   if (scene === 'A' || scene === 'B' || scene === 'C' || scene === 'D') {
     const connected = new Set(Object.values(state.views).filter(Boolean).map((v) => v!.sourceNodeId));
     if (scene === 'B' && state.mattedAdded) edges.push({ id: 'b-chain', d: 'M 206 307 L 206 403', subtle: true });
     leftNodes.forEach(({ node, left, top, size }) => {
       if (connected.has(node.id)) edges.push({ id: `in-${node.id}`, d: bezier(left + size, top, genLeft, 360), active: true });
     });
-    edges.push({ id: 'gen-res', d: bezier(genLeft + 560, 360, resLeft, 360), active: true });
+    if (mainPendingCount > 1) {
+      const ys = mainPendingCount === 2 ? [252, 468] : [164, 360, 556];
+      ys.forEach((y, i) => edges.push({ id: `gen-res-${i}`, d: bezier(genLeft + 560, 360, resLeft, y), processing: true }));
+    } else {
+      edges.push({ id: 'gen-res', d: bezier(genLeft + 560, 360, resLeft, 360), active: true, processing: mainPendingCount === 1 });
+    }
+  } else if (scene === 'E') {
+    edges.push({ id: 'e-gen-1', d: bezier(596, 586, 696, 472), processing: true });
+    edges.push({ id: 'e-gen-2', d: bezier(596, 586, 696, 700), processing: true });
+    edges.push({ id: 'e-gen-fail', d: 'M 596 586 L 976 586', active: true, processing: eFailedRetried });
   } else if (scene === 'F') {
     edges.push({ id: 'f-1', d: bezier(420, 360, 508, 360), active: fSel === 'result' || fSel === 'split' });
-    edges.push({ id: 'f-2', d: bezier(772, 360, 860, 360), active: fSel === 'split' || fSel === 'splitResult' });
+    if (splitStage !== 'before') {
+      edges.push({ id: 'f-2', d: bezier(772, 360, 860, 360), active: fSel === 'split' || fSel === 'splitResult', processing: splitStage === 'splitting' });
+    }
   }
 
   const isClay = state.params.generateType === 'geometry';
   const opaqueCount = Object.values(state.views).filter((v) => v && !v.transparent).length;
-  const triggerGenerate = () => showToast(`已提交 ${state.outputCount} 个 3D 生成任务（原型示意）`);
+  const triggerGenerate = () => {
+    setMainSubmitting(true);
+    window.setTimeout(() => {
+      setMainSubmitting(false);
+      setMainPendingCount(state.outputCount);
+      showToast(`已提交 ${state.outputCount} 个 3D 任务，右侧已创建占位结果节点`);
+    }, 360);
+  };
   const handleGenerateClick = () => {
     if (opaqueCount > 0 && !bgConfirmed) setBgConfirmOpen(true);
     else triggerGenerate();
@@ -260,10 +289,16 @@ export function App() {
       <main className="canvas-surface relative flex flex-1 items-center justify-center overflow-auto">
         <div aria-hidden="true" className="canvas-grid-background" style={{ '--canvas-grid-size': '28px', '--canvas-grid-x': '0px', '--canvas-grid-y': '0px' } as React.CSSProperties} />
 
-        <div className="relative z-10 h-[720px] w-[1280px] shrink-0">
-          <svg aria-hidden="true" width={1280} height={720} viewBox="0 0 1280 720" className="pointer-events-none absolute inset-0 overflow-visible">
+        <div className="relative z-10 w-[1280px] shrink-0" style={{ height: stageHeight }}>
+          <svg aria-hidden="true" width={1280} height={stageHeight} viewBox={`0 0 1280 ${stageHeight}`} className="pointer-events-none absolute inset-0 overflow-visible">
             {edges.map((e) => (
-              <path key={e.id} d={e.d} fill="none" strokeLinecap="round" stroke={e.subtle ? 'rgb(var(--edge-rgb) / 0.45)' : e.active ? 'rgb(var(--edge-rgb) / 0.92)' : 'rgb(var(--edge-rgb) / 0.65)'} strokeWidth={e.active ? 2.1 : 1.8} strokeDasharray={e.subtle ? '4 5' : '6 5'} />
+              <path
+                key={e.id} d={e.d} fill="none" strokeLinecap="round"
+                className={e.processing ? 'canvas-processing-edge__flow' : undefined}
+                stroke={e.subtle ? 'rgb(var(--edge-rgb) / 0.45)' : e.processing ? 'rgb(var(--edge-rgb) / 0.96)' : e.active ? 'rgb(var(--edge-rgb) / 0.92)' : 'rgb(var(--edge-rgb) / 0.65)'}
+                strokeWidth={e.processing ? 2.2 : e.active ? 2.1 : 1.8}
+                strokeDasharray={e.subtle ? '4 5' : e.processing ? '8 10' : '6 5'}
+              />
             ))}
           </svg>
 
@@ -275,31 +310,60 @@ export function App() {
                 </div>
               ))}
               <div className="absolute" style={{ left: genLeft, top: 360, transform: 'translateY(-50%)' }}>
-                <Model3DGenNode selected {...state} {...genHandlers} onGenerate={handleGenerateClick} />
+                <Model3DGenNode selected {...state} isSubmitting={mainSubmitting} {...makeGenHandlers(setState, true)} onGenerate={handleGenerateClick} />
               </div>
-              <div className="absolute" style={{ left: resLeft, top: 360, transform: 'translateY(-50%)' }}>
-                <Model3DResultNode
-                  title="3D 模型结果" previewSrc={isClay ? ASSETS.resultClay : ASSETS.resultTextured}
-                  metadataText={`${isClay ? 'model-b3e910' : 'model-a7f2c1'}.${state.params.modelFormat.toLowerCase()} · ${isClay ? '白模 · ' : ''}${state.params.faceCount} 面`}
-                  extraFormat={state.params.modelFormat} showRightHandle={false}
-                  onView={() => setViewer({ open: true, title: isClay ? 'model-b3e910.glb' : 'model-a7f2c1.glb', previewSrc: isClay ? ASSETS.resultClay : ASSETS.resultTextured })}
-                  onDownloadNotice={showToast}
-                />
-              </div>
+              {mainPendingCount > 0 ? (
+                (mainPendingCount === 1 ? [360] : mainPendingCount === 2 ? [252, 468] : [164, 360, 556]).map((y, idx) => (
+                  <div key={idx} className="absolute" style={{ left: resLeft, top: y, transform: 'translateY(-50%)' }}>
+                    <Model3DResultNode
+                      title={`3D 模型结果 #${idx + 1}`} status="generating"
+                      progress={idx === 0 ? 0.62 : idx === 1 ? 0.34 : 0.18}
+                      width={mainPendingCount === 1 ? 264 : 216} height={mainPendingCount === 1 ? 264 : 186}
+                      showRightHandle={false}
+                    />
+                  </div>
+                ))
+              ) : (
+                <div className="absolute" style={{ left: resLeft, top: 360, transform: 'translateY(-50%)' }}>
+                  <Model3DResultNode
+                    title="3D 模型结果" previewSrc={isClay ? ASSETS.resultClay : ASSETS.resultTextured}
+                    metadataText={`${isClay ? 'model-b3e910' : 'model-a7f2c1'}.${state.params.modelFormat.toLowerCase()} · ${isClay ? '白模 · ' : ''}${state.params.faceCount} 面`}
+                    extraFormat={state.params.modelFormat} showRightHandle={false}
+                    onView={() => setViewer({ open: true, title: isClay ? 'model-b3e910.glb' : 'model-a7f2c1.glb', previewSrc: isClay ? ASSETS.resultClay : ASSETS.resultTextured })}
+                    onDownloadNotice={showToast}
+                  />
+                </div>
+              )}
             </>
           )}
 
           {scene === 'E' && (
             <>
-              <div className="absolute" style={{ left: 52, top: 360, transform: 'translateY(-50%)' }}>
-                <Model3DGenNode selected {...state} {...genHandlers} />
+              <div className="absolute" style={{ left: 36, top: 184, transform: 'translateY(-50%)' }}>
+                <Model3DGenNode selected {...state} {...makeGenHandlers(setState, true)} />
               </div>
-              <div className="absolute" style={{ left: 668, top: 360, transform: 'translateY(-50%)' }}>
+              <div className="absolute" style={{ left: 36, top: 586, transform: 'translateY(-50%)' }}>
                 <Model3DGenNode
-                  views={RUNNING_VIEWS} prompt="" style="无"
-                  params={{ ...DEFAULT_MODEL3D_PARAMS, faceCount: 1000000, aoStrength: 0.3 }}
-                  paramsCollapsed={false} modelName="3D 标准版" outputCount={1} isRunning runningProgress={0.64}
-                  {...NOOP_GEN_HANDLERS}
+                  {...eRunState} isSubmitting={eSubmitting} {...makeGenHandlers(setERunState, false)}
+                  onGenerate={() => {
+                    setESubmitting(true);
+                    window.setTimeout(() => { setESubmitting(false); showToast('已提交 2 个 3D 任务，节点保持可编辑'); }, 360);
+                  }}
+                />
+              </div>
+              <div className="absolute" style={{ left: 696, top: 472, transform: 'translateY(-50%)' }}>
+                <Model3DResultNode title="3D 结果 #1" status="generating" progress={0.68} width={236} height={198} showRightHandle={false} />
+              </div>
+              <div className="absolute" style={{ left: 696, top: 700, transform: 'translateY(-50%)' }}>
+                <Model3DResultNode title="3D 结果 #2" status="generating" progress={0.32} width={236} height={198} showRightHandle={false} />
+              </div>
+              <div className="absolute" style={{ left: 976, top: 586, transform: 'translateY(-50%)' }}>
+                <Model3DResultNode
+                  title="3D 结果 #3" status={eFailedRetried ? 'generating' : 'failed'} progress={0.24}
+                  width={260} height={222} showRightHandle={false}
+                  errorMessage="当前队列繁忙导致任务超时，请稍后重试（错误码：generation_timeout）。"
+                  onRetry={() => { setEFailedRetried(true); showToast('已重新提交失败的 3D 任务'); }}
+                  onErrorDetails={() => showToast('错误码：generation_timeout（已复制到报告）')}
                 />
               </div>
             </>
@@ -307,6 +371,20 @@ export function App() {
 
           {scene === 'F' && (
             <>
+              <div className="absolute left-1/2 top-6 z-20 -translate-x-1/2">
+                <div role="radiogroup" aria-label="拆分状态切换" className={SEGMENTED_GROUP_CLASS}>
+                  {([{ id: 'before', label: '拆分前' }, { id: 'splitting', label: '拆分中' }, { id: 'done', label: '拆分完成' }] as { id: SplitStage; label: string }[]).map((st) => (
+                    <button
+                      key={st.id} type="button" role="radio" aria-checked={splitStage === st.id} data-split-stage={st.id}
+                      onClick={() => setSplitStage(st.id)}
+                      className={`h-6 rounded-[7px] px-3 text-[11px] font-medium transition-colors ${splitStage === st.id ? OPTION_ACTIVE_CLASS : OPTION_IDLE_CLASS}`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="absolute" style={{ left: 156, top: 360, transform: 'translateY(-50%)' }}>
                 <Model3DResultNode
                   title="3D 结果" previewSrc={ASSETS.resultTextured} selected={fSel === 'result'}
@@ -319,23 +397,30 @@ export function App() {
               </div>
               <div className="absolute" style={{ left: 508, top: 360, transform: 'translateY(-50%)' }}>
                 <Model3DSplitNode
-                  previewSrc={ASSETS.resultTextured} selected={fSel === 'split'} modelName={splitModel} isSplitting={isSplitting}
+                  previewSrc={ASSETS.resultTextured} selected={fSel === 'split'} modelName={splitModel} isSubmitting={splitSubmitting}
                   onSelect={() => setFSel('split')} onModelChange={setSplitModel}
                   onRunSplit={() => {
-                    setIsSplitting(true);
-                    window.setTimeout(() => { setIsSplitting(false); setFSel('splitResult'); showToast('组件拆分完成：已产出 6 个部件'); }, 700);
+                    setSplitSubmitting(true);
+                    window.setTimeout(() => { setSplitSubmitting(false); setSplitStage('splitting'); showToast('已提交组件拆分任务，右侧已创建占位结果节点'); }, 360);
                   }}
                 />
               </div>
-              <div className="absolute" style={{ left: 860, top: 360, transform: 'translateY(-50%)' }}>
-                <Model3DResultNode
-                  title="拆分结果" previewSrc={ASSETS.resultSplit} selected={fSel === 'splitResult'} partCount={6}
-                  metadataText="model-a7f2c1-parts.glb · 6 个部件" addedToChat={Boolean(chatAdded.splitResult)} showRightHandle={false}
-                  onSelect={() => setFSel('splitResult')}
-                  onView={() => setViewer({ open: true, title: 'model-a7f2c1-parts.glb', previewSrc: ASSETS.resultSplit })}
-                  onToggleChat={() => setChatAdded((p) => ({ ...p, splitResult: true }))} onDownloadNotice={showToast}
-                />
-              </div>
+              {splitStage === 'splitting' && (
+                <div className="absolute" style={{ left: 860, top: 360, transform: 'translateY(-50%)' }}>
+                  <Model3DResultNode title="拆分结果（生成中）" status="generating" progress={0.58} waitingLabel="正在拆分组件…" isSplitPlaceholder showRightHandle={false} />
+                </div>
+              )}
+              {splitStage === 'done' && (
+                <div className="absolute" style={{ left: 860, top: 360, transform: 'translateY(-50%)' }}>
+                  <Model3DResultNode
+                    title="拆分结果" previewSrc={ASSETS.resultSplit} selected={fSel === 'splitResult'} partCount={6}
+                    metadataText="model-a7f2c1-parts.glb · 6 个部件" addedToChat={Boolean(chatAdded.splitResult)} showRightHandle={false}
+                    onSelect={() => setFSel('splitResult')}
+                    onView={() => setViewer({ open: true, title: 'model-a7f2c1-parts.glb', previewSrc: ASSETS.resultSplit })}
+                    onToggleChat={() => setChatAdded((p) => ({ ...p, splitResult: true }))} onDownloadNotice={showToast}
+                  />
+                </div>
+              )}
             </>
           )}
         </div>
@@ -350,19 +435,12 @@ export function App() {
       <Model3DViewerModal open={viewer.open} title={viewer.title} previewSrc={viewer.previewSrc} onClose={() => setViewer((p) => ({ ...p, open: false }))} />
 
       <UiModal
-        isOpen={bgConfirmOpen}
-        title="参考图包含背景"
-        widthClassName="w-[400px]"
-        closeLabel="关闭"
+        isOpen={bgConfirmOpen} title="参考图包含背景" widthClassName="w-[400px]" closeLabel="关闭"
         onClose={() => setBgConfirmOpen(false)}
         footer={
           <>
-            <UiButton type="button" variant="muted" size="sm" onClick={() => { setBgConfirmed(true); setBgConfirmOpen(false); triggerGenerate(); }}>
-              仍然生成
-            </UiButton>
-            <UiButton type="button" variant="primary" size="sm" onClick={() => { setBgConfirmOpen(false); removeAllBg(); }}>
-              先去除背景
-            </UiButton>
+            <UiButton type="button" variant="muted" size="sm" onClick={() => { setBgConfirmed(true); setBgConfirmOpen(false); triggerGenerate(); }}>仍然生成</UiButton>
+            <UiButton type="button" variant="primary" size="sm" onClick={() => { setBgConfirmOpen(false); removeAllBg(); }}>先去除背景</UiButton>
           </>
         }
       >

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { UiButton, UiChipButton, UiPanel } from '@/components/ui';
-import { Check, Download, Eye, Loader2 } from '@/components/ui/icons';
+import { AlertTriangle, Check, Download, Eye, Loader2, RefreshCw } from '@/components/ui/icons';
 import { NODE_CONTROL_FOOTER_CLASS, NODE_CONTROL_ICON_CLASS, NODE_CONTROL_PRIMARY_BUTTON_CLASS } from '@/features/canvas/ui/nodeControlStyles';
-import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
+import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
+import { NodeProgressOverlay } from '@/features/canvas/ui/NodeProgressOverlay';
+import { resolveNodeStatusSurfaceClass, resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
 import { SPLIT_MODEL_OPTIONS, SPLIT_PARTS, type DemoImageNodeData } from '../types';
 import { ChatAddGlyph, CompactChipDropdown, CubeGlyph, HandleDot, OPTION_IDLE_CLASS, SplitGlyph } from './PrototypeControls';
 
@@ -10,11 +12,17 @@ const TOOLBAR_BTN = 'h-8 rounded-full px-2.5 text-xs !border-transparent !bg-tra
 
 export function Model3DResultNode({
   title, previewSrc, selected = false, partCount, metadataText, extraFormat = 'FBX',
-  addedToChat = false, showRightHandle = true, onSelect, onView, onSplit, onToggleChat, onDownloadNotice,
+  addedToChat = false, showRightHandle = true, status = 'ready', progress = 0.64,
+  waitingLabel = '正在生成 3D 模型…', isSplitPlaceholder = false, errorMessage,
+  width = 264, height = 264,
+  onSelect, onView, onSplit, onToggleChat, onDownloadNotice, onRetry, onErrorDetails,
 }: {
-  title: string; previewSrc: string; selected?: boolean; partCount?: number; metadataText: string; extraFormat?: string;
-  addedToChat?: boolean; showRightHandle?: boolean; onSelect?: () => void; onView: () => void;
-  onSplit?: () => void; onToggleChat?: () => void; onDownloadNotice?: (label: string) => void;
+  title: string; previewSrc?: string; selected?: boolean; partCount?: number; metadataText?: string; extraFormat?: string;
+  addedToChat?: boolean; showRightHandle?: boolean; status?: 'ready' | 'generating' | 'failed';
+  progress?: number; waitingLabel?: string; isSplitPlaceholder?: boolean; errorMessage?: string;
+  width?: number; height?: number;
+  onSelect?: () => void; onView?: () => void; onSplit?: () => void; onToggleChat?: () => void;
+  onDownloadNotice?: (label: string) => void; onRetry?: () => void; onErrorDetails?: () => void;
 }) {
   const [downloadOpen, setDownloadOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -29,13 +37,21 @@ export function Model3DResultNode({
   }, [downloadOpen]);
 
   const dl = (msg: string) => { setDownloadOpen(false); onDownloadNotice?.(msg); };
+  const isReady = status === 'ready';
+  const isGenerating = status === 'generating';
+  const isFailed = status === 'failed';
 
   return (
     <div
-      onClick={onSelect} onDoubleClick={(e) => { e.stopPropagation(); onView(); }}
-      className={`group relative h-[264px] w-[264px] cursor-pointer overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/85 p-0 transition-colors duration-150 ${resolveNodeSurfaceStateClass(selected)}`}
+      style={{ width, height }}
+      aria-busy={isGenerating}
+      onClick={onSelect}
+      onDoubleClick={(e) => { e.stopPropagation(); if (isReady) onView?.(); }}
+      className={`group relative cursor-pointer overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/85 p-0 transition-colors duration-150 ${
+        isFailed ? resolveNodeStatusSurfaceClass('danger', selected) : resolveNodeSurfaceStateClass(selected)
+      }`}
     >
-      {selected && (
+      {selected && isReady && (
         <div ref={menuRef} className="absolute bottom-[calc(100%+16px)] left-1/2 z-30 -translate-x-1/2" onClick={(e) => e.stopPropagation()}>
           <UiPanel className="flex h-12 items-center gap-0.5 whitespace-nowrap rounded-full px-1.5 py-1 shadow-[var(--ui-shadow-toolbar)]">
             <UiChipButton className={TOOLBAR_BTN} onClick={onView}><Eye className="h-3.5 w-3.5" />查看</UiChipButton>
@@ -86,19 +102,46 @@ export function Model3DResultNode({
       <HandleDot side="left" />
       {showRightHandle && <HandleDot side="right" />}
 
-      <div className="relative h-full w-full overflow-hidden rounded-[var(--node-radius)] bg-bg-dark">
-        <img src={previewSrc} alt={title} draggable={false} className="h-full w-full object-cover" />
-        <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-md border border-white/15 bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-white/90 backdrop-blur-sm">
-          <CubeGlyph className="h-3 w-3" />3D
-        </span>
-        {typeof partCount === 'number' && (
-          <span className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-md border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] px-2 py-0.5 text-[11px] font-medium text-text-dark shadow-sm">
-            <SplitGlyph className="h-3 w-3 text-text-muted" />{partCount} 个部件
-          </span>
+      <div className={`relative h-full w-full overflow-hidden rounded-[var(--node-radius)] ${isFailed ? 'bg-transparent' : 'bg-bg-dark'}`}>
+        {isReady && previewSrc ? (
+          <>
+            <img src={previewSrc} alt={title} draggable={false} className="h-full w-full object-cover" />
+            <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-md border border-white/15 bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-white/90 backdrop-blur-sm">
+              <CubeGlyph className="h-3 w-3" />3D
+            </span>
+            {typeof partCount === 'number' && (
+              <span className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-md border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] px-2 py-0.5 text-[11px] font-medium text-text-dark shadow-sm">
+                <SplitGlyph className="h-3 w-3 text-text-muted" />{partCount} 个部件
+              </span>
+            )}
+          </>
+        ) : isFailed ? (
+          <div className="flex h-full w-full flex-col justify-between p-2.5">
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 text-danger">
+              <AlertTriangle className="h-6 w-6 opacity-90" />
+              <span className="text-center text-xs font-medium leading-5 text-danger">生成失败</span>
+              <div className="flex items-center gap-2">
+                <UiButton type="button" size="sm" variant="muted" className="gap-1.5" onClick={(e) => { e.stopPropagation(); onRetry?.(); }}>
+                  <RefreshCw className="h-3.5 w-3.5" />重试
+                </UiButton>
+                <UiButton type="button" size="sm" variant="muted" onClick={(e) => { e.stopPropagation(); onErrorDetails?.(); }}>
+                  详情
+                </UiButton>
+              </div>
+            </div>
+            <NodeInlineError message={errorMessage || '生成失败，请重试'} />
+          </div>
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-text-muted/85">
+            {isSplitPlaceholder ? <SplitGlyph className="h-7 w-7 opacity-60" /> : <CubeGlyph className="h-7 w-7 opacity-60" />}
+            <span className="px-4 text-center text-[12px] leading-5">{waitingLabel}</span>
+            <span className="font-mono text-[11px] tabular-nums text-text-muted">{Math.round(progress * 100)}%</span>
+          </div>
         )}
+        {isGenerating && <NodeProgressOverlay progress={progress} />}
       </div>
 
-      {selected && (
+      {selected && isReady && metadataText && (
         <div className="pointer-events-none absolute left-0 top-[calc(100%+10px)] z-10 flex w-full justify-center px-2">
           <div className="flex min-w-0 max-w-full items-center gap-2 rounded-md border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] px-2 py-1 font-mono text-[11px] text-text-dark shadow-[var(--ui-shadow-tooltip)]">
             <span className="truncate">{metadataText}</span>
@@ -109,8 +152,8 @@ export function Model3DResultNode({
   );
 }
 
-export function Model3DSplitNode({ previewSrc, selected = false, modelName, isSplitting = false, onSelect, onModelChange, onRunSplit }: {
-  previewSrc: string; selected?: boolean; modelName: string; isSplitting?: boolean;
+export function Model3DSplitNode({ previewSrc, selected = false, modelName, isSubmitting = false, onSelect, onModelChange, onRunSplit }: {
+  previewSrc: string; selected?: boolean; modelName: string; isSubmitting?: boolean;
   onSelect?: () => void; onModelChange: (m: string) => void; onRunSplit: () => void;
 }) {
   return (
@@ -124,9 +167,9 @@ export function Model3DSplitNode({ previewSrc, selected = false, modelName, isSp
       <div className={`${NODE_CONTROL_FOOTER_CLASS} gap-1`}>
         <CompactChipDropdown ariaLabel="选择拆分模型" value={modelName} options={SPLIT_MODEL_OPTIONS} onChange={onModelChange} mono width={176} />
         <div className="ml-auto" />
-        <UiButton type="button" variant="primary" disabled={isSplitting} className={`min-w-[72px] shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`} onClick={(e) => { e.stopPropagation(); onRunSplit(); }}>
-          {isSplitting ? <Loader2 className={`${NODE_CONTROL_ICON_CLASS} animate-spin`} strokeWidth={2.8} /> : <SplitGlyph className={NODE_CONTROL_ICON_CLASS} />}
-          {isSplitting ? '拆分中' : '拆分'}
+        <UiButton type="button" variant="primary" disabled={isSubmitting} aria-busy={isSubmitting} className={`min-w-[72px] shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`} onClick={(e) => { e.stopPropagation(); onRunSplit(); }}>
+          {isSubmitting ? <Loader2 className={`${NODE_CONTROL_ICON_CLASS} animate-spin`} strokeWidth={2.8} /> : <SplitGlyph className={NODE_CONTROL_ICON_CLASS} />}
+          {isSubmitting ? '提交中' : '拆分'}
         </UiButton>
       </div>
     </div>
