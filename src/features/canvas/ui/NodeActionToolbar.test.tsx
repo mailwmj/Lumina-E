@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import { useAgentCanvasIndex } from '../application/agentCanvasIndex';
 import { canvasEventBus, canvasNodeFactory } from '../application/canvasServices';
+import { useSettingsStore } from '@/stores/settingsStore';
 import { CANVAS_NODE_TYPES, type CanvasNodeData, type CanvasNodeType } from '../domain/canvasNodes';
 import { NodeActionToolbar } from './NodeActionToolbar';
 const copy = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true }));
@@ -98,5 +99,99 @@ describe('NodeActionToolbar', () => {
     expect(publish).toHaveBeenCalledWith('agent/open-origin', { nodeId: node.id });
     await act(async () => useAgentCanvasIndex.getState().setOriginNodeIds([]));
     expect(findButton('agent.toolbar.openConversation')).toBeUndefined();
+  });
+
+  const renderToolbar = async (type: CanvasNodeType, data: Partial<CanvasNodeData>) => {
+    const node = canvasNodeFactory.createNode(type, { x: 0, y: 0 }, data);
+    await act(async () => root.render(<NodeActionToolbar node={node} />));
+    return node;
+  };
+
+  it('offers view and download for a ready 3D result and publishes the viewer intent', async () => {
+    const publish = vi.spyOn(canvasEventBus, 'publish');
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      requestedModelFormat: 'glb',
+      completedAt: 1,
+    });
+    const viewButton = findButton('model3d.toolbar.view');
+    expect(viewButton).toBeTruthy();
+    await act(async () => viewButton!.click());
+    expect(publish).toHaveBeenCalledWith('model3d-viewer/open', { nodeId: expect.any(String) });
+    expect(findButton('nodeToolbar.download')).toBeTruthy();
+  });
+
+  it('hides 3D view and download while generating or failed', async () => {
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      isGenerating: true,
+      relayJobId: 'relay-1',
+    });
+    expect(findButton('model3d.toolbar.view')).toBeUndefined();
+
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      generationError: 'failed',
+      generationErrorCode: 'upstream_failed',
+      generationErrorRetryable: false,
+    });
+    expect(findButton('model3d.toolbar.view')).toBeUndefined();
+  });
+
+  it('opens the format menu only when several formats or preset directories exist', async () => {
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      requestedModelFormat: 'glb',
+      completedAt: 1,
+    });
+    await act(async () => findButton('nodeToolbar.download')!.click());
+    expect(container.querySelector('[data-model3d-download-menu]')).toBeNull();
+
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      requestedModelFormat: 'fbx',
+      extraFiles: [{ format: 'fbx', path: '/projects/p1/outputs/models/model-a7f2c1.fbx' }],
+      completedAt: 1,
+    });
+    await act(async () => findButton('nodeToolbar.download')!.click());
+    const menu = container.querySelector('[data-model3d-download-menu]');
+    expect(menu).not.toBeNull();
+    expect(Array.from(menu!.querySelectorAll('[role="radio"]')).map((button) => button.textContent)).toEqual(['GLB', 'FBX']);
+  });
+
+  it('saves the parts zip straight away when no preset directory is configured', async () => {
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      resultKind: 'parts',
+      requestedModelFormat: 'glb',
+      parts: [
+        { index: 0, path: '/projects/p1/outputs/models/part-1.glb' },
+        { index: 1, path: '/projects/p1/outputs/models/part-2.glb' },
+      ],
+      completedAt: 1,
+    });
+    await act(async () => findButton('nodeToolbar.download')!.click());
+    // Single artifact without presets -> direct save-as, no format menu.
+    expect(container.querySelector('[data-model3d-download-menu]')).toBeNull();
+  });
+
+  it('shows the parts zip entry inside the menu when a preset directory exists', async () => {
+    useSettingsStore.setState({ downloadPresetPaths: ['/presets/models'] });
+    try {
+      await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+        resultKind: 'parts',
+        requestedModelFormat: 'glb',
+        parts: [
+          { index: 0, path: '/projects/p1/outputs/models/part-1.glb' },
+          { index: 1, path: '/projects/p1/outputs/models/part-2.glb' },
+        ],
+        completedAt: 1,
+      });
+      await act(async () => findButton('nodeToolbar.download')!.click());
+      const menu = container.querySelector('[data-model3d-download-menu]')!;
+      expect(menu.textContent).toContain(i18n.t('model3d.download.allParts'));
+      expect(menu.textContent).toContain('-parts.zip');
+    } finally {
+      useSettingsStore.setState({ downloadPresetPaths: [] });
+    }
   });
 });

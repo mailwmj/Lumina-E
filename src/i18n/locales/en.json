@@ -1039,6 +1039,33 @@
       "retrySourceMissing": "The upstream 3D generation node was removed or disconnected.",
       "projectChanged": "The project changed, so this 3D job will not create results in the current project.",
       "viewImageTooSmall": "Some view images are smaller than 128px on a side. Replace them before generating."
+    },
+    "toolbar": {
+      "view": "View"
+    },
+    "download": {
+      "format": "Format",
+      "allParts": "All parts · zip"
+    },
+    "viewer": {
+      "title": "3D model viewer",
+      "download": "Download",
+      "partsTitle": "Parts",
+      "partLabel": "Part {{index}}",
+      "showPart": "Show part {{index}}",
+      "hidePart": "Hide part {{index}}",
+      "downloadPart": "Download this part",
+      "downloadPartLabel": "Download part {{index}}",
+      "materialMode": "Display mode",
+      "modeTextured": "Textured",
+      "modeClay": "Clay",
+      "modeWireframe": "Wireframe",
+      "loading": "Loading model…",
+      "loadFailed": "Failed to load the model. Regenerate or try opening it again.",
+      "badge": "3D view",
+      "hint": "Drag to rotate · scroll to zoom · right-drag to pan",
+      "resetView": "Reset view",
+      "close": "Close"
     }
   }
 }

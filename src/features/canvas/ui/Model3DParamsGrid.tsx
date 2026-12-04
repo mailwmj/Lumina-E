@@ -59,7 +59,11 @@ export function Model3DParamsGrid({
     if (!faceRange) return;
     const n = Math.round(Number(faceDraft));
     const v = Number.isFinite(n) ? Math.min(faceRange.max, Math.max(faceRange.min, n)) : effectiveFaceCount;
-    onChange({ faceCount: v });
+    // Only write when the value actually changed: focusing the field must not
+    // persist the catalog default as an explicit user choice.
+    if (v !== params.faceCount) {
+      onChange({ faceCount: v });
+    }
     setFaceDraft(String(v));
   };
   const commitAo = () => {

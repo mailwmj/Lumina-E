@@ -1032,6 +1032,33 @@
       "retrySourceMissing": "上游 3D 生成节点已删除或断开，无法重试。",
       "projectChanged": "项目已切换，本次 3D 任务不会在当前项目创建结果。",
       "viewImageTooSmall": "部分视角图片单边小于 128px，请更换更大的图片后再生成。"
+    },
+    "toolbar": {
+      "view": "查看"
+    },
+    "download": {
+      "format": "格式",
+      "allParts": "全部部件 · zip"
+    },
+    "viewer": {
+      "title": "3D 模型查看器",
+      "download": "下载",
+      "partsTitle": "部件列表",
+      "partLabel": "部件 {{index}}",
+      "showPart": "显示部件 {{index}}",
+      "hidePart": "隐藏部件 {{index}}",
+      "downloadPart": "下载此部件",
+      "downloadPartLabel": "下载部件 {{index}}",
+      "materialMode": "显示模式",
+      "modeTextured": "材质",
+      "modeClay": "白模",
+      "modeWireframe": "线框",
+      "loading": "正在加载模型…",
+      "loadFailed": "模型加载失败，请重新生成或重试打开。",
+      "badge": "3D 视图",
+      "hint": "拖拽旋转 · 滚轮缩放 · 右键平移",
+      "resetView": "重置视角",
+      "close": "关闭"
     }
   }
 }

@@ -115,6 +115,7 @@ export interface CanvasEventMap {
   'agent/add-references': { nodeIds: string[] };
   'agent/open-origin': { nodeId: string };
   'generation-record/open': { nodeId: string };
+  'model3d-viewer/open': { nodeId: string };
   'tool-dialog/open': {
     nodeId: string;
     toolType: NodeToolType;
