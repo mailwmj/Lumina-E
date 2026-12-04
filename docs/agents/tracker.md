@@ -2,7 +2,7 @@
 
 ## 进行中
 
-- **3D 模型与组件拆分节点**（方案 `docs/plans/2026-12-04-3d-model-nodes.md`、卡片 `docs/plans/2026-12-05-3d-cards.md`）：S0 实测（累计 290 积分）、P3D Demo、PR3 两轮计划评审完成；第一批已派 B3a（tranapi，Sol）与 L3-1（Lumina Rust，Sol）。待用户：TokenHub 控制台开通「多媒体工具」后付费（抠图 402 `401007`），G3 前完成。
+- **3D 模型与组件拆分节点**（方案 `docs/plans/2026-12-04-3d-model-nodes.md`、卡片 `docs/plans/2026-12-05-3d-cards.md`）：S0 实测（累计 290 积分）、P3D Demo、PR3 两轮计划评审完成；L3-1（Lumina Rust 中转命令）已合入 main（56581d9）；B3a/B3b（tranapi 中转）评审 APPROVE 待探针后合入；B3-ui、L3-2 进行中，L3-1b（runtime-config 对 3D options 容错）已派。2026-12-05 agy 额度用尽，评审与前端按用户规则改由 deepseek 兜底。待用户：TokenHub 控制台开通「多媒体工具」后付费（抠图 402 `401007`），G3 前完成。
 - 待用户收尾：
   - Windows / macOS 安装包人工核对（Actions run `46109710345`：F12 禁用、登录与强制改密界面、画布生图、Agent 对话、停用后 60s 缓存到期踢回登录页）。
   - 安全收尾：将 `mailwmj/Lumina-E` 改回 private；离线备份 `/etc/tranapi/env` 主密钥并修改超管密码；决定是否保留/清理 `card/G-e2e` 分支（`c0e9bd8`）。
@@ -21,6 +21,7 @@
 ### Lumina-E
 - `pre-existing`：Agent 输出部分内容后遇 `rate_limited`，界面提示正确但 logger 无记录（L5 第二轮探针）。
 - L2 V5（非阻塞）：最后一次状态检查后取消，仍可能落盘一次随即删除，状态保持 `cancelled`。
+- L3-1 建议（R-L3-1，eba0ed9）：`commands/relay.rs:528,569` rename 与 commit 之间崩溃留孤儿 batch 目录，启动时清理；`relay/files.rs:34` 解码前加 `image::Limits`；`relay/files.rs:93` 导出本地 IO 失败映射成「下载失败」文案，应区分；`relay.rs:489` cancel 可复用 `job_poll_lock`；`lib.rs:51` 全局关闭 reqwest/hyper 日志应写入文档；relay 属性测试形态缺失（点名用例已覆盖）。pre-existing：`commands/image.rs:640-665` 跨域下载无限制跟随重定向。
 - L1b 建议：同 epoch 刷新与 `login`/`change_password` 写文件的极端调度用旧快照覆盖（持 `file_lock` 读最新会话或加轮换序号）；Windows 杀软锁文件时 rename 短退避重试；迟到 401 日志准确反映文件是否已删。
 - 登出与刷新竞态：刷新已在服务端轮换、回包未到时登出，服务端旧会话 30 天后过期；可选改进为登出走 `refresh_gate` 等待在途刷新完成后再撤销（L1 第二轮探针）。
 - 遗留命名检查：`en.json` 中 `autoVideo`/`sd2VideoGen` 仅用于二期预留节点，暂不影响一期；待建立一键 `verify` 桌面端冒烟脚本与 `npm run lint`（见 `docs/DEVELOPMENT.md`）。
