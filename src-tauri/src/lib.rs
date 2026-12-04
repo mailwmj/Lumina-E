@@ -15,6 +15,7 @@ use commands::image;
 use commands::image_metadata;
 use commands::logging;
 use commands::project_state;
+use commands::relay;
 use commands::system;
 use commands::text as text_commands;
 use tauri::{Emitter, Manager};
@@ -232,6 +233,13 @@ pub fn run() {
             ai_commands::get_generate_image_job,
             ai_commands::retry_generate_image_job,
             ai_commands::cancel_generate_image_job,
+            relay::submit_model3d_job,
+            relay::submit_model3d_split_job,
+            relay::submit_image_matting_job,
+            relay::get_relay_job,
+            relay::cancel_relay_job,
+            relay::export_model_file,
+            relay::export_model_parts_zip,
             text_commands::polish_text,
             text_commands::generate_text,
             project_state::list_project_summaries,
