@@ -121,7 +121,7 @@
                 "ao_strength": 0, "model_format": "glb" } }
   ```
   - `task=model3d_split`：`input: { "source_job_id" }`，无 `params`；`task=image_matting`：`input: { "image": {"mime","data"} }`，无 `params`。
-  - 校验（服务端是唯一闸门，上游不可信，见 §7）：`task` 与模型 capability 一致；`prompt`（≤1024 个 UTF-8 字符）与 `views` 二选一；`style` 只配 `prompt`；有 `views` 必须有 `front`；除 `front` 外有任一视角即多视图，且 `options.inputs` 含 `multiview`；`ao_strength ∈ [0,1]`，仅多视图且 `textured` 时可非 0；`geometry` 时纹理参数必须为默认值；枚举必须在该模型 `options` 内；`face_count` 在范围内；图片 mime：正视图 png/jpeg/webp、其他视角 png/jpeg，解码后 ≤ 4.5MB；`UNIQUE(user_id, client_request_id)`，并发重复提交只建一个任务、上游只提交一次。不合规 `400 invalid_input`（`details.field` 给出字段路径）。
+  - 校验（服务端是唯一闸门，上游不可信，见 §7）：`task` 与模型 capability 一致；`prompt`（≤1024 个 UTF-8 字符）与 `views` 二选一；`style` 只配 `prompt`；有 `views` 必须有 `front`；除 `front` 外有任一视角即多视图，且 `options.inputs` 含 `multiview`；`ao_strength ∈ [0,1]`，仅多视图且 `textured` 时可非 0；`geometry` 时纹理参数必须为默认值；枚举必须在该模型 `options` 内；`face_count` 在范围内；图片 mime：正视图 png/jpeg/webp、其他视角 png/jpeg，解码后 ≤ 4.5MB；`UNIQUE(user_id, client_request_id)`，并发重复提交只建一个任务、上游只提交一次。不合规 `400 invalid_input`，错误体统一为 `{ "error": { "code", "message", "details"?: { "field" } } }`（扩展 `errors.ts` 的 `AppError`/`errorBody` 与 `http.ts` 的 zod 错误，后台 `/admin/models` 校验错误同样带 `details.field`）。
   - 映射：`textured→Normal`、`geometry→Geometry`；`model_format=glb` 时服务端传 `result_format:"FBX"`（实测不加积分，得到 glb + fbx，后续拆分无需转换；S0c），其余转大写；`views.front→image_base64`，其余视角 → `multi_view_images[{view_type, view_image_base64}]`；**不适用的字段在上游请求体中完全缺省**（图生不带 `style`，单图/文生不带 `ao_strength`，白模不带任何纹理字段）。
   - 响应 `202 { "job_id", "status": "queued" }`。
 - `GET /api/v1/client/relay-jobs/:id`（他人任务 404）→
@@ -146,8 +146,8 @@
   submit_image_matting_job(req: { public_model_id, project_id, client_request_id, image_path }) -> PublicRelayJob
   get_relay_job(job_id) -> PublicRelayJob
   cancel_relay_job(job_id)
-  export_model_file(req: { source_path, destination: { kind: "save_as" } | { kind: "directory", path } }) -> String  // 返回最终路径；save_as 弹系统对话框
-  export_model_parts_zip(req: { part_paths, file_stem, destination }) -> String
+  export_model_file(req: { source_path, destination: { kind: "path", path } | { kind: "directory", path, file_name } }) -> String  // 纯写盘，返回最终路径
+  export_model_parts_zip(req: { part_paths, destination: { kind: "path", path } | { kind: "directory", path, file_name } }) -> String
   PublicRelayJob { job_id, task, status: "running"|"succeeded"|"failed"|"cancelled", error: ManagedError|null,
                    recovery: PublicJobRecovery|null, result: { files: [{ role, format, index|null, path }] }|null }
   ```
@@ -155,7 +155,7 @@
   - 提交走单独的 120s 超时（`control_plane.rs:15` 的 20s 只用于其余请求）；401 单飞刷新后**用同一 `client_request_id`** 重试一次；403 清会话（同现有）。
   - 图片预处理：解码后 >4.2MB 或长边 >4096 → 迭代缩放/重编码（有透明通道 PNG，否则 JPEG q90），每次缩放后复检短边 ≥128，否则 `invalid_input`；多视图所有视角（含正视图）禁 webp，转 png。
   - 下载：把 `image.rs:572 download_generated_image_bytes` 的重定向策略（`:627-680`）抽成共用函数，参数化 `max_bytes`（图片 50MiB 不变、3D 256MiB）与超时；生图行为与现有测试不变。多文件任务先全部下载到临时目录，全部成功后复核任务仍 running 且会话 epoch 未变，再整体原子移动到 `projects/<id>/outputs/models/`（模型、部件、obj_zip）与 `outputs/images/`（预览、抠图结果；PNG 走 `strip_image_metadata`）；任一失败或复核不过，删除本批临时文件，目标目录 0 残留。下载错误（`reqwest::Error` 含 URL）记录前脱敏。文件名 `model-<shortid>.<ext>`、`model-<shortid>-part-<n>.glb`。
-  - 导出：`export_model_parts_zip` 用 STORE（不压缩）模式手写 zip，CRC 用 `crc32fast`（已在依赖树中，提升为直接依赖），zip 内文件名 `part-1.glb`…；导出只做本地复制，不联网。
+  - 导出：系统另存为对话框由前端弹（沿用 `imageDownload.ts:20` 的 `save()` 与 `lastDownloadDirectory`，取消在前端返回 `cancelled`），Rust 命令只按给定路径或目录+文件名写盘（目录模式重名时自动加序号）。`export_model_parts_zip` 用 STORE（不压缩）模式手写 zip，CRC 用 `crc32fast`（已在依赖树中，提升为直接依赖），zip 内文件名 `part-1.glb`…；导出只做本地复制，不联网。
   - `ai_generation_jobs` 加 `job_kind`（`image`|`relay`）与 `owner_user_id` 列，在 `ensure_generation_jobs_table`（`ai.rs:226`）自愈；`relay` 行不存任何上游信息。
   - `collect_image_paths_from_nodes`（`project_state.rs:159`）增 `modelUrl` 顶层键与 `extraFiles[]`、`parts[]` 嵌套分支；`project_state.rs:500` 新建项目时创建 `outputs/models`。注意 `prune_unreferenced_images` 只扫 `app_data_dir/images/`，项目 `outputs/` 不会被清理。
   - 白标扫描 6 禁词只改 `scripts/check-white-label.mjs`。
