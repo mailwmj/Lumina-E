@@ -72,6 +72,14 @@ async function run() {
 
     await shot('scene-A-dark.png', '?scene=A&theme=dark');
     await shot('scene-B-dark.png', '?scene=B&theme=dark');
+    await shot('scene-B-confirm-dark.png', '?scene=B&theme=dark', async (p) => {
+      await p.locator('[data-bg-warning="front"]').hover();
+      await p.waitForTimeout(180);
+      const tip = await p.getByRole('tooltip').textContent();
+      if (!tip?.includes('背景会被生成为模型的一部分')) throw new Error(`Missing bg warning tooltip: ${tip}`);
+      await p.getByRole('button', { name: '生成', exact: true }).click();
+      await p.waitForTimeout(20);
+    });
     await shot('scene-B-matted-dark.png', '?scene=B&theme=dark', (p) => p.getByRole('button', { name: '去除背景' }).first().click());
     await shot('scene-C-dark.png', '?scene=C&theme=dark');
     await shot('scene-C-hover-menu-dark.png', '?scene=C&theme=dark', async (p) => {

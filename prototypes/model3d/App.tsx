@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { UiTooltip } from '@/components/ui';
+import { UiButton, UiModal, UiTooltip } from '@/components/ui';
 import { Moon, RotateCcw, Sun } from '@/components/ui/icons';
 import {
   ASSETS, DEFAULT_MODEL3D_PARAMS, SCENARIOS,
@@ -99,6 +99,8 @@ export function App() {
   const [isSplitting, setIsSplitting] = useState(false);
   const [chatAdded, setChatAdded] = useState<Record<string, boolean>>({});
   const [viewer, setViewer] = useState({ open: false, title: 'model-a7f2c1-parts.glb', previewSrc: ASSETS.resultSplit });
+  const [bgConfirmOpen, setBgConfirmOpen] = useState(false);
+  const [bgConfirmed, setBgConfirmed] = useState(false);
 
   useEffect(() => { document.documentElement.classList.toggle('dark', isDark); }, [isDark]);
 
@@ -107,7 +109,8 @@ export function App() {
     window.setTimeout(() => setToast((p) => (p === msg ? null : p)), 2400);
   };
   const switchScene = (next: ScenarioId) => {
-    setScene(next); setState(createInitialScene(next)); setLocatedId(null); setFSel('result'); setViewer((p) => ({ ...p, open: false }));
+    setScene(next); setState(createInitialScene(next)); setLocatedId(null); setFSel('result');
+    setViewer((p) => ({ ...p, open: false })); setBgConfirmOpen(false); setBgConfirmed(false);
   };
   const handleLocate = (id: string) => {
     setLocatedId(id);
@@ -212,6 +215,12 @@ export function App() {
   }
 
   const isClay = state.params.generateType === 'geometry';
+  const opaqueCount = Object.values(state.views).filter((v) => v && !v.transparent).length;
+  const triggerGenerate = () => showToast(`已提交 ${state.outputCount} 个 3D 生成任务（原型示意）`);
+  const handleGenerateClick = () => {
+    if (opaqueCount > 0 && !bgConfirmed) setBgConfirmOpen(true);
+    else triggerGenerate();
+  };
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
@@ -266,7 +275,7 @@ export function App() {
                 </div>
               ))}
               <div className="absolute" style={{ left: genLeft, top: 360, transform: 'translateY(-50%)' }}>
-                <Model3DGenNode selected {...state} {...genHandlers} onGenerate={() => showToast(`已提交 ${state.outputCount} 个 3D 生成任务（原型示意）`)} />
+                <Model3DGenNode selected {...state} {...genHandlers} onGenerate={handleGenerateClick} />
               </div>
               <div className="absolute" style={{ left: resLeft, top: 360, transform: 'translateY(-50%)' }}>
                 <Model3DResultNode
@@ -339,6 +348,28 @@ export function App() {
       </main>
 
       <Model3DViewerModal open={viewer.open} title={viewer.title} previewSrc={viewer.previewSrc} onClose={() => setViewer((p) => ({ ...p, open: false }))} />
+
+      <UiModal
+        isOpen={bgConfirmOpen}
+        title="参考图包含背景"
+        widthClassName="w-[400px]"
+        closeLabel="关闭"
+        onClose={() => setBgConfirmOpen(false)}
+        footer={
+          <>
+            <UiButton type="button" variant="muted" size="sm" onClick={() => { setBgConfirmed(true); setBgConfirmOpen(false); triggerGenerate(); }}>
+              仍然生成
+            </UiButton>
+            <UiButton type="button" variant="primary" size="sm" onClick={() => { setBgConfirmOpen(false); removeAllBg(); }}>
+              先去除背景
+            </UiButton>
+          </>
+        }
+      >
+        <p className="text-xs leading-5 text-text-muted">
+          当前有 <span className="font-mono font-medium text-text-dark">{opaqueCount}</span> 张视角图未去除背景，背景会被生成为 3D 模型的一部分。建议先去除背景再生成。
+        </p>
+      </UiModal>
     </div>
   );
 }

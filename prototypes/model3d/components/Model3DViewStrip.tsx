@@ -105,6 +105,21 @@ export function Model3DViewStrip({
               <span aria-hidden="true" className="pointer-events-none absolute inset-x-0.5 bottom-0.5 flex justify-center transition-opacity duration-150 group-hover/slot:opacity-0">
                 <span className="rounded-[3px] bg-black/70 px-1 text-[9px] leading-[13px] text-white">{label}</span>
               </span>
+              {!item.transparent && (
+                <span className="absolute bottom-0.5 right-0.5 z-20 inline-flex">
+                  <UiTooltip content="背景会被生成为模型的一部分" delay={120}>
+                    <button
+                      type="button"
+                      data-bg-warning={key}
+                      aria-label="背景会被生成为模型的一部分"
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full"
+                    >
+                      <span className="block h-2 w-2 rounded-full bg-warning ring-[1.5px] ring-[var(--surface)] shadow-sm" />
+                    </button>
+                  </UiTooltip>
+                </span>
+              )}
               {!disabled && (
                 <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-0.5 rounded-md border border-[var(--ui-border-strong)] bg-[var(--ui-surface-elevated)] p-0.5 opacity-0 shadow-[var(--ui-shadow-toolbar)] transition-opacity duration-150 group-hover/slot:pointer-events-auto group-hover/slot:opacity-100 group-focus-within/slot:pointer-events-auto group-focus-within/slot:opacity-100">
                   <UiTooltip content={item.transparent ? '背景已去除' : '去除背景'} delay={120}>
