@@ -122,7 +122,7 @@
   ```
   - `task=model3d_split`：`input: { "source_job_id" }`，无 `params`；`task=image_matting`：`input: { "image": {"mime","data"} }`，无 `params`。
   - 校验（服务端是唯一闸门，上游不可信，见 §7）：`task` 与模型 capability 一致；`prompt`（≤1024 个 UTF-8 字符）与 `views` 二选一；`style` 只配 `prompt`；有 `views` 必须有 `front`；除 `front` 外有任一视角即多视图，且 `options.inputs` 含 `multiview`；`ao_strength ∈ [0,1]`，仅多视图且 `textured` 时可非 0；`geometry` 时纹理参数必须为默认值；枚举必须在该模型 `options` 内；`face_count` 在范围内；图片 mime：正视图 png/jpeg/webp、其他视角 png/jpeg，解码后 ≤ 4.5MB；`UNIQUE(user_id, client_request_id)`，并发重复提交只建一个任务、上游只提交一次。不合规 `400 invalid_input`（`details.field` 给出字段路径）。
-  - 映射：`textured→Normal`、`geometry→Geometry`；`model_format=glb` 不传 `result_format`，其余转大写；`views.front→image_base64`，其余视角 → `multi_view_images[{view_type, view_image_base64}]`；**不适用的字段在上游请求体中完全缺省**（图生不带 `style`，单图/文生不带 `ao_strength`，白模不带任何纹理字段）。
+  - 映射：`textured→Normal`、`geometry→Geometry`；`model_format=glb` 时服务端传 `result_format:"FBX"`（实测不加积分，得到 glb + fbx，后续拆分无需转换；S0c），其余转大写；`views.front→image_base64`，其余视角 → `multi_view_images[{view_type, view_image_base64}]`；**不适用的字段在上游请求体中完全缺省**（图生不带 `style`，单图/文生不带 `ao_strength`，白模不带任何纹理字段）。
   - 响应 `202 { "job_id", "status": "queued" }`。
 - `GET /api/v1/client/relay-jobs/:id`（他人任务 404）→
   `{ "job_id", "task", "status": "queued"|"running"|"succeeded"|"failed"|"cancelled", "error": {"code","retryable"}?, "files"?: [{ "role": "model"|"preview"|"part"|"image", "format": "glb"|"obj_zip"|"fbx"|"stl"|"usdz"|"png", "index"?, "download_url", "expires_at" }] }`。`download_url` 是上游预签名地址，只允许出现在这个成功响应字段里（只进 Rust 内存）；服务端日志、错误响应、`relay_jobs` 表中一律不出现上游 host 与 URL。
@@ -132,8 +132,8 @@
 **服务端行为**
 - 表 `relay_jobs`：`id`(uuid)、`enterprise_id`、`user_id`、`model_id`、`key_id`（外键一律 `ON DELETE SET NULL`）、`upstream_model_id`（提交时快照）、`task`、`status`、`client_request_id`、`upstream_job_id`、`source_job_id`、`intermediate_upstream_job_id`、`intermediate_upstream_model_id`、`error_code`、`created_at`、`submitted_at`、`finished_at`、`usage_recorded`。**不存图片、不存上游 URL、不存上游响应体**；请求体只在内存中保留到提交成功。有历史中转记录时删除企业/员工/模型/供应商/Key 仍成功。
 - 排队：按 `(key_id, upstream_model_id)` 计并发（`request_profile.max_concurrency`），不同模型互不阻塞；内存队列上限：每模型 20 个、全局请求体总量 512MB，超出 `503 queue_full`；上游 `JobNumExceed` 视为未提交、留队并退避。单进程定时器推进队列与状态：查询上游间隔 ≥5s、结果内存缓存 5s。重启：`queued` 且请求体已丢失 → `failed`/`upstream_unavailable`；`running`（已有 `upstream_job_id`）→ 恢复轮询直到终态并计用量。
-- 拆分：源须同一用户、`task=model3d_generate`、`succeeded`、`submitted_at` 起不超过 23h（出队提交时再查一次），否则 `source_expired`；他人/不存在 → `source_not_found`。用源任务快照的 `upstream_model_id` 与 `key_id` 重新查询源上游任务（用错模型查询会报「算法服务异常」，S0）；上游返回 `JobNotFound` → `source_expired`。有 `fbx` 直接提交组件拆分；没有则把 `glb` URL 交给格式转换（`format:"FBX"`，查询结果兼容 `type`/`format` 字段名，以 S0c 为准），转换完成再拆分；中间任务 402 → `quota_exceeded`，其他失败 → `upstream_failed`；中间阶段同样支持重启恢复。
-- 抠图：上游协议以 S0c 实测为准（`POST /v1/wand/tool/image-cutout`，`image_url` 为 data URI，异步 `GET .../tasks/{id}`，结果 `output.file_url`）。
+- 拆分：源须同一用户、`task=model3d_generate`、`succeeded`、`submitted_at` 起不超过 23h（出队提交时再查一次），否则 `source_expired`；他人/不存在 → `source_not_found`。用源任务快照的 `upstream_model_id` 与 `key_id` 重新查询源上游任务（用错模型查询会报「算法服务异常」，S0）；上游返回 `JobNotFound` 或 `JobNotExist`（两者同义，S0c）→ `source_expired`。有 `fbx` 直接提交组件拆分；没有则把 `glb` URL 交给格式转换（`format:"FBX"`，结果字段名为 `type`，S0c 实测；约 11s、5 积分），转换完成再拆分；中间任务 402 → `quota_exceeded`，其他失败 → `upstream_failed`；中间阶段同样支持重启恢复。
+- 抠图：`POST /v1/wand/tool/image-cutout`（`image_url` 为 data URI、`version`），异步 `GET .../tasks/{id}`，结果 `output.file_url`。S0c 实测请求被正常解析，但账号未开通多媒体工具后付费（402 `401007`），返回结构未实测：B3a 先按文档实现 mock，G3 实测前需用户在控制台开通。
 - 用量：中转任务终态由服务端写 `usage_events`（`capability`=任务对应值，`action`=`model3d_generate`/`model3d_split`/`image_matting`，`billable_units`=1，`resolution`=`''`），`usage_recorded` 保证只写一次，不经客户端 Outbox。客户端 `POST /usage/report` 只允许 `image`/`text` 模型：上报中转模型（无论 `action` 填什么，含 `generate`）一律 `rejected`（修 `usageService.ts:417-422`）；后台用量过滤枚举（`:23`）扩充三值，`UsagePage` 正确显示新 action。
 
 ### 5.2 Rust（Lumina-E）
