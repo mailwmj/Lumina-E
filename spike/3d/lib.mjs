@@ -60,6 +60,9 @@ if (!API_KEY) throw new Error('.env.spike has no TOKENHUB_API_KEY');
 export const ENDPOINTS = {
   submit: `${BASE}/v1/api/3d/submit`,
   query: `${BASE}/v1/api/3d/query`,
+  // 多媒体工具：AI 抠图（异步，GET 轮询）
+  cutout: `${BASE}/v1/wand/tool/image-cutout`,
+  cutoutTask: (id) => `${BASE}/v1/wand/tool/image-cutout/tasks/${encodeURIComponent(id)}`,
 };
 
 export const MODELS = {
@@ -228,6 +231,105 @@ export async function submit(step, label, body, { token, note, timeoutMs } = {})
 export function isJobCreated(res) {
   const j = res?.json;
   return Boolean(j && j.id && !j.error && (j.status === 'queued' || j.status === 'in_progress' || j.status === 'completed'));
+}
+
+/** GET with Bearer, recorded through the same redaction path. */
+async function getJson(url, { timeoutMs = 120_000 } = {}) {
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${API_KEY}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* non-JSON */
+  }
+  return {
+    http_status: res.status,
+    ok: res.ok,
+    headers: { 'retry-after': res.headers.get('retry-after'), 'x-request-id': res.headers.get('x-request-id') },
+    json,
+    body_text: redact(text.length > 8000 ? `${text.slice(0, 8000)}…<truncated len=${text.length}>` : text),
+  };
+}
+
+/** Submit an AI cutout task (POST /v1/wand/tool/image-cutout). */
+export async function submitCutout(step, label, body, { note } = {}) {
+  const started = Date.now();
+  const res = await postJson(ENDPOINTS.cutout, body, { timeoutMs: 180_000 });
+  const elapsed_ms = Date.now() - started;
+  record(step, label, {
+    note,
+    request: summarizeBody(body),
+    http_status: res.http_status,
+    response_headers: res.headers,
+    response: res.json,
+    response_text: res.json ? undefined : res.body_text,
+    elapsed_ms,
+  });
+  return { ...res, elapsed_ms };
+}
+
+/** GET /v1/wand/tool/image-cutout/tasks/{id}, recorded. */
+export async function queryCutout(step, label, taskId, { note } = {}) {
+  const started = Date.now();
+  const res = await getJson(ENDPOINTS.cutoutTask(taskId));
+  const elapsed_ms = Date.now() - started;
+  record(step, label, {
+    note,
+    request: { method: 'GET', path: `/v1/wand/tool/image-cutout/tasks/${taskId}` },
+    http_status: res.http_status,
+    response_headers: res.headers,
+    response: res.json,
+    response_text: res.json ? undefined : res.body_text,
+    elapsed_ms,
+  });
+  return { ...res, elapsed_ms };
+}
+
+/** Poll a cutout task until completed/failed. */
+export async function pollCutout(step, label, taskId, { intervalMs = 2_500, timeoutMs = 15 * 60_000 } = {}) {
+  const started = Date.now();
+  const attempts = [];
+  let last = null;
+  for (;;) {
+    const t0 = Date.now();
+    const res = await getJson(ENDPOINTS.cutoutTask(taskId));
+    const status = res.json?.status ?? null;
+    attempts.push({
+      n: attempts.length + 1,
+      at_ms: Date.now() - started,
+      http_status: res.http_status,
+      status,
+      progress: res.json?.progress,
+      duration_ms: Date.now() - t0,
+      has_file_url: Boolean(res.json?.output?.file_url),
+      error: res.json?.error ? redact(res.json.error) : undefined,
+    });
+    last = res;
+    if (status === 'completed' || status === 'failed') break;
+    if (res.http_status >= 400 && res.http_status !== 429) break;
+    if (Date.now() - started > timeoutMs) {
+      attempts.push({ n: attempts.length + 1, timeout: true, status });
+      break;
+    }
+    await sleep(intervalMs);
+  }
+  const total_ms = Date.now() - started;
+  record(step, `${label}-poll`, {
+    note: `polling cutout task ${taskId}`,
+    request: { method: 'GET', path: `/v1/wand/tool/image-cutout/tasks/${taskId}` },
+    status: last?.json?.status,
+    http_status: last?.http_status,
+    poll_count: attempts.length,
+    total_ms,
+    attempts,
+    final_response: last?.json,
+  });
+  return { ...last, attempts, total_ms, poll_count: attempts.length };
 }
 
 /** POST /v1/api/3d/query, recorded. */

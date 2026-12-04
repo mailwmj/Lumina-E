@@ -37,6 +37,10 @@ python3 make-inputs.py            # 需要 Pillow
 | `05-component.mjs` | 组件拆分：步骤 2 的 fbx URL 原样喂 `hy-3d-component`；被拒则 `hy-3d-format` 转 fbx 再喂 | 30（+5 若走 format） |
 | `06-normal-textured.mjs` | 单图 Normal（几何+纹理），face_count=200000，`enable_pbr`，`tex_res=2k`，带背景图 | 55 |
 | `07-query-edge.mjs` | 不存在 id / 非法 id / 已完成 id 重复查询 / 跨模型查询 / 429 Retry-After 汇总 | 0 |
+| `10-cutout.mjs` | AI 抠图 `/v1/wand/tool/image-cutout`（POST 提交 + GET 轮询）：带背景图 × lite/flash、纯透明底图、6000×4000 JPEG | 0 积分（按 tokens 计费 0.009–0.16 元/张） |
+| `10b-analyze-cutout.py` | 抠图结果 PNG 分析：IHDR color type、alpha 直方图（透明/半透明占比）、与输入尺寸比对 | 0 |
+| `11-format.mjs` | `hy-3d-format` glb→FBX（5 积分）再把产物喂 `hy-3d-component`（30 积分），校验 `data` 字段名是 `type` 还是 `format` | 35 |
+| `12-cross-query.mjs` | 用错误 `model` 查任务 id 的报错形态矩阵（免费） | 0 |
 
 顺序：`make-inputs.py` → 提交并推送 `assets/` → `01` → `02` → `03` → `04` → `06` → `05` → `07`
 （`05` 的 format 兜底需要一个 glb，故排在 `06` 之后；`05` 本身仍先尝试步骤 2 的 fbx）。
@@ -95,5 +99,12 @@ out/03/inspect.json 所有 glb 的结构检查结果
     （25/45 计费档按是否多图区分，Geometry 多图只回 1 条 glb，预览 1024²）。文档只写了 `view_image_url`，
     但 `view_image_base64` 同样可用；正视图**不必**是 URL。对照脚本 `04b-compare-jobs.mjs`。
 11. 预览图尺寸不固定（单图 2048²、多图 1024²），UI 不要写死分辨率/格式。
+12. **AI 抠图当前对该租户未开通**：`/v1/wand/tool/image-cutout` 两个档位都返回 `402 / 401007`（服务无可用免费体验额度）。
+    额度检查先于图片解析，所以拿不到任何「图片过大」类校验错误；需控制台开后付费才能实测。
+13. **`hy-3d-format` 的 `data[]` 字段名是 `type`**（文档结构表写 `format` 是错的），无 `preview_image_url`，
+    1 个 glb→fbx 约 11 s / 2 次轮询；它产出的 fbx 与 3.6 `result_format=FBX` 的产物等价（同尺寸），
+    两条链路都能喂 `hy-3d-component`（7 部件结果一致）。
+14. **query 不做任务归属校验**：用别的模型查真实 id → `ServerError/算法服务异常`（不是 JobNotFound），
+    且「任务不存在」有两个码：3.6 是 `FailedOperation.JobNotFound`，component/format 是 `FailedOperation.JobNotExist`。
 
 完整实测报告：`../../.reports/S0.md`（`.reports/` 已 gitignore）。

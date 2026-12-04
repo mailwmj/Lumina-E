@@ -12,6 +12,8 @@ Outputs (1024x1024 PNG, committed so they can be served over a public raw URL):
   assets/right.png      right view, neutral background
   assets/top.png        top view, neutral background
   assets/back.png       back view, neutral background
+  out/10/inputs/        S0c extras (not committed): transparent-background PNG,
+                        oversized 6000x4000 JPEG
 
 Usage: python3 make-inputs.py [--size 1024]
 """
@@ -179,6 +181,31 @@ def cluttered_background(fg: Image.Image, size: int, seed: int = 7) -> Image.Ima
     return bg
 
 
+def write_extras(size: int) -> None:
+    """S0c inputs: a transparent-background PNG and an oversized JPEG."""
+    out_dir = os.path.join(HERE, "out", "10", "inputs")
+    os.makedirs(out_dir, exist_ok=True)
+
+    front = render("front", size)
+    rgba = front.convert("RGBA")
+    px = rgba.load()
+    bg = (242, 242, 245)
+    for y in range(rgba.size[1]):
+        for x in range(rgba.size[0]):
+            r, g, b, _ = px[x, y]
+            if abs(r - bg[0]) <= 6 and abs(g - bg[1]) <= 6 and abs(b - bg[2]) <= 6:
+                px[x, y] = (r, g, b, 0)
+    rgba.save(os.path.join(out_dir, "front_transparent.png"))
+
+    big = cluttered_background(render("front", 2048), 2048).resize((6000, 4000), Image.LANCZOS)
+    big.save(os.path.join(out_dir, "front_big_6000x4000.jpg"), quality=85)
+
+    for name in ("front_transparent.png", "front_big_6000x4000.jpg"):
+        p = os.path.join(out_dir, name)
+        with Image.open(p) as im:
+            print(f"{name}: {im.size[0]}x{im.size[1]} {im.mode} {os.path.getsize(p) // 1024} KiB")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--size", type=int, default=1024)
@@ -190,6 +217,8 @@ def main() -> None:
     cluttered_background(front, args.size).save(os.path.join(ASSETS, "front_bg.png"))
     for v in ("left", "right", "top", "back"):
         render(v, args.size).save(os.path.join(ASSETS, f"{v}.png"))
+
+    write_extras(args.size)
 
     for name in ("front.png", "front_bg.png", "left.png", "right.png", "top.png", "back.png"):
         p = os.path.join(ASSETS, name)
