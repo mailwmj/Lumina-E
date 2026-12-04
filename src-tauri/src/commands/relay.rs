@@ -680,3 +680,6 @@ pub async fn export_model_parts_zip(req: ExportModelPartsZipRequest) -> Result<S
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod g3_live;
