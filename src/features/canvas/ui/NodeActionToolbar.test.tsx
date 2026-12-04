@@ -229,4 +229,55 @@ describe('NodeActionToolbar', () => {
       useSettingsStore.setState({ downloadPresetPaths: [] });
     }
   });
+
+  it('caps the 3D download menu to the viewport and dismisses on outside click or Escape with focus restored', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 700 });
+    useSettingsStore.setState({
+      downloadPresetPaths: Array.from({ length: 8 }, (_, index) => `/presets/models-${index + 1}`),
+    });
+    try {
+      await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+        modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+        requestedModelFormat: 'fbx',
+        extraFiles: [{ format: 'fbx', path: '/projects/p1/outputs/models/model-a7f2c1.fbx' }],
+        completedAt: 1,
+      });
+      const downloadButton = findButton('nodeToolbar.download')!;
+      const openMenu = async () => {
+        await act(async () => {
+          downloadButton.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 980, clientY: 660 }));
+        });
+        return document.body.querySelector<HTMLElement>('[role="menu"]')!;
+      };
+
+      const menu = await openMenu();
+      expect(menu).not.toBeNull();
+      const panel = menu.parentElement!;
+      const top = Number.parseFloat(panel.style.top);
+      const maxHeight = Number.parseFloat(panel.style.maxHeight);
+      expect(maxHeight).toBeLessThanOrEqual(700 - top - 8);
+      expect(panel.className).toContain('overflow-y-auto');
+      expect(menu.className).toContain('overflow-y-auto');
+
+      // Outside pointerdown closes and returns focus to the trigger.
+      await act(async () => {
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      });
+      expect(document.body.querySelector('[role="menu"]')).toBeNull();
+      expect(document.activeElement).toBe(downloadButton);
+
+      // Escape closes too and restores focus.
+      await openMenu();
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      expect(document.body.querySelector('[role="menu"]')).toBeNull();
+      expect(document.activeElement).toBe(downloadButton);
+    } finally {
+      useSettingsStore.setState({ downloadPresetPaths: [] });
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
+    }
+  });
 });

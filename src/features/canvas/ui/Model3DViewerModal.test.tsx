@@ -27,9 +27,13 @@ const sceneMocks = vi.hoisted(() => {
     cancelledFrames: [] as number[],
     peakContexts: 0,
     failRendererOnce: false,
-    externalTextureUrl: null as string | null,
+    blockedAssets: false,
     failFirstPart: false,
-    fetchCalls: [] as string[],
+    failSecondPart: false,
+    spyFirstBuild: false,
+    firstDisposeSpies: null as null | { geometry: ReturnType<typeof vi.fn>; material: ReturnType<typeof vi.fn>; texture: ReturnType<typeof vi.fn> },
+    readPaths: [] as string[],
+    parsedIndex: 0,
     lateDisposeSpies: null as null | { geometry: ReturnType<typeof vi.fn>; material: ReturnType<typeof vi.fn>; texture: ReturnType<typeof vi.fn> },
   };
   return state;
@@ -84,29 +88,25 @@ vi.mock('three/examples/jsm/controls/OrbitControls.js', () => {
 
 vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
   GLTFLoader: class {
-    manager: { resolveURL?: (url: string) => string } | undefined;
-    constructor(manager?: { resolveURL?: (url: string) => string }) {
-      this.manager = manager;
-    }
-    load(url: string, onLoad: (gltf: { scene: THREE.Object3D }) => void, _progress?: unknown, onError?: (error: Error) => void) {
+    parse(
+      _data: ArrayBuffer,
+      _path: string,
+      onLoad: (gltf: { scene: THREE.Object3D }) => void,
+      onError?: (error: Error) => void
+    ) {
+      const url = sceneMocks.readPaths[sceneMocks.parsedIndex] ?? '';
+      sceneMocks.parsedIndex += 1;
       sceneMocks.loadedUrls.push(url);
-      if (sceneMocks.externalTextureUrl) {
-        // Mirrors three: referenced resources go through LoadingManager.resolveURL first.
-        const resolved = this.manager?.resolveURL?.(sceneMocks.externalTextureUrl) ?? sceneMocks.externalTextureUrl;
-        if (resolved === sceneMocks.externalTextureUrl) {
-          sceneMocks.fetchCalls.push(resolved);
-          // eslint-disable-next-line no-console
-          console.error(`Failed to load ${resolved}`);
-        }
-        onError?.(new Error('external texture could not be loaded'));
-        return;
-      }
       if (url.includes('broken')) {
-        onError?.(new Error('load failed'));
+        onError?.(new Error('parse failed'));
         return;
       }
       if (sceneMocks.failFirstPart && url.includes('part-1.glb')) {
         onError?.(new Error('part load failed'));
+        return;
+      }
+      if (sceneMocks.failSecondPart && url.includes('part-2.glb')) {
+        onError?.(new Error('second part failed'));
         return;
       }
       const build = () => {
@@ -120,6 +120,13 @@ vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
         const scene = new THREE.Group();
         scene.add(mesh);
         sceneMocks.roots.push(scene);
+        if (sceneMocks.spyFirstBuild && !sceneMocks.firstDisposeSpies) {
+          sceneMocks.firstDisposeSpies = {
+            geometry: vi.spyOn(geometry, 'dispose'),
+            material: vi.spyOn(material, 'dispose'),
+            texture: vi.spyOn(texture, 'dispose'),
+          };
+        }
         return { geometry, material, texture, scene };
       };
       if (url.includes('late')) {
@@ -137,6 +144,20 @@ vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
     }
   },
 }));
+
+vi.mock('@/features/canvas/application/model3dAsset', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/canvas/application/model3dAsset')>();
+  return {
+    ...actual,
+    readModel3dBytes: vi.fn(async (path: string) => {
+      sceneMocks.readPaths.push(path);
+      return new ArrayBuffer(8);
+    }),
+    assertEmbeddedModel3dAssets: vi.fn(() => {
+      if (sceneMocks.blockedAssets) throw new actual.Model3dExternalAssetError();
+    }),
+  };
+});
 
 const tauriMocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 
@@ -227,9 +248,13 @@ describe('Model3DViewerModal', () => {
     sceneMocks.roots = [];
     sceneMocks.peakContexts = 0;
     sceneMocks.failRendererOnce = false;
-    sceneMocks.externalTextureUrl = null;
+    sceneMocks.blockedAssets = false;
     sceneMocks.failFirstPart = false;
-    sceneMocks.fetchCalls = [];
+    sceneMocks.failSecondPart = false;
+    sceneMocks.spyFirstBuild = false;
+    sceneMocks.firstDisposeSpies = null;
+    sceneMocks.readPaths = [];
+    sceneMocks.parsedIndex = 0;
     sceneMocks.lateDisposeSpies = null;
     sceneMocks.rafIds = [];
     sceneMocks.cancelledFrames = [];
@@ -280,7 +305,7 @@ describe('Model3DViewerModal', () => {
     const data = resultData();
     await renderViewer(data);
 
-    expect(sceneMocks.loadedUrls).toEqual(['asset://localhost//projects/p1/outputs/models/model-a7f2c1.glb']);
+    expect(sceneMocks.loadedUrls).toEqual(['/projects/p1/outputs/models/model-a7f2c1.glb']);
     expect(sceneMocks.controls).toHaveLength(1);
     const controls = sceneMocks.controls[0] as unknown as { enableDamping: boolean; screenSpacePanning: boolean };
     expect(controls.enableDamping).toBe(true);
@@ -354,8 +379,8 @@ describe('Model3DViewerModal', () => {
 
     // All parts load and the same-frame capture is persisted into the project images.
     expect(sceneMocks.loadedUrls).toEqual([
-      'asset://localhost//projects/p1/outputs/models/part-1.glb',
-      'asset://localhost//projects/p1/outputs/models/part-2.glb',
+      '/projects/p1/outputs/models/part-1.glb',
+      '/projects/p1/outputs/models/part-2.glb',
     ]);
     expect(tauriMocks.invoke).toHaveBeenCalledWith('auto_save_image_to_project', expect.objectContaining({
       imageUrl: 'data:image/png;base64,VIEWER_PREVIEW',
@@ -411,21 +436,11 @@ describe('Model3DViewerModal', () => {
     expect(container.textContent).toContain(i18n.t('model3d.viewer.loadFailed'));
   });
 
-  it('never requests external texture URLs and keeps them out of the console', async () => {
-    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    sceneMocks.externalTextureUrl = 'https://upstream.invalid/secret-texture.png';
+  it('shows the error state without parsing when the asset guard rejects external resources', async () => {
+    sceneMocks.blockedAssets = true;
     await renderViewer(resultData());
-
-    expect(sceneMocks.fetchCalls).toHaveLength(0);
-    const consoleText = [consoleSpy, warnSpy, logSpy].flatMap((spy) => spy.mock.calls.flat()).join(' ');
-    expect(consoleText).not.toContain('upstream.invalid');
-    consoleSpy.mockRestore();
-    warnSpy.mockRestore();
-    logSpy.mockRestore();
+    expect(sceneMocks.parsedIndex).toBe(0);
     expect(container.textContent).toContain(i18n.t('model3d.viewer.loadFailed'));
-    consoleSpy.mockRestore();
   });
 
   it('disposes parts that finish loading after a failure and after the viewer closed', async () => {
@@ -532,6 +547,152 @@ describe('Model3DViewerModal', () => {
 
     const data = useCanvasStore.getState().nodes.find((node) => node.id === 'node-parts')!.data as Model3dResultNodeData;
     expect(data.previewImageUrl).toBeNull();
+    setActiveProject(null);
+  });
+
+  it('releases resources of parts that succeeded when a later part fails', async () => {
+    sceneMocks.spyFirstBuild = true;
+    sceneMocks.failSecondPart = true;
+    await renderViewer(resultData({
+      resultKind: 'parts',
+      previewImageUrl: '/projects/p1/outputs/images/preview.png',
+      modelUrl: null,
+      parts: [
+        { index: 0, path: '/projects/p1/outputs/models/part-1.glb' },
+        { index: 1, path: '/projects/p1/outputs/models/part-2.glb' },
+      ],
+    }));
+
+    expect(container.textContent).toContain(i18n.t('model3d.viewer.loadFailed'));
+    expect(sceneMocks.firstDisposeSpies).not.toBeNull();
+    expect(sceneMocks.firstDisposeSpies!.geometry).toHaveBeenCalled();
+    expect(sceneMocks.firstDisposeSpies!.material).toHaveBeenCalled();
+    expect(sceneMocks.firstDisposeSpies!.texture).toHaveBeenCalled();
+  });
+
+  it('releases a part that succeeds after another part already failed', async () => {
+    sceneMocks.failFirstPart = true;
+    sceneMocks.spyFirstBuild = true;
+    await act(async () => {
+      root.render(
+        <Model3DViewerModal
+          open
+          nodeId="0f7a4c11-2222"
+          data={resultData({
+            resultKind: 'parts',
+            previewImageUrl: '/projects/p1/outputs/images/preview.png',
+            modelUrl: null,
+            parts: [
+              { index: 0, path: '/projects/p1/outputs/models/part-1.glb' },
+              { index: 1, path: '/projects/p1/outputs/models/late-part-2.glb' },
+            ],
+          })}
+          projectId="p1"
+          onClose={() => undefined}
+        />
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 90)); });
+
+    expect(sceneMocks.firstDisposeSpies).not.toBeNull();
+    expect(sceneMocks.firstDisposeSpies!.geometry).toHaveBeenCalled();
+    expect(sceneMocks.firstDisposeSpies!.texture).toHaveBeenCalled();
+  });
+
+  it('releases the original textures stashed by the clay render mode on close', async () => {
+    const textureDispose = vi.spyOn(THREE.Texture.prototype, 'dispose');
+    try {
+      await renderViewer(resultData());
+      const clayButton = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+        .find((button) => button.textContent === i18n.t('model3d.viewer.modeClay'))!;
+      await act(async () => clayButton.click());
+      expect(textureDispose).not.toHaveBeenCalled();
+
+      await act(async () => root.render(
+        <Model3DViewerModal open={false} nodeId="0f7a4c11-2222" data={resultData()} projectId="p1" onClose={() => undefined} />
+      ));
+      expect(textureDispose).toHaveBeenCalledTimes(1);
+    } finally {
+      textureDispose.mockRestore();
+    }
+  });
+
+  it('drops a stale capture when the same node is reopened after a project switch', async () => {
+    setActiveProject('p1');
+    setResultNodes(['node-parts'], {
+      resultKind: 'parts',
+      previewImageUrl: null,
+      modelUrl: null,
+      parts: [{ index: 0, path: '/projects/p1/outputs/models/part-1.glb' }],
+    });
+    const captures: Array<(path: string) => void> = [];
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === 'auto_save_image_to_project') {
+        return new Promise<string>((resolve) => { captures.push(resolve); });
+      }
+      return Promise.resolve('/exports/model-0f7a4c11.glb');
+    });
+
+    await act(async () => root.render(<ResultNodeHarness />));
+    const nodeRoot = () => container.querySelector<HTMLElement>('[aria-busy]')!;
+    const openViewer = async () => {
+      await act(async () => { nodeRoot().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    };
+    const closeViewer = async () => {
+      const closeButton = document.body.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('model3d.viewer.close')}"]`)!;
+      await act(async () => closeButton.click());
+    };
+
+    await openViewer();
+    expect(captures).toHaveLength(1);
+
+    setActiveProject('p2');
+    await act(async () => { await Promise.resolve(); });
+    setActiveProject('p1');
+    await openViewer();
+    expect(captures).toHaveLength(2);
+
+    await act(async () => {
+      captures[0]('/projects/p1/outputs/images/stale-preview.png');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const data = useCanvasStore.getState().nodes.find((node) => node.id === 'node-parts')!.data as Model3dResultNodeData;
+    expect(data.previewImageUrl).toBeNull();
+
+    // The newest capture still lands.
+    await act(async () => {
+      captures[1]('/projects/p1/outputs/images/fresh-preview.png');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const updated = useCanvasStore.getState().nodes.find((node) => node.id === 'node-parts')!.data as Model3dResultNodeData;
+    expect(updated.previewImageUrl).toBe('/projects/p1/outputs/images/fresh-preview.png');
+
+    await closeViewer();
+    setActiveProject(null);
+  });
+
+  it('does not reopen the viewer when an unmounted node remounts', async () => {
+    setActiveProject('p1');
+    setResultNodes(['node-remount'], { modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb', completedAt: 1 });
+    await act(async () => root.render(<ResultNodeHarness />));
+    await act(async () => {
+      container.querySelector<HTMLElement>('[aria-busy]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(sceneMocks.createdContexts).toBe(1);
+
+    await act(async () => root.render(<div />));
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    await act(async () => root.render(<ResultNodeHarness />));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(sceneMocks.createdContexts).toBe(1);
     setActiveProject(null);
   });
 });

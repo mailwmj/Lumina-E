@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { LoadingManager } from 'three';
-import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
+import {
+  assertEmbeddedModel3dAssets,
+  Model3dExternalAssetError,
+  readModel3dBytes,
+} from '@/features/canvas/application/model3dAsset';
 import { logger } from '@/lib/logger';
 
 export type Model3dSceneStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -31,28 +34,21 @@ interface SceneRuntime {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
-  roots: THREE.Object3D[];
+  /** Every loaded model tree whose GPU resources this scene owns. */
+  resources: Set<THREE.Object3D>;
   partRoots: Map<number, THREE.Object3D>;
-  clayMaterials: Map<string, THREE.MeshStandardMaterial>;
+  /** Original textures detached by the clay render mode; released with the scene. */
+  stashedTextures: Set<THREE.Texture>;
   savedPose: { position: THREE.Vector3; target: THREE.Vector3 } | null;
   frameId: number | null;
   resizeObserver: ResizeObserver | null;
   disposed: boolean;
+  ended: boolean;
 }
 
 const ACCENT_HIGHLIGHT = 0x9de500;
 const CLAY_COLOR = 0xd8d8d8;
-/** Only resources we produced locally may be fetched by the loader. */
-const ALLOWED_ASSET_PROTOCOLS = ['blob:', 'data:', 'asset:', 'http://asset.localhost', 'https://asset.localhost', 'tauri:'];
-const BLOCKED_ASSET_URL = 'data:application/x-lumina-blocked,0';
 const disposedObjects = new WeakSet<THREE.Object3D>();
-
-function isAllowedModel3dAssetUrl(url: unknown): boolean {
-  if (typeof url !== 'string') return false;
-  const value = url.trim().toLowerCase();
-  if (!value) return false;
-  return ALLOWED_ASSET_PROTOCOLS.some((protocol) => value.startsWith(protocol));
-}
 
 /** Releases geometry/materials/textures of a loaded model tree exactly once. */
 function disposeModel3dObject(root: THREE.Object3D): void {
@@ -73,15 +69,7 @@ function disposeModel3dObject(root: THREE.Object3D): void {
 type Model3dLoadFailure = 'blocked-asset' | 'load-failed' | 'context-unavailable';
 
 function classifyLoadFailure(error: unknown): Model3dLoadFailure {
-  return error instanceof Model3dAssetBlockedError ? 'blocked-asset' : 'load-failed';
-}
-
-/** Thrown when a model references remote resources; never carries the upstream URL. */
-class Model3dAssetBlockedError extends Error {
-  constructor() {
-    super('Model references a blocked external asset');
-    this.name = 'Model3dAssetBlockedError';
-  }
+  return error instanceof Model3dExternalAssetError ? 'blocked-asset' : 'load-failed';
 }
 
 function disposeMaterial(material: THREE.Material): void {
@@ -95,23 +83,42 @@ function disposeMaterial(material: THREE.Material): void {
   material.dispose();
 }
 
+/** Registers a loaded model tree; releases it immediately when the scene already ended. */
+function registerSceneResource(runtime: SceneRuntime, root: THREE.Object3D): boolean {
+  if (runtime.disposed || runtime.ended) {
+    disposeModel3dObject(root);
+    return false;
+  }
+  runtime.resources.add(root);
+  return true;
+}
+
+/** Releases every registered resource (models plus clay-mode stashed textures). */
+function releaseSceneResources(runtime: SceneRuntime): void {
+  for (const root of runtime.resources) disposeModel3dObject(root);
+  runtime.resources.clear();
+  for (const texture of runtime.stashedTextures) texture.dispose();
+  runtime.stashedTextures.clear();
+}
+
+/** Marks the scene finished and releases resources; late loads are released on arrival. */
+function endScene(runtime: SceneRuntime): void {
+  if (runtime.ended) return;
+  runtime.ended = true;
+  releaseSceneResources(runtime);
+}
+
 /** Releases every GPU resource the viewer created; safe to call more than once. */
 function disposeModel3dScene(runtime: SceneRuntime): void {
   if (runtime.disposed) return;
   runtime.disposed = true;
+  endScene(runtime);
   if (runtime.frameId !== null) {
     cancelAnimationFrame(runtime.frameId);
     runtime.frameId = null;
   }
   runtime.resizeObserver?.disconnect();
   runtime.controls.dispose();
-  for (const root of runtime.roots) {
-    disposeModel3dObject(root);
-  }
-  for (const material of runtime.clayMaterials.values()) {
-    material.dispose();
-  }
-  runtime.clayMaterials.clear();
   runtime.scene.clear();
   runtime.renderer.dispose();
   runtime.renderer.forceContextLoss();
@@ -214,8 +221,9 @@ export function useModel3dScene({ containerRef, enabled, modelUrl, parts }: UseM
     controls.minDistance = 0.05;
 
     const runtime: SceneRuntime = {
-      renderer, scene, camera, controls, roots: [], partRoots: new Map(),
-      clayMaterials: new Map(), savedPose: null, frameId: null, resizeObserver: null, disposed: false,
+      renderer, scene, camera, controls, resources: new Set(), partRoots: new Map(),
+      stashedTextures: new Set(), savedPose: null, frameId: null, resizeObserver: null,
+      disposed: false, ended: false,
     };
     runtimeRef.current = runtime;
 
@@ -239,67 +247,46 @@ export function useModel3dScene({ containerRef, enabled, modelUrl, parts }: UseM
     };
     runtime.frameId = requestAnimationFrame(animate);
 
-    // Never fetch anything but local assets: GLB textures may reference remote URLs.
-    const loadingManager = new LoadingManager();
-    const blockedAssetUrls: string[] = [];
-    loadingManager.setURLModifier((url) => {
-      if (isAllowedModel3dAssetUrl(url)) return url;
-      blockedAssetUrls.push(url);
-      return BLOCKED_ASSET_URL;
-    });
-    const loader = new GLTFLoader(loadingManager);
-    let aborted = false;
-    const load = (path: string) => new Promise<THREE.Object3D>((resolve, reject) => {
-      loader.load(
-        resolveImageDisplayUrl(path),
-        (gltf) => {
-          if (aborted || disposed || runtime.disposed) {
-            // The viewer closed (or the batch failed) while this model was in flight.
-            disposeModel3dObject(gltf.scene);
-          }
-          resolve(gltf.scene);
-        },
-        undefined,
-        () => {
-          aborted = true;
-          reject(blockedAssetUrls.length > 0 ? new Model3dAssetBlockedError() : new Error('model load failed'));
-        }
-      );
-    });
+    // Models are read from their local file and parsed from bytes: any external image or
+    // buffer reference rejects the whole model before the loader can issue a request.
+    const loader = new GLTFLoader();
+    const load = (path: string): Promise<THREE.Object3D> => readModel3dBytes(path)
+      .then((bytes) => {
+        assertEmbeddedModel3dAssets(new Uint8Array(bytes));
+        return new Promise<THREE.Object3D>((resolve, reject) => {
+          loader.parse(
+            bytes,
+            '',
+            (gltf) => {
+              // Register immediately so every later exit path can release it.
+              registerSceneResource(runtime, gltf.scene);
+              resolve(gltf.scene);
+            },
+            () => reject(new Error('model parse failed'))
+          );
+        });
+      })
+      .catch((error) => {
+        if (error instanceof Model3dExternalAssetError) throw error;
+        throw new Error('model load failed');
+      });
 
     const loadAll = async () => {
       if (partList.length > 0) {
         const settled = await Promise.allSettled(partList.map((part) => load(part.path)));
         const failure = settled.find((item): item is PromiseRejectedResult => item.status === 'rejected');
-        if (failure) {
-          aborted = true;
-          if (blockedAssetUrls.length > 0) throw new Model3dAssetBlockedError();
-          throw new Error('model load failed');
-        }
-        const roots = settled
-          .map((item) => (item as PromiseFulfilledResult<THREE.Object3D>).value);
-        if (blockedAssetUrls.length > 0) {
-          roots.forEach(disposeModel3dObject);
-          throw new Model3dAssetBlockedError();
-        }
+        if (failure) throw failure.reason;
+        const roots = settled.map((item) => (item as PromiseFulfilledResult<THREE.Object3D>).value);
         return roots.map((root, index) => ({ root, partIndex: partList[index].index }));
       }
       const root = await load(modelUrl as string);
-      if (blockedAssetUrls.length > 0) {
-        disposeModel3dObject(root);
-        throw new Model3dAssetBlockedError();
-      }
       return [{ root, partIndex: null as number | null }];
     };
 
     void loadAll().then((loaded) => {
-      if (disposed || runtime.disposed || aborted) {
-        loaded.forEach((item) => disposeModel3dObject(item.root));
-        return;
-      }
+      if (disposed || runtime.disposed || runtime.ended) return;
       const stats: Model3dPartStats[] = [];
       for (const item of loaded) {
-        runtime.roots.push(item.root);
         scene.add(item.root);
         if (item.partIndex !== null) {
           runtime.partRoots.set(item.partIndex, item.root);
@@ -313,7 +300,7 @@ export function useModel3dScene({ containerRef, enabled, modelUrl, parts }: UseM
           stats.push({ index: item.partIndex, triangles: Math.round(triangles) });
         }
       }
-      frameCamera(camera, controls, runtime.roots);
+      frameCamera(camera, controls, loaded.map((item) => item.root));
       runtime.savedPose = {
         position: camera.position.clone(),
         target: controls.target.clone(),
@@ -322,6 +309,8 @@ export function useModel3dScene({ containerRef, enabled, modelUrl, parts }: UseM
       setStatus('ready');
     }).catch((error) => {
       if (disposed || runtime.disposed) return;
+      // A failed batch must not keep the resources that already arrived.
+      endScene(runtime);
       // Never log the raw error: loader errors carry the (possibly upstream) asset URL.
       logger.warn('[Model3dViewer] model load failed', { reason: classifyLoadFailure(error) });
       setStatus('error');
@@ -390,7 +379,7 @@ export function useModel3dScene({ containerRef, enabled, modelUrl, parts }: UseM
     setRenderModeState(mode);
     const runtime = runtimeRef.current;
     if (!runtime) return;
-    for (const root of runtime.roots) {
+    for (const root of runtime.resources) {
       root.traverse((child) => {
         const mesh = child as THREE.Mesh;
         if (!mesh.isMesh) return;
@@ -402,14 +391,19 @@ export function useModel3dScene({ containerRef, enabled, modelUrl, parts }: UseM
           if (mode === 'clay') {
             if (!standard.userData.viewerColor) {
               standard.userData.viewerColor = standard.color ? standard.color.getHex() : 0xffffff;
-              if (standard.map) standard.userData.viewerMap = standard.map;
+              if (standard.map) {
+                standard.userData.viewerMap = standard.map;
+                runtime.stashedTextures.add(standard.map);
+              }
             }
             standard.color?.setHex(CLAY_COLOR);
             if ('map' in standard) standard.map = null;
           } else if (standard.userData.viewerColor) {
             standard.color?.setHex(standard.userData.viewerColor as number);
             if ('map' in standard && standard.userData.viewerMap) {
-              standard.map = standard.userData.viewerMap as THREE.Texture;
+              const restored = standard.userData.viewerMap as THREE.Texture;
+              standard.map = restored;
+              runtime.stashedTextures.delete(restored);
             }
             delete standard.userData.viewerColor;
             delete standard.userData.viewerMap;
@@ -423,7 +417,7 @@ export function useModel3dScene({ containerRef, enabled, modelUrl, parts }: UseM
   /** Renders the current camera pose and returns a same-frame PNG data URL. */
   const capturePreview = useCallback((): string | null => {
     const runtime = runtimeRef.current;
-    if (!runtime || runtime.disposed || runtime.roots.length === 0) return null;
+    if (!runtime || runtime.disposed || runtime.ended || runtime.resources.size === 0) return null;
     runtime.controls.update();
     runtime.renderer.render(runtime.scene, runtime.camera);
     try {

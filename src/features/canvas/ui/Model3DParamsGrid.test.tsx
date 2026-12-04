@@ -72,4 +72,24 @@ describe('Model3DParamsGrid face count input', () => {
 
     expect(onChange).toHaveBeenCalledWith({ faceCount: 32000 });
   });
+
+  it('commits Enter and blur against the last committed value', async () => {
+    const onChange = vi.fn();
+    await renderGrid(onChange);
+    const input = container.querySelector<HTMLInputElement>(`[aria-label="${i18n.t('model3d.params.faceCountInput')}"]`)!;
+    const setValue = (value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    await act(async () => { input.focus(); });
+    await act(async () => { setValue('32000'); });
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    expect(onChange).toHaveBeenLastCalledWith({ faceCount: 32000 });
+
+    await act(async () => { setValue('64000'); });
+    await act(async () => { input.blur(); });
+    expect(onChange).toHaveBeenLastCalledWith({ faceCount: 64000 });
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
 });

@@ -68,7 +68,7 @@ export function Model3DDownloadMenu({
     <UiPanel
       role="menu"
       aria-label={t('model3d.viewer.download')}
-      className={`min-w-[280px] p-2 ${className}`}
+      className={`max-h-full min-w-[280px] overflow-y-auto p-2 ${className}`}
       onClick={(event) => event.stopPropagation()}
     >
       {isSplit ? (

@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { NodeToolbar as ReactFlowNodeToolbar } from '@xyflow/react';
 import { createPortal } from 'react-dom';
+import { usePopoverDismiss } from '@/components/ui/usePopoverDismiss';
 import {
   Copy,
   Crop,
@@ -82,14 +83,26 @@ const toolIconMap: Record<ToolIconKey, typeof Crop> = {
 
 const MODEL3D_DOWNLOAD_MENU_WIDTH = 300;
 const MODEL3D_DOWNLOAD_MENU_HEIGHT = 220;
+const MODEL3D_DOWNLOAD_MENU_MIN_HEIGHT = 160;
+const VIEWPORT_MARGIN = 8;
 
 /** Keeps the download menu inside the viewport (portal, so coordinates are viewport-based). */
-function resolveModel3dMenuPosition(anchor: { x: number; y: number }): { left: string; top: string } {
+function resolveModel3dMenuPosition(anchor: { x: number; y: number }): {
+  left: string;
+  top: string;
+  maxHeight: string;
+} {
   const viewportWidth = typeof window === 'undefined' ? 1024 : window.innerWidth;
   const viewportHeight = typeof window === 'undefined' ? 768 : window.innerHeight;
-  const left = Math.max(8, Math.min(anchor.x, viewportWidth - MODEL3D_DOWNLOAD_MENU_WIDTH - 8));
-  const top = Math.max(8, Math.min(anchor.y + 8, viewportHeight - MODEL3D_DOWNLOAD_MENU_HEIGHT - 8));
-  return { left: `${left}px`, top: `${top}px` };
+  const left = Math.max(VIEWPORT_MARGIN, Math.min(anchor.x, viewportWidth - MODEL3D_DOWNLOAD_MENU_WIDTH - VIEWPORT_MARGIN));
+  const preferredTop = Math.min(anchor.y + 8, viewportHeight - MODEL3D_DOWNLOAD_MENU_HEIGHT - VIEWPORT_MARGIN);
+  const top = Math.max(VIEWPORT_MARGIN, preferredTop);
+  // Whatever room is left below the trigger; the panel scrolls inside it.
+  const maxHeight = Math.max(
+    MODEL3D_DOWNLOAD_MENU_MIN_HEIGHT,
+    viewportHeight - top - VIEWPORT_MARGIN
+  );
+  return { left: `${left}px`, top: `${top}px`, maxHeight: `${maxHeight}px` };
 }
 
 const TOOLBAR_BUTTON_RADIUS_CLASS = 'rounded-full';
@@ -377,6 +390,15 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
   const canDownloadModel3d = isModel3dResultReady
     && (model3dDownloadOptions.length > 0 || Boolean(model3dPartPaths?.length));
   const [model3dDownloadAnchor, setModel3dDownloadAnchor] = useState<{ x: number; y: number } | null>(null);
+  const model3dDownloadTriggerRef = useRef<HTMLElement | null>(null);
+  const model3dDownloadPanelRef = useRef<HTMLDivElement | null>(null);
+  usePopoverDismiss({
+    isOpen: model3dDownloadAnchor !== null,
+    onDismiss: () => setModel3dDownloadAnchor(null),
+    triggerRef: model3dDownloadTriggerRef,
+    panelRef: model3dDownloadPanelRef,
+    restoreFocusOnOutsideClick: true,
+  });
 
   const handleModel3dDownload = useCallback(async (targetDir?: string) => {
     if (!isModel3dResultNode(node)) return;
@@ -463,6 +485,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
                 void handleModel3dDownload();
                 return;
               }
+              model3dDownloadTriggerRef.current = event.currentTarget;
               setModel3dDownloadAnchor({ x: event.clientX, y: event.clientY });
             }}
           >
@@ -623,7 +646,8 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
 
       {model3dDownloadAnchor && isModel3dResultNode(node) && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed z-[120]"
+          ref={model3dDownloadPanelRef}
+          className="fixed z-[120] w-[300px] overflow-y-auto"
           style={resolveModel3dMenuPosition(model3dDownloadAnchor)}
         >
           <Model3DDownloadMenu
