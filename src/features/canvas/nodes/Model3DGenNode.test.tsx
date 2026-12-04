@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   prepareNodeImageFromFile: vi.fn(),
   updateInternals: vi.fn(),
   setCenter: vi.fn().mockResolvedValue(true),
+  resolveImageTransparency: vi.fn(),
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -44,6 +45,11 @@ vi.mock('@xyflow/react', async (importOriginal) => ({
 }));
 
 vi.mock('../ui/CanvasHandle', () => ({ CanvasHandle: () => null }));
+vi.mock('@/features/canvas/application/imageMattingRun', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/canvas/application/imageMattingRun')>(),
+  resolveImageTransparency: mocks.resolveImageTransparency,
+}));
+
 vi.mock('@/features/canvas/application/imageData', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/features/canvas/application/imageData')>();
   return {
@@ -123,6 +129,7 @@ describe('Model3DGenNode', () => {
     mocks.invoke.mockImplementation((cmd: string) => (cmd === 'read_image_dimensions'
       ? Promise.resolve({ width: 1024, height: 1024 })
       : Promise.reject(new Error(`unexpected invoke ${cmd}`))));
+    mocks.resolveImageTransparency.mockResolvedValue(null);
     mocks.prepareNodeImageFromFile.mockResolvedValue({
       imageUrl: '/projects/p1/uploads/uploaded.png',
       previewImageUrl: '/projects/p1/uploads/uploaded-preview.png',
@@ -325,6 +332,99 @@ describe('Model3DGenNode', () => {
     expect(createdUpload.type).toBe(CANVAS_NODE_TYPES.upload);
     expect(createdUpload.position.x).toBeLessThan(gen.position.x);
     expect(JSON.stringify(nodes.find((n) => n.id === gen.id)!.data)).not.toContain('uploaded.png');
+  });
+
+  it('marks opaque views, keeps transparent views on a checkerboard, and asks once before generating', async () => {
+    mocks.resolveImageTransparency.mockImplementation(async (source: string) => source !== '/front.png');
+    const imgFront = makeNode(CANVAS_NODE_TYPES.upload, 'img-f', { x: 0, y: 0 }, { imageUrl: '/front.png' });
+    const imgBack = makeNode(CANVAS_NODE_TYPES.upload, 'img-b', { x: 0, y: 200 }, { imageUrl: '/back.png' });
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-pro' });
+    useCanvasStore.getState().setCanvasData([imgFront, imgBack, gen], []);
+    connectImageToModel3dView(imgFront.id, gen.id, 'front');
+    connectImageToModel3dView(imgBack.id, gen.id, 'back');
+    await renderGenNode(gen.id);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(container.querySelector('[data-bg-warning="front"]')).not.toBeNull();
+    expect(container.querySelector('[data-bg-warning="back"]')).toBeNull();
+    expect(container.querySelector('[data-slot="back"] .checkerboard-surface')).not.toBeNull();
+    expect(container.querySelector('[data-slot="front"] .checkerboard-surface')).toBeNull();
+
+    // Any generate attempt first asks once whether to keep the opaque background.
+    const genBtn = () => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes(i18n.t('canvas.generate')))!;
+    await act(async () => { genBtn().click(); });
+    expect(document.body.textContent).toContain(i18n.t('model3d.matting.confirmTitle'));
+    expect(mocks.invoke).not.toHaveBeenCalledWith('submit_model3d_job', expect.anything());
+
+    mocks.invoke.mockResolvedValueOnce({
+      job_id: 'relay-confirm',
+      task: 'model3d_generate',
+      status: 'running',
+      error: null,
+      recovery: null,
+      result: null,
+    } satisfies PublicRelayJob);
+    const generateAnyway = Array.from(document.body.querySelectorAll('button'))
+      .find((b) => b.textContent === i18n.t('model3d.matting.confirmGenerate'))!;
+    await act(async () => { generateAnyway.click(); });
+    expect(mocks.invoke).toHaveBeenCalledWith('submit_model3d_job', expect.anything());
+    expect(useCanvasStore.getState().nodes.some((n) => n.type === CANVAS_NODE_TYPES.model3dResult)).toBe(true);
+  });
+
+  it('removes backgrounds from every opaque view instead of submitting when the confirmation asks for it', async () => {
+    mocks.resolveImageTransparency.mockImplementation(async (source: string) => source !== '/front.png');
+    useManagedCatalogStore.getState().setModels([
+      FULL_MODEL,
+      { public_model_id: 'matting-1', display_name: 'Matting', capability: 'image_matting', sort_order: 2, options: {} },
+    ]);
+    const imgFront = makeNode(CANVAS_NODE_TYPES.upload, 'img-f', { x: 0, y: 0 }, { imageUrl: '/front.png', aspectRatio: '1:1' });
+    const imgBack = makeNode(CANVAS_NODE_TYPES.upload, 'img-b', { x: 0, y: 200 }, { imageUrl: '/back.png', aspectRatio: '1:1' });
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-pro' });
+    useCanvasStore.getState().setCanvasData([imgFront, imgBack, gen], []);
+    connectImageToModel3dView(imgFront.id, gen.id, 'front');
+    connectImageToModel3dView(imgBack.id, gen.id, 'back');
+    await renderGenNode(gen.id);
+    await act(async () => { await Promise.resolve(); });
+
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'submit_image_matting_job') {
+        return {
+          job_id: 'relay-matting',
+          task: 'image_matting',
+          status: 'running',
+          error: null,
+          recovery: null,
+          result: null,
+        } satisfies PublicRelayJob;
+      }
+      if (command === 'get_relay_job') {
+        return {
+          job_id: 'relay-matting',
+          task: 'image_matting',
+          status: 'succeeded',
+          error: null,
+          recovery: null,
+          result: { files: [{ role: 'image', format: 'png', index: null, path: '/projects/p1/outputs/images/matted.png' }] },
+        } satisfies PublicRelayJob;
+      }
+      throw new Error(`unexpected invoke ${command}`);
+    });
+
+    const genBtn = () => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes(i18n.t('canvas.generate')))!;
+    await act(async () => { genBtn().click(); });
+    const removeFirst = Array.from(document.body.querySelectorAll('button'))
+      .find((b) => b.textContent === i18n.t('model3d.matting.confirmRemoveBackground'))!;
+    await act(async () => { removeFirst.click(); await Promise.resolve(); });
+
+    expect(mocks.invoke).toHaveBeenCalledWith('submit_image_matting_job', expect.anything());
+    expect(mocks.invoke).not.toHaveBeenCalledWith('submit_model3d_job', expect.anything());
+    const matted = useCanvasStore.getState().nodes.find((n) => n.type === CANVAS_NODE_TYPES.exportImage)!;
+    expect(matted).toBeDefined();
+    // Only the opaque (front) view is rematted; the transparent back view keeps its original source.
+    const frontEdge = useCanvasStore.getState().edges.find((e) => e.target === gen.id && e.data?.view3d === 'front')!;
+    expect(frontEdge.source).toBe(matted.id);
+    const backEdge = useCanvasStore.getState().edges.find((e) => e.target === gen.id && e.data?.view3d === 'back')!;
+    expect(backEdge.source).toBe('img-b');
   });
 
   it('renders no parameter controls when the catalog model exposes empty options', async () => {

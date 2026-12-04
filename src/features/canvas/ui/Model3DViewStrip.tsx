@@ -42,6 +42,7 @@ export function Model3DViewStrip({
   const menuRef = useRef<HTMLDivElement>(null);
 
   const invalidViewSet = new Set<View3d>(invalidViews ?? []);
+  // Unknown transparency (unreadable alpha) is neither flagged nor blocking; only confirmed opaque counts.
   const hasNonTransparent = Boolean(
     onRemoveAllBackgrounds && MODEL3D_VIEW_ORDER.some((v) => Boolean(bindings[v]) && slotTransparency?.[v] === false)
   );

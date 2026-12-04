@@ -2,7 +2,8 @@ import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { Position, useReactFlow, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
-import { UiButton, UiSelect } from '@/components/ui';
+import { createPortal } from 'react-dom';
+import { UiButton, UiModal, UiSelect } from '@/components/ui';
 import { Loader2, Sparkles } from '@/components/ui/icons';
 import { DEFAULT_MODEL3D_PARAMS, type Model3dGenNodeData, type Model3dOutputCount, type Model3dParams, type View3d } from '@/features/canvas/domain/canvasNodes';
 import { createNodeInputGraphSelector, selectWorkflowNodes } from '@/features/canvas/application/canvasNodeSelectors';
@@ -13,6 +14,7 @@ import { createTextGenerationInputsResolver, type ResolvedImageInput } from '@/f
 import { getImageDimensions } from '@/features/canvas/application/imageDimensions';
 import { connectImageToModel3dView, createUploadNodeForModel3dView, disconnectModel3dViewSlot, listCanvasImagePickerCandidates, MODEL3D_MIN_VIEW_EDGE, MODEL3D_VIEW_ORDER, resolveModel3dViewsState, swapModel3dViewSlots } from '@/features/canvas/application/model3dViewBinding';
 import { formatModel3dRunErrorMessage, normalizeModel3dOutputCount, normalizeModel3dParamsForOptions, resolveModel3dValidationErrorCode, runModel3dGenerationNode, type Model3dGenerationRunErrorCode } from '@/features/canvas/application/model3dGenerationRun';
+import { formatImageMattingErrorMessage, resolveImageTransparency, runModel3dViewMatting } from '@/features/canvas/application/imageMattingRun';
 import { listManagedModel3dModels, resolveManagedModel3dModel, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { NODE_CONTROL_CHIP_CLASS, NODE_CONTROL_FOOTER_CLASS, NODE_CONTROL_ICON_CLASS, NODE_CONTROL_PRIMARY_BUTTON_CLASS } from '@/features/canvas/ui/nodeControlStyles';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
@@ -55,6 +57,9 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   const [tooSmallViews, setTooSmallViews] = useState<View3d[]>([]);
   const [isProbingViews, setIsProbingViews] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [slotTransparency, setSlotTransparency] = useState<Partial<Record<View3d, boolean>>>({});
+  const [isRemovingBackground, setIsRemovingBackground] = useState(false);
+  const [opaqueConfirmOpen, setOpaqueConfirmOpen] = useState(false);
   const submissionInFlightRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingUploadSlotRef = useRef<View3d | null>(null);
@@ -127,6 +132,26 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   }, [viewsState]);
 
   useEffect(() => {
+    let cancelled = false;
+    const entries = MODEL3D_VIEW_ORDER
+      .map((view) => [view, viewsState.bindings[view]?.imageUrl ?? viewsState.bindings[view]?.referenceImageUrl ?? null] as const)
+      .filter((entry): entry is readonly [View3d, string] => Boolean(entry[1]));
+    const probe = async ([view, source]: readonly [View3d, string]) => [view, await resolveImageTransparency(source)] as const;
+    if (entries.length === 0) {
+      setSlotTransparency({});
+      return;
+    }
+    void Promise.all(entries.map(probe))
+      .then((results) => {
+        if (cancelled) return;
+        const next: Partial<Record<View3d, boolean>> = {};
+        for (const [view, transparent] of results) if (transparent !== null) next[view] = transparent;
+        setSlotTransparency(next);
+      });
+    return () => { cancelled = true; };
+  }, [viewsState]);
+
+  useEffect(() => {
     const ext = data.prompt ?? '';
     if (promptCompRef.current.isComposing || ext === promptCompRef.current.committedValue) return;
     promptCompRef.current = createCompositionInputState(ext);
@@ -183,6 +208,22 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
     }
   }, [getCurrentProject, id, t, useUploadFilenameAsNodeTitle]);
 
+  const handleRemoveBackgrounds = useCallback(async (views?: readonly View3d[]) => {
+    if (isRemovingBackground) return;
+    setIsRemovingBackground(true);
+    setSubmitError(null);
+    try {
+      const result = await runModel3dViewMatting(id, {
+        t, views, onResultNodesCreated: revealGeneratedResults,
+      });
+      if (result.partialErrorMessage) setSubmitError(result.partialErrorMessage);
+    } catch (error) {
+      setSubmitError(formatImageMattingErrorMessage(t, error));
+    } finally {
+      setIsRemovingBackground(false);
+    }
+  }, [id, isRemovingBackground, revealGeneratedResults, t]);
+
   const handleGenerate = useCallback(async () => {
     if (!selectedModel || validationErrorMessage || isProbingViews || submissionInFlightRef.current) return;
     submissionInFlightRef.current = true;
@@ -199,8 +240,25 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
     }
   }, [id, isProbingViews, revealGeneratedResults, selectedModel, t, validationErrorMessage]);
 
+  // Only a confirmed opaque background triggers the warning; an unreadable alpha stays silent.
+  const opaqueViews = useMemo(
+    () => MODEL3D_VIEW_ORDER.filter((view) => Boolean(viewsState.bindings[view]) && slotTransparency[view] === false),
+    [slotTransparency, viewsState.bindings]
+  );
+  /** Batch input: every filled view that is not already proven transparent. */
+  const mattingViews = useMemo(
+    () => MODEL3D_VIEW_ORDER.filter((view) => Boolean(viewsState.bindings[view]) && slotTransparency[view] !== true),
+    [slotTransparency, viewsState.bindings]
+  );
+
+  const requestGenerate = useCallback(() => {
+    // Opaque references bake the background into the mesh; ask once before submitting.
+    if (opaqueViews.length > 0) { setOpaqueConfirmOpen(true); return; }
+    void handleGenerate();
+  }, [handleGenerate, opaqueViews.length]);
+
   const handlePromptKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void handleGenerate(); }
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); requestGenerate(); }
   };
 
   const activeError = validationErrorMessage ?? submitError;
@@ -221,7 +279,10 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
 
       <Model3DViewStrip
         bindings={viewsState.bindings} frontMissingError={viewsState.frontMissingError} invalidViews={tooSmallViews}
-        canvasImageCandidates={canvasImageCandidates} onLocateSource={handleLocate}
+        canvasImageCandidates={canvasImageCandidates} slotTransparency={slotTransparency}
+        onLocateSource={handleLocate}
+        onRemoveAllBackgrounds={isRemovingBackground ? undefined : () => { void handleRemoveBackgrounds(mattingViews); }}
+        onRemoveSlotBackground={isRemovingBackground ? undefined : (slot) => { void handleRemoveBackgrounds([slot]); }}
         onRemoveSlot={(slot) => { disconnectModel3dViewSlot(id, slot); }}
         onSwapSlots={(from, to) => { swapModel3dViewSlots(id, from, to); }}
         onPickFromCanvas={(slot, sourceNodeId) => { connectImageToModel3dView(sourceNodeId, id, slot); }}
@@ -327,7 +388,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
         <UiButton
           type="button" variant="primary" disabled={!selectedModel || Boolean(validationErrorMessage) || isProbingViews || isSubmitting} aria-busy={isSubmitting}
           className={`nodrag nowheel min-w-[88px] shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
-          onClick={(e) => { e.stopPropagation(); void handleGenerate(); }}
+          onClick={(e) => { e.stopPropagation(); requestGenerate(); }}
         >
           {isSubmitting ? <Loader2 className={`${NODE_CONTROL_ICON_CLASS} animate-spin`} strokeWidth={2.8} /> : <Sparkles className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />}
           {isSubmitting ? t('model3d.submitting') : t('canvas.generate')}
@@ -335,6 +396,38 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
       </div>
 
       {activeError && <NodeInlineError message={activeError} />}
+
+      {typeof document !== 'undefined' && createPortal(
+        <UiModal
+          isOpen={opaqueConfirmOpen}
+          title={t('model3d.matting.confirmTitle')}
+          closeLabel={t('common.close')}
+          onClose={() => setOpaqueConfirmOpen(false)}
+          widthClassName="w-[420px] max-w-[calc(100vw-24px)]"
+          footer={(
+            <>
+              <UiButton
+                type="button"
+                onClick={() => { setOpaqueConfirmOpen(false); void handleGenerate(); }}
+              >
+                {t('model3d.matting.confirmGenerate')}
+              </UiButton>
+              <UiButton
+                type="button"
+                variant="primary"
+                onClick={() => { setOpaqueConfirmOpen(false); void handleRemoveBackgrounds(mattingViews); }}
+              >
+                {t('model3d.matting.confirmRemoveBackground')}
+              </UiButton>
+            </>
+          )}
+        >
+          <p className="text-xs leading-5 text-text-muted">
+            {t('model3d.matting.confirmBody', { count: opaqueViews.length })}
+          </p>
+        </UiModal>,
+        document.body
+      )}
     </div>
   );
 });

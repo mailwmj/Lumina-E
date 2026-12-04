@@ -15,6 +15,7 @@ import {
   Copy,
   Crop,
   Download,
+  Eraser,
   Eye,
   FolderOpen,
   PenLine,
@@ -62,6 +63,8 @@ import {
   resolveModel3dDefaultFormat,
 } from '@/features/canvas/application/model3dDownload';
 import { Model3DDownloadMenu } from './Model3DDownloadMenu';
+import { NodeInlineError } from './NodeInlineError';
+import { formatImageMattingErrorMessage, runImageMattingForNode } from '@/features/canvas/application/imageMattingRun';
 
 import { logger } from '@/lib/logger';
 import {
@@ -418,8 +421,24 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     && !node.data.isGenerating
     && !node.data.generationError;
   const canCopyImage = (isUploadNode(node) || isExportImageNode(node)) && Boolean(node.data.imageUrl);
+  const isImageNode = isUploadNode(node) || isExportImageNode(node);
+  const canRemoveBackground = isImageNode
+    && Boolean(node.data.imageUrl)
+    && !node.data.isGenerating
+    && !node.data.generationError;
+  const [isRemovingBackground, setIsRemovingBackground] = useState(false);
+  const [mattingError, setMattingError] = useState<string | null>(null);
+  const handleRemoveBackground = useCallback(async () => {
+    if (isRemovingBackground) return;
+    setIsRemovingBackground(true);
+    setMattingError(null);
+    try { await runImageMattingForNode(node.id, { t }); }
+    catch (error) { setMattingError(formatImageMattingErrorMessage(t, error)); }
+    finally { setIsRemovingBackground(false); }
+  }, [isRemovingBackground, node.id, t]);
   const hasVisibleActions = Boolean(
-    canViewModel3d
+    canRemoveBackground
+    || canViewModel3d
     || canDownloadModel3d
     || canShowGenerationRecord
     || canCopyImage
@@ -586,6 +605,20 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
             {isCopyErrorSuccess ? t('nodeToolbar.copied') : t('nodeToolbar.copyErrorReport')}
           </UiChipButton>
         )}
+        {!isImageEdit && canRemoveBackground && (
+          <UiChipButton
+            key="image-remove-background"
+            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
+            disabled={isRemovingBackground}
+            onClick={(event) => {
+              event.stopPropagation();
+              void handleRemoveBackground();
+            }}
+          >
+            <Eraser className="h-3.5 w-3.5" />
+            {t(isRemovingBackground ? 'nodeToolbar.removeBackgroundRunning' : 'nodeToolbar.removeBackground')}
+          </UiChipButton>
+        )}
         {!isImageEdit && canHandleImage && (
           <UiChipButton
             key="image-download"
@@ -643,6 +676,12 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
           </UiChipButton>
         )}
       </UiPanel>
+
+      {mattingError && (
+        <div className="absolute left-1/2 top-full z-[120] mt-1 w-[280px] -translate-x-1/2">
+          <NodeInlineError message={mattingError} className="text-left" />
+        </div>
+      )}
 
       {model3dDownloadAnchor && isModel3dResultNode(node) && typeof document !== 'undefined' && createPortal(
         <div

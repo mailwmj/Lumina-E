@@ -234,6 +234,11 @@
     "copyImage": "复制图片",
     "copyImageFailed": "复制图片失败：{{message}}",
     "continueFromImage": "以此图继续生成",
+    "removeBackground": "去除背景",
+    "removeBackgroundRunning": "正在去除背景…",
+    "removeBackgroundFailed": "去除背景失败，请稍后重试",
+    "removeBackgroundNoModel": "暂无可用的去除背景模型，请联系管理员配置。",
+    "removeBackgroundQuotaExceeded": "套餐或额度不足，请联系管理员开通后再试。",
     "reupload": "重新上传",
     "copy": "复制",
     "copyText": "复制文本",
@@ -945,6 +950,15 @@
       "right_front": "右前",
       "top": "顶视",
       "bottom": "底视"
+    },
+    "matting": {
+      "confirmTitle": "参考图包含背景",
+      "confirmBody_one": "当前有 {{count}} 张视角图未去除背景，背景会被生成为 3D 模型的一部分。建议先去除背景再生成。",
+      "confirmBody_other": "当前有 {{count}} 张视角图未去除背景，背景会被生成为 3D 模型的一部分。建议先去除背景再生成。",
+      "confirmGenerate": "仍然生成",
+      "confirmRemoveBackground": "先去除背景",
+      "partialFailure_one": "{{count}} 个视角去除背景失败，已保留原连线。",
+      "partialFailure_other": "{{count}} 个视角去除背景失败，已保留原连线。"
     },
     "views": {
       "title": "视图",
