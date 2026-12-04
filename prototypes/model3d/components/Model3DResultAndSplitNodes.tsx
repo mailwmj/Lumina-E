@@ -1,48 +1,129 @@
 import { useEffect, useRef, useState } from 'react';
 import { UiButton, UiChipButton, UiPanel } from '@/components/ui';
-import { AlertTriangle, Check, Download, Eye, Loader2, RefreshCw } from '@/components/ui/icons';
-import { NODE_CONTROL_FOOTER_CLASS, NODE_CONTROL_ICON_CLASS, NODE_CONTROL_PRIMARY_BUTTON_CLASS } from '@/features/canvas/ui/nodeControlStyles';
+import { AlertTriangle, Check, Download, Eye, FolderOpen, Loader2, RefreshCw } from '@/components/ui/icons';
+import { NODE_CONTROL_ICON_CLASS, NODE_CONTROL_PRIMARY_BUTTON_CLASS } from '@/features/canvas/ui/nodeControlStyles';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
 import { NodeProgressOverlay } from '@/features/canvas/ui/NodeProgressOverlay';
 import { resolveNodeStatusSurfaceClass, resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
-import { SPLIT_MODEL_OPTIONS, SPLIT_PARTS, type DemoImageNodeData } from '../types';
-import { ChatAddGlyph, CompactChipDropdown, CubeGlyph, HandleDot, OPTION_IDLE_CLASS, SplitGlyph } from './PrototypeControls';
+import { DOWNLOAD_PRESET_DIRS, SPLIT_MODEL_OPTIONS, type DemoImageNodeData } from '../types';
+import {
+  ChatAddGlyph, CompactChipDropdown, CubeGlyph, HandleDot,
+  OPTION_ACTIVE_CLASS, OPTION_IDLE_CLASS, SEGMENTED_GROUP_CLASS, SplitGlyph,
+} from './PrototypeControls';
 
 const TOOLBAR_BTN = 'h-8 rounded-full px-2.5 text-xs !border-transparent !bg-transparent text-text-dark hover:!border-transparent hover:!bg-[var(--ui-hover)]';
 
+/** Shared download menu matching NodeActionToolbar.tsx:514-558 (Save As + preset directories). */
+export function Model3DDownloadMenu({
+  isSplit = false,
+  formats = ['GLB', 'FBX'],
+  defaultFormat = 'GLB',
+  fileStem = 'model-a7f2c1',
+  onSelectTarget,
+  className = '',
+}: {
+  isSplit?: boolean;
+  formats?: string[];
+  defaultFormat?: string;
+  fileStem?: string;
+  onSelectTarget: (message: string) => void;
+  className?: string;
+}) {
+  const [selectedFmt, setSelectedFmt] = useState(formats.includes(defaultFormat) ? defaultFormat : formats[0]);
+  const fileName = isSplit ? `${fileStem}-parts.zip` : `${fileStem}.${selectedFmt.toLowerCase()}`;
+
+  return (
+    <div
+      data-download-menu
+      onClick={(e) => e.stopPropagation()}
+      className={`min-w-[280px] rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-2 shadow-[var(--ui-shadow-panel)] ${className}`}
+    >
+      {isSplit ? (
+        <div className="mb-1.5 flex items-center justify-between border-b border-[var(--ui-border-soft)] px-2 pb-2 pt-0.5">
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-text-dark">
+            <SplitGlyph className="h-3.5 w-3.5 text-text-muted" />
+            全部部件 · zip
+          </span>
+          <span className="font-mono text-[10px] text-text-muted">{fileName}</span>
+        </div>
+      ) : (
+        <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-[var(--ui-border-soft)] pb-2">
+          <span className="px-1 text-[11px] text-text-muted">格式</span>
+          <div role="radiogroup" aria-label="下载格式" className={`flex-1 ${SEGMENTED_GROUP_CLASS}`}>
+            {formats.map((fmt) => (
+              <button
+                key={fmt} type="button" role="radio" aria-checked={selectedFmt === fmt}
+                onClick={() => setSelectedFmt(fmt)}
+                className={`h-6 flex-1 rounded-[7px] font-mono text-[11px] font-medium transition-colors ${selectedFmt === fmt ? OPTION_ACTIVE_CLASS : OPTION_IDLE_CLASS}`}
+              >
+                {fmt}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={() => onSelectTarget(`已另存为 ${fileName}`)}
+        className="flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm text-text-dark transition-colors hover:bg-[var(--ui-hover)]"
+      >
+        <Download className="h-4 w-4 shrink-0" />
+        <span>另存为</span>
+      </button>
+
+      <div className="mt-1 space-y-1 border-t border-[var(--ui-border-soft)] pt-2">
+        {DOWNLOAD_PRESET_DIRS.map((dir) => (
+          <button
+            key={dir} type="button" title={dir}
+            onClick={() => onSelectTarget(`已保存 ${fileName} 至 ${dir}`)}
+            className="flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs text-text-dark transition-colors hover:bg-[var(--ui-hover)]"
+          >
+            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+            <span className="truncate font-mono">{dir}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function Model3DResultNode({
-  title, previewSrc, selected = false, partCount, metadataText, extraFormat = 'FBX',
+  title, previewSrc, selected = false, partCount, metadataText,
+  formats = ['GLB', 'FBX'], defaultFormat = 'FBX',
   addedToChat = false, showRightHandle = true, status = 'ready', progress = 0.64,
   waitingLabel = '正在生成 3D 模型…', isSplitPlaceholder = false, errorMessage,
-  width = 264, height = 264,
+  width = 264, height = 264, nodeTestId,
   onSelect, onView, onSplit, onToggleChat, onDownloadNotice, onRetry, onErrorDetails,
 }: {
-  title: string; previewSrc?: string; selected?: boolean; partCount?: number; metadataText?: string; extraFormat?: string;
+  title: string; previewSrc?: string; selected?: boolean; partCount?: number; metadataText?: string;
+  formats?: string[]; defaultFormat?: string;
   addedToChat?: boolean; showRightHandle?: boolean; status?: 'ready' | 'generating' | 'failed';
   progress?: number; waitingLabel?: string; isSplitPlaceholder?: boolean; errorMessage?: string;
-  width?: number; height?: number;
+  width?: number; height?: number; nodeTestId?: string;
   onSelect?: () => void; onView?: () => void; onSplit?: () => void; onToggleChat?: () => void;
   onDownloadNotice?: (label: string) => void; onRetry?: () => void; onErrorDetails?: () => void;
 }) {
   const [downloadOpen, setDownloadOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!downloadOpen) return;
-    const onDown = (e: MouseEvent) => { if (!menuRef.current?.contains(e.target as Node | null)) setDownloadOpen(false); };
+    const onDown = (e: MouseEvent) => { if (!toolbarRef.current?.contains(e.target as Node | null)) setDownloadOpen(false); };
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setDownloadOpen(false); };
     document.addEventListener('mousedown', onDown, true);
     document.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('mousedown', onDown, true); document.removeEventListener('keydown', onKey); };
   }, [downloadOpen]);
 
-  const dl = (msg: string) => { setDownloadOpen(false); onDownloadNotice?.(msg); };
   const isReady = status === 'ready';
   const isGenerating = status === 'generating';
   const isFailed = status === 'failed';
+  const isSplit = typeof partCount === 'number';
 
   return (
     <div
+      data-node-id={nodeTestId}
       style={{ width, height }}
       aria-busy={isGenerating}
       onClick={onSelect}
@@ -52,7 +133,12 @@ export function Model3DResultNode({
       }`}
     >
       {selected && isReady && (
-        <div ref={menuRef} className="absolute bottom-[calc(100%+16px)] left-1/2 z-30 -translate-x-1/2" onClick={(e) => e.stopPropagation()}>
+        <div
+          ref={toolbarRef}
+          data-node-toolbar={nodeTestId}
+          className="absolute bottom-[calc(100%+16px)] left-1/2 z-30 w-max -translate-x-1/2"
+          onClick={(e) => e.stopPropagation()}
+        >
           <UiPanel className="flex h-12 items-center gap-0.5 whitespace-nowrap rounded-full px-1.5 py-1 shadow-[var(--ui-shadow-toolbar)]">
             <UiChipButton className={TOOLBAR_BTN} onClick={onView}><Eye className="h-3.5 w-3.5" />查看</UiChipButton>
             <div className="relative">
@@ -60,32 +146,11 @@ export function Model3DResultNode({
                 <Download className="h-3.5 w-3.5" />下载
               </UiChipButton>
               {downloadOpen && (
-                <UiPanel className="absolute left-0 top-[calc(100%+8px)] z-40 min-w-[200px] space-y-0.5 p-1.5">
-                  {partCount ? (
-                    <>
-                      <button type="button" className={`flex h-8 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs ${OPTION_IDLE_CLASS}`} onClick={() => dl(`已导出全部部件 (${partCount} 个 · ZIP)`)}>
-                        <span>全部部件 ZIP</span><span className="font-mono text-[10px] text-text-muted">{partCount} 个</span>
-                      </button>
-                      <div className="my-1 border-t border-[var(--ui-border-soft)]" />
-                      {SPLIT_PARTS.map((part) => (
-                        <button key={part.id} type="button" className={`flex h-7 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs ${OPTION_IDLE_CLASS}`} onClick={() => dl(`已下载 ${part.fileName}`)}>
-                          <span className="truncate">{part.name}</span><span className="font-mono text-[10px] text-text-muted">GLB</span>
-                        </button>
-                      ))}
-                    </>
-                  ) : (
-                    <>
-                      <button type="button" className={`flex h-8 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs ${OPTION_IDLE_CLASS}`} onClick={() => dl('已下载 model-a7f2c1.glb')}>
-                        <span>下载 GLB</span><span className="font-mono text-[10px] text-text-muted">4.2 MB</span>
-                      </button>
-                      {extraFormat && extraFormat !== 'GLB' && (
-                        <button type="button" className={`flex h-8 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs ${OPTION_IDLE_CLASS}`} onClick={() => dl(`已下载 model-a7f2c1.${extraFormat.toLowerCase()}`)}>
-                          <span>下载 {extraFormat}</span><span className="font-mono text-[10px] text-text-muted">附加格式</span>
-                        </button>
-                      )}
-                    </>
-                  )}
-                </UiPanel>
+                <Model3DDownloadMenu
+                  isSplit={isSplit} formats={formats} defaultFormat={defaultFormat}
+                  className="absolute left-0 top-[calc(100%+8px)] z-40"
+                  onSelectTarget={(msg) => { setDownloadOpen(false); onDownloadNotice?.(msg); }}
+                />
               )}
             </div>
             {onSplit && <UiChipButton className={TOOLBAR_BTN} onClick={onSplit}><SplitGlyph className="h-3.5 w-3.5" />组件拆分</UiChipButton>}
@@ -109,7 +174,7 @@ export function Model3DResultNode({
             <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-md border border-white/15 bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-white/90 backdrop-blur-sm">
               <CubeGlyph className="h-3 w-3" />3D
             </span>
-            {typeof partCount === 'number' && (
+            {isSplit && (
               <span className="pointer-events-none absolute right-2 top-2 inline-flex items-center gap-1 rounded-md border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] px-2 py-0.5 text-[11px] font-medium text-text-dark shadow-sm">
                 <SplitGlyph className="h-3 w-3 text-text-muted" />{partCount} 个部件
               </span>
@@ -152,26 +217,32 @@ export function Model3DResultNode({
   );
 }
 
-export function Model3DSplitNode({ previewSrc, selected = false, modelName, isSubmitting = false, onSelect, onModelChange, onRunSplit }: {
-  previewSrc: string; selected?: boolean; modelName: string; isSubmitting?: boolean;
+/** Compact single-row 3D component split node (~280px wide, no redundant preview). */
+export function Model3DSplitNode({ selected = false, modelName, isSubmitting = false, sourceExpired = false, onSelect, onModelChange, onRunSplit }: {
+  selected?: boolean; modelName: string; isSubmitting?: boolean; sourceExpired?: boolean;
   onSelect?: () => void; onModelChange: (m: string) => void; onRunSplit: () => void;
 }) {
   return (
-    <div onClick={onSelect} className={`group relative flex w-[264px] flex-col gap-2 overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/90 p-2 transition-colors duration-150 ${resolveNodeSurfaceStateClass(selected)}`}>
+    <div onClick={onSelect} className={`group relative flex w-[280px] flex-col gap-2 overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/90 p-2 transition-colors duration-150 ${resolveNodeSurfaceStateClass(selected)}`}>
       <HandleDot side="left" />
       <HandleDot side="right" />
-      <div className="flex items-center gap-1 text-[10px] font-medium text-text-muted"><SplitGlyph className="h-3 w-3" />3D 组件拆分</div>
-      <div className="relative h-[204px] w-full overflow-hidden rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]">
-        <img src={previewSrc} alt="待拆分的 3D 模型预览" draggable={false} className="h-full w-full object-cover" />
-      </div>
-      <div className={`${NODE_CONTROL_FOOTER_CLASS} gap-1`}>
+      <div className="flex h-8 items-center gap-1.5 px-0.5">
+        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-text-dark">
+          <SplitGlyph className="h-3.5 w-3.5 text-text-muted" />
+          3D 组件拆分
+        </span>
         <CompactChipDropdown ariaLabel="选择拆分模型" value={modelName} options={SPLIT_MODEL_OPTIONS} onChange={onModelChange} mono width={176} />
         <div className="ml-auto" />
-        <UiButton type="button" variant="primary" disabled={isSubmitting} aria-busy={isSubmitting} className={`min-w-[72px] shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`} onClick={(e) => { e.stopPropagation(); onRunSplit(); }}>
+        <UiButton
+          type="button" variant="primary" disabled={isSubmitting || sourceExpired} aria-busy={isSubmitting}
+          className={`shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
+          onClick={(e) => { e.stopPropagation(); onRunSplit(); }}
+        >
           {isSubmitting ? <Loader2 className={`${NODE_CONTROL_ICON_CLASS} animate-spin`} strokeWidth={2.8} /> : <SplitGlyph className={NODE_CONTROL_ICON_CLASS} />}
           {isSubmitting ? '提交中' : '拆分'}
         </UiButton>
       </div>
+      {sourceExpired && <NodeInlineError message="源模型已过期，请重新生成" />}
     </div>
   );
 }

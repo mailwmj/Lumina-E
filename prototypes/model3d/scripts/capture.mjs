@@ -92,9 +92,31 @@ async function run() {
       if (pbrCount !== 0) throw new Error('Expected texture controls hidden in white-model mode');
     });
     await shot('scene-E-dark.png', '?scene=E&theme=dark');
-    await shot('scene-F-dark.png', '?scene=F&theme=dark');
+    await shot('scene-F-dark.png', '?scene=F&theme=dark', async (p) => {
+      const nBox = await p.locator('[data-node-id="f-result"]').boundingBox();
+      const tBox = await p.locator('[data-node-toolbar="f-result"]').boundingBox();
+      const diff = Math.abs((nBox.x + nBox.width / 2) - (tBox.x + tBox.width / 2));
+      if (diff > 1.5) throw new Error(`Toolbar not centered on node: diff=${diff.toFixed(2)}px`);
+    });
     await shot('scene-F-splitting-dark.png', '?scene=F&theme=dark&split=splitting');
-    await shot('scene-F-viewer-dark.png', '?scene=F&theme=dark', (p) => p.getByRole('button', { name: '查看' }).click());
+    await shot('scene-F-expired-dark.png', '?scene=F&theme=dark&split=expired');
+    await shot('scene-F-download-result-dark.png', '?scene=F&theme=dark', async (p) => {
+      await p.getByRole('button', { name: '下载', exact: true }).click();
+    });
+    await shot('scene-F-download-split-dark.png', '?scene=F&theme=dark', async (p) => {
+      await p.locator('[data-node-id="f-split-result"]').click();
+      await p.getByRole('button', { name: '下载', exact: true }).click();
+    });
+    await shot('scene-F-viewer-dark.png', '?scene=F&theme=dark', async (p) => {
+      // Verify standard result viewer hides parts list
+      await p.getByRole('button', { name: '查看', exact: true }).click();
+      if (await p.locator('[data-viewer-parts]').count() !== 0) throw new Error('Normal result viewer should hide parts list');
+      await p.keyboard.press('Escape');
+      // Open split result viewer (shows parts list + download icons + top-right download button)
+      await p.locator('[data-node-id="f-split-result"]').click();
+      await p.getByRole('button', { name: '查看', exact: true }).click();
+      if (await p.locator('[data-viewer-parts]').count() !== 1) throw new Error('Split result viewer should show parts list');
+    });
     await shot('scene-C-light.png', '?scene=C&theme=light');
     await shot('scene-F-light.png', '?scene=F&theme=light');
 

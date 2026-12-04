@@ -68,6 +68,10 @@ export const SPLIT_PARTS: ModelPartItem[] = [
 
 export const MODEL3D_OPTIONS = ['3D 标准版', '3D 精细版'] as const;
 export const SPLIT_MODEL_OPTIONS = ['组件拆分 标准版', '组件拆分 精细版'] as const;
+export const DOWNLOAD_PRESET_DIRS = [
+  '~/Projects/Character-3D/exports',
+  '/Volumes/StudioShare/Assets/Models',
+] as const;
 
 export function buildParamsSummary(p: Model3DParams): string {
   const parts = [p.generateType === 'textured' ? '几何纹理' : '白模', `${p.faceCount} 面`];

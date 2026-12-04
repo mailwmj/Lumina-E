@@ -16,7 +16,7 @@ interface SceneState {
   paramsCollapsed: boolean; modelName: string; outputCount: number;
   leftImages: DemoImageNodeData[]; mattedAdded: boolean;
 }
-type SplitStage = 'before' | 'splitting' | 'done';
+type SplitStage = 'before' | 'splitting' | 'done' | 'expired';
 
 const mkView = (id: string, label: string, src: string, cutoutSrc: string, transparent: boolean): ViewSlotItem =>
   ({ sourceNodeId: id, label, src, cutoutSrc, transparent });
@@ -87,7 +87,8 @@ function parseInit() {
   const sp = new URLSearchParams(window.location.search);
   const s = sp.get('scene')?.toUpperCase() as ScenarioId | undefined;
   const rawSplit = sp.get('split');
-  const splitStage: SplitStage = rawSplit === 'before' || rawSplit === 'splitting' ? rawSplit : 'done';
+  const splitStage: SplitStage =
+    rawSplit === 'before' || rawSplit === 'splitting' || rawSplit === 'expired' ? rawSplit : 'done';
   return { scene: (s && SCENARIOS.some((x) => x.id === s) ? s : 'C') as ScenarioId, dark: sp.get('theme') !== 'light', splitStage };
 }
 
@@ -103,12 +104,12 @@ export function App() {
   const [mainPendingCount, setMainPendingCount] = useState(0);
   const [locatedId, setLocatedId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [fSel, setFSel] = useState<'result' | 'split' | 'splitResult'>('result');
+  const [fSel, setFSel] = useState<'result' | 'split' | 'splitResult'>(() => (init.splitStage === 'expired' ? 'split' : 'result'));
   const [splitStage, setSplitStage] = useState<SplitStage>(init.splitStage);
   const [splitModel, setSplitModel] = useState('组件拆分 标准版');
   const [splitSubmitting, setSplitSubmitting] = useState(false);
   const [chatAdded, setChatAdded] = useState<Record<string, boolean>>({});
-  const [viewer, setViewer] = useState({ open: false, title: 'model-a7f2c1-parts.glb', previewSrc: ASSETS.resultSplit });
+  const [viewer, setViewer] = useState({ open: false, title: 'model-a7f2c1.glb', previewSrc: ASSETS.resultTextured, isSplit: false });
   const [bgConfirmOpen, setBgConfirmOpen] = useState(false);
   const [bgConfirmed, setBgConfirmed] = useState(false);
 
@@ -230,9 +231,9 @@ export function App() {
     edges.push({ id: 'e-gen-2', d: bezier(596, 586, 696, 700), processing: true });
     edges.push({ id: 'e-gen-fail', d: 'M 596 586 L 976 586', active: true, processing: eFailedRetried });
   } else if (scene === 'F') {
-    edges.push({ id: 'f-1', d: bezier(420, 360, 508, 360), active: fSel === 'result' || fSel === 'split' });
-    if (splitStage !== 'before') {
-      edges.push({ id: 'f-2', d: bezier(772, 360, 860, 360), active: fSel === 'split' || fSel === 'splitResult', processing: splitStage === 'splitting' });
+    edges.push({ id: 'f-1', d: bezier(412, 360, 500, 360), active: fSel === 'result' || fSel === 'split' });
+    if (splitStage === 'splitting' || splitStage === 'done') {
+      edges.push({ id: 'f-2', d: bezier(780, 360, 868, 360), active: fSel === 'split' || fSel === 'splitResult', processing: splitStage === 'splitting' });
     }
   }
 
@@ -328,8 +329,9 @@ export function App() {
                   <Model3DResultNode
                     title="3D 模型结果" previewSrc={isClay ? ASSETS.resultClay : ASSETS.resultTextured}
                     metadataText={`${isClay ? 'model-b3e910' : 'model-a7f2c1'}.${state.params.modelFormat.toLowerCase()} · ${isClay ? '白模 · ' : ''}${state.params.faceCount} 面`}
-                    extraFormat={state.params.modelFormat} showRightHandle={false}
-                    onView={() => setViewer({ open: true, title: isClay ? 'model-b3e910.glb' : 'model-a7f2c1.glb', previewSrc: isClay ? ASSETS.resultClay : ASSETS.resultTextured })}
+                    formats={state.params.modelFormat === 'GLB' ? ['GLB', 'OBJ'] : ['GLB', state.params.modelFormat]}
+                    defaultFormat={state.params.modelFormat} showRightHandle={false}
+                    onView={() => setViewer({ open: true, title: isClay ? 'model-b3e910.glb' : 'model-a7f2c1.glb', previewSrc: isClay ? ASSETS.resultClay : ASSETS.resultTextured, isSplit: false })}
                     onDownloadNotice={showToast}
                   />
                 </div>
@@ -373,10 +375,18 @@ export function App() {
             <>
               <div className="absolute left-1/2 top-6 z-20 -translate-x-1/2">
                 <div role="radiogroup" aria-label="拆分状态切换" className={SEGMENTED_GROUP_CLASS}>
-                  {([{ id: 'before', label: '拆分前' }, { id: 'splitting', label: '拆分中' }, { id: 'done', label: '拆分完成' }] as { id: SplitStage; label: string }[]).map((st) => (
+                  {([
+                    { id: 'before', label: '拆分前' },
+                    { id: 'splitting', label: '拆分中' },
+                    { id: 'done', label: '拆分完成' },
+                    { id: 'expired', label: '源已过期' },
+                  ] as { id: SplitStage; label: string }[]).map((st) => (
                     <button
                       key={st.id} type="button" role="radio" aria-checked={splitStage === st.id} data-split-stage={st.id}
-                      onClick={() => setSplitStage(st.id)}
+                      onClick={() => {
+                        setSplitStage(st.id);
+                        setFSel(st.id === 'expired' ? 'split' : 'result');
+                      }}
                       className={`h-6 rounded-[7px] px-3 text-[11px] font-medium transition-colors ${splitStage === st.id ? OPTION_ACTIVE_CLASS : OPTION_IDLE_CLASS}`}
                     >
                       {st.label}
@@ -385,19 +395,20 @@ export function App() {
                 </div>
               </div>
 
-              <div className="absolute" style={{ left: 156, top: 360, transform: 'translateY(-50%)' }}>
+              <div className="absolute" style={{ left: 148, top: 360, transform: 'translateY(-50%)' }}>
                 <Model3DResultNode
-                  title="3D 结果" previewSrc={ASSETS.resultTextured} selected={fSel === 'result'}
-                  metadataText="model-a7f2c1.glb · 500000 面" extraFormat="FBX" addedToChat={Boolean(chatAdded.result)}
+                  nodeTestId="f-result" title="3D 结果" previewSrc={ASSETS.resultTextured} selected={fSel === 'result'}
+                  metadataText="model-a7f2c1.fbx · 500000 面" formats={['GLB', 'FBX']} defaultFormat="FBX" addedToChat={Boolean(chatAdded.result)}
                   onSelect={() => setFSel('result')}
-                  onView={() => setViewer({ open: true, title: 'model-a7f2c1-parts.glb', previewSrc: ASSETS.resultSplit })}
+                  onView={() => setViewer({ open: true, title: 'model-a7f2c1.fbx', previewSrc: ASSETS.resultTextured, isSplit: false })}
                   onSplit={() => { setFSel('split'); showToast('已定位到下游「3D 组件拆分」节点'); }}
                   onToggleChat={() => setChatAdded((p) => ({ ...p, result: true }))} onDownloadNotice={showToast}
                 />
               </div>
-              <div className="absolute" style={{ left: 508, top: 360, transform: 'translateY(-50%)' }}>
+              <div className="absolute" style={{ left: 500, top: 360, transform: 'translateY(-50%)' }}>
                 <Model3DSplitNode
-                  previewSrc={ASSETS.resultTextured} selected={fSel === 'split'} modelName={splitModel} isSubmitting={splitSubmitting}
+                  selected={fSel === 'split'} modelName={splitModel} isSubmitting={splitSubmitting}
+                  sourceExpired={splitStage === 'expired'}
                   onSelect={() => setFSel('split')} onModelChange={setSplitModel}
                   onRunSplit={() => {
                     setSplitSubmitting(true);
@@ -406,17 +417,17 @@ export function App() {
                 />
               </div>
               {splitStage === 'splitting' && (
-                <div className="absolute" style={{ left: 860, top: 360, transform: 'translateY(-50%)' }}>
+                <div className="absolute" style={{ left: 868, top: 360, transform: 'translateY(-50%)' }}>
                   <Model3DResultNode title="拆分结果（生成中）" status="generating" progress={0.58} waitingLabel="正在拆分组件…" isSplitPlaceholder showRightHandle={false} />
                 </div>
               )}
               {splitStage === 'done' && (
-                <div className="absolute" style={{ left: 860, top: 360, transform: 'translateY(-50%)' }}>
+                <div className="absolute" style={{ left: 868, top: 360, transform: 'translateY(-50%)' }}>
                   <Model3DResultNode
-                    title="拆分结果" previewSrc={ASSETS.resultSplit} selected={fSel === 'splitResult'} partCount={6}
-                    metadataText="model-a7f2c1-parts.glb · 6 个部件" addedToChat={Boolean(chatAdded.splitResult)} showRightHandle={false}
+                    nodeTestId="f-split-result" title="拆分结果" previewSrc={ASSETS.resultSplit} selected={fSel === 'splitResult'} partCount={6}
+                    metadataText="model-a7f2c1-parts.zip · 6 个部件" addedToChat={Boolean(chatAdded.splitResult)} showRightHandle={false}
                     onSelect={() => setFSel('splitResult')}
-                    onView={() => setViewer({ open: true, title: 'model-a7f2c1-parts.glb', previewSrc: ASSETS.resultSplit })}
+                    onView={() => setViewer({ open: true, title: 'model-a7f2c1-parts.zip', previewSrc: ASSETS.resultSplit, isSplit: true })}
                     onToggleChat={() => setChatAdded((p) => ({ ...p, splitResult: true }))} onDownloadNotice={showToast}
                   />
                 </div>
@@ -432,7 +443,12 @@ export function App() {
         )}
       </main>
 
-      <Model3DViewerModal open={viewer.open} title={viewer.title} previewSrc={viewer.previewSrc} onClose={() => setViewer((p) => ({ ...p, open: false }))} />
+      <Model3DViewerModal
+        open={viewer.open} title={viewer.title} previewSrc={viewer.previewSrc} isSplit={viewer.isSplit}
+        formats={['GLB', 'FBX']} defaultFormat="FBX"
+        onClose={() => setViewer((p) => ({ ...p, open: false }))}
+        onDownloadNotice={showToast}
+      />
 
       <UiModal
         isOpen={bgConfirmOpen} title="参考图包含背景" widthClassName="w-[400px]" closeLabel="关闭"
