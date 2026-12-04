@@ -1,12 +1,12 @@
 # 决策记录
 
-## 2026-11-27 企业托管模式一期（计划：`docs/plans/2026-11-27-managed-mode-phase1.md`）
+## 2026-11-27 企业托管模式一期（一期规格与架构已承接至 `docs/SPEC.md`、`docs/ARCHITECTURE.md`）
 
 - Lumina-E 是独立的企业产品，不再合并公开版 `mailwmj/Lumina`；自填 Key（BYOK）设置直接删除，不做双构建。
 - 一期范围：生图、改图、分镜、批量 AI 补全走白标路由；润色、文本生成节点、内置 Agent 走后台下发的 `openai_chat`，Agent 的 LLM 请求由 Rust 发出；员工不能自填 Key；视频节点隐藏。
-- 账单、用量上报、上游对账本期不做，用户在上游后台人工查看。
+- 账单、用量上报、上游对账本期不做，用户在上游后台人工查看。（注：后续于 `v0.2.64` 已补入按 Key 维度的图片用量本地 Outbox 上报。）
 - 服务端 tranapi 部署在东京 VPS，域名 `luminae.wmj.lol`；私有仓库 `mailwmj/tranapi`。
-- 登录体验以“对员工最友好”为准：登录一次，之后自动续期，直到后台停用或长期不用。登录状态由软件自己管理（加密会话文件），不用系统钥匙串。
+- 登录体验以「对员工最友好」为准：登录一次，之后自动续期，直到后台停用或长期不用。登录状态由软件自己管理（加密会话文件），不用系统钥匙串。
 - 企业员工系统：Windows 与 macOS。
 - 模型分工：方案由 lead 写；实现（Rust、逻辑、界面）用 Neon xhigh；评审用 Carbon；最多并行 5 个 agent。
 - （晚些）同意部署 tranapi 到东京 VPS；Lumina-E 打包用 GitHub Actions（现有 `.github/workflows/build.yml`）。
@@ -15,3 +15,10 @@
 - （lead，2026-11-27）Agent 流式回复不再对 choices 内容做 Key/host 替换：逐字段尾部缓冲两轮验证后仍有乱序、丢字、非法 JSON 与绕过，而上游把 Key/host 写进回复正文的概率很低。保留：顶层字段白名单、`model` 与 `id` 改写、错误码化；`polish_text`/`generate_text` 的最终字符串仍替换 Key/host。接受的残余风险：上游网关把含域名的报错当作正文返回时，员工可能看到域名。
 - （2026-11-28，经另一会话转达）用户将 `mailwmj/Lumina-E` 设为 public 以使用免费 GitHub Actions；超管账号 `mailwmj` 已在服务器创建，凭据存本机 `~/lumina-e2e.env`（0600）。lead 提醒：公开仓库的文档与 git 历史含上游供应商名与地址，违背白标需求，建议改回 private——待用户决定。
 - （2026-11-28）G 卡项 #6（停用员工在路由缓存期内仍可命中缓存路由）：用户决定只调短服务端 `tranapi` 的 `ttl_seconds`（`900 → 60` 秒，提交 `0c2dde5`），不改客户端代码、不重打安装包；停用与热切换最多 60 秒生效。
+
+## 2026-12-04 文档体系规范化与派工配置
+
+- 按 `team-lead` 规范重建全套文档：删除分叉前的过期/历史文档（不保留历史档案以避免模型污染），建立 `docs/SPEC.md`、`docs/ARCHITECTURE.md`、`docs/DEVELOPMENT.md`、`docs/DESIGN.md`，精简 `AGENTS.md` 为入口与索引。
+- Issue tracker 与标签文档统一指向 `mailwmj/Lumina-E`；日常进度与交接事实保留在 `docs/agents/tracker.md`。
+- 派工路由更新：独立规划师用 `codex gpt-6.2-sol`（`xhigh`），文案顾问用 `agy gemini-4-hydrogen`（`high`），测试与常驻文书/杂项任务均用 `pi tb-ds/deepseek-flash`（`high`）；移除卡片提交强制 `Co-Authored-By` 要求；简单卡不强制评审（仅中/复杂卡或触及核心安全敏感区时评审）。
+- 安装包构建统一使用 GitHub Actions。

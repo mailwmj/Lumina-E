@@ -133,14 +133,13 @@ npm run canvas-agent:start
 Enter the generated URL and token in the browser settings. Register the source-based MCP entry with:
 
 ```bash
-codex mcp add lumina -- node /absolute/path/to/Lumina/canvas-agent/dist/index.js mcp
+codex mcp add lumina -- node /absolute/path/to/Lumina-E/canvas-agent/dist/index.js mcp
 ```
 
-Tauri development and production builds use the standalone binary automatically:
+Tauri development uses the standalone binary automatically (production installers are built via GitHub Actions):
 
 ```bash
 npm run tauri dev
-npm run tauri build
 ```
 
 ## Verification

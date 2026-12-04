@@ -1,7 +1,7 @@
 # 卡片公共条款（附在每张卡末尾）
 
 - 只在本卡的 worktree 内工作；不检查本机网络、仓库外文件或系统信息；回复和文件里不写机器细节；缺工具或事实时提问。
-- 先读：仓库根 `AGENTS.md`、`docs/plans/2026-11-27-managed-mode-phase1.md` 中本卡相关段落（以 `git show origin/main:<path>` 为准，不以本分支为准）。
+- 先读：仓库根 `AGENTS.md`、任务相关的 `docs/SPEC.md` / `docs/ARCHITECTURE.md` / `docs/DEVELOPMENT.md` / `docs/DESIGN.md`（以 `git show origin/main:<path>` 为准，不以本分支为准）。
 - 不新增卡片未点名的依赖；不加卡片接口以外的抽象；主代码中不写仅测试用的代码；用平台标准组件，自定义需写明理由。超过估算行数约 1.5 倍时先简化再交付。
 - 白标红线：上游 Key、上游域名、供应商名、真实模型名、上游原始报错不得出现在 WebView、日志、SQLite、项目文件、导出物和提交的测试样例里。测试中用 `test-key-SENTINEL-<随机>`、`upstream.invalid` 这类标记，并断言它们不出现。
 - Rust 构建使用 `CARGO_TARGET_DIR=/home/mir/.cache/lumina-e-target CARGO_BUILD_JOBS=6`；长命令同步运行并给足超时。
