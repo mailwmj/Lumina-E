@@ -4,6 +4,7 @@ import type { PublicModel } from '@/commands/managed';
 import {
   CANVAS_NODE_TYPES,
   type CanvasEdge,
+  type CanvasEdgeData,
   type CanvasNode,
 } from '@/features/canvas/domain/canvasNodes';
 import {
@@ -18,6 +19,7 @@ import {
   isCanvasConnectionValid,
 } from '@/features/canvas/application/canvasConnection';
 import { canvasNodeFactory } from '@/features/canvas/application/canvasServices';
+import { remapCanvasDuplicationEdges, sortCanvasEdgesForDuplication } from '@/features/canvas/application/canvasDuplication';
 import {
   connectImageToModel3dView,
   createUploadNodeForModel3dView,
@@ -252,6 +254,48 @@ describe('model3d view binding and persistence round-trip', () => {
     state = resolveModel3dViewsState(gen.id, useCanvasStore.getState().nodes, useCanvasStore.getState().edges);
     expect(state.bindings.front?.sourceNodeId).toBe(imgA.id);
     expect(state.bindings.back).toBeUndefined();
+  });
+
+  it('keeps swapped view3d bindings when a gen node is pasted with its image inputs', () => {
+    const imgA = createNode(CANVAS_NODE_TYPES.upload, 'img-a', { x: 0, y: 0 }, { imageUrl: '/a.png' });
+    const imgB = createNode(CANVAS_NODE_TYPES.upload, 'img-b', { x: 0, y: 200 }, { imageUrl: '/b.png' });
+    const gen = createNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 });
+    useCanvasStore.getState().setCanvasData([imgA, imgB, gen], []);
+    connectImageToModel3dView(imgA.id, gen.id, 'front');
+    connectImageToModel3dView(imgB.id, gen.id, 'left');
+    swapModel3dViewSlots(gen.id, 'front', 'left');
+
+    const sourceEdges = sortCanvasEdgesForDuplication(
+      useCanvasStore.getState().edges.filter((edge) => edge.target === gen.id)
+    );
+    const remapped = remapCanvasDuplicationEdges(sourceEdges, new Map([
+      [imgA.id, 'img-a-copy'],
+      [imgB.id, 'img-b-copy'],
+      [gen.id, 'gen-copy'],
+    ]));
+    expect(remapped).toHaveLength(2);
+
+    const imgACopy = createNode(CANVAS_NODE_TYPES.upload, 'img-a-copy', { x: 0, y: 400 }, { imageUrl: '/a.png' });
+    const imgBCopy = createNode(CANVAS_NODE_TYPES.upload, 'img-b-copy', { x: 0, y: 600 }, { imageUrl: '/b.png' });
+    const genCopy = createNode(CANVAS_NODE_TYPES.model3dGen, 'gen-copy', { x: 500, y: 400 });
+    useCanvasStore.getState().setCanvasData(
+      [...useCanvasStore.getState().nodes, imgACopy, imgBCopy, genCopy],
+      useCanvasStore.getState().edges
+    );
+
+    // Paste re-adds the duplicated edges, carrying the original view3d binding.
+    for (const edge of remapped) {
+      const edgeData = (edge as { data?: Partial<CanvasEdgeData> }).data;
+      useCanvasStore.getState().addEdge(edge.source, edge.target, {
+        sourceHandle: edge.sourceHandle ?? 'source',
+        targetHandle: edge.targetHandle ?? 'target',
+        data: edgeData,
+      });
+    }
+
+    const pasted = resolveModel3dViewsState(genCopy.id, useCanvasStore.getState().nodes, useCanvasStore.getState().edges);
+    expect(pasted.bindings.front?.sourceNodeId).toBe('img-b-copy');
+    expect(pasted.bindings.left?.sourceNodeId).toBe('img-a-copy');
   });
 
   it('creates an upload node to the left of model3dGen and binds it to the requested view without storing image data on gen node', () => {

@@ -16,6 +16,9 @@ const MODEL3D_VIEW_SET = new Set<string>(MODEL3D_VIEW_ORDER);
 const UPLOAD_TARGET_SIZE = { width: 200, height: 200 };
 const UPLOAD_MIN_SIZE = { minWidth: EXPORT_RESULT_NODE_MIN_WIDTH, minHeight: EXPORT_RESULT_NODE_MIN_HEIGHT };
 
+/** Upstream rejects images under 128px on any side; the strip flags them before submit. */
+export const MODEL3D_MIN_VIEW_EDGE = 128;
+
 export type Model3dInputMode = 'text' | 'image' | 'multiview';
 
 export interface Model3dViewSlotBinding {

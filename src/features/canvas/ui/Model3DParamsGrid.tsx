@@ -44,6 +44,9 @@ export function Model3DParamsGrid({
   const texResolutions = options.tex_resolutions ?? [];
   const texFormats = options.tex_formats ?? [];
   const modelFormats = options.model_formats ?? [];
+  // Every control is driven by catalog options: a model that declares no texture
+  // generation must not render PBR/seamless/lighting switches at all.
+  const supportsTextured = generateTypes.includes('textured');
 
   const [faceDraft, setFaceDraft] = useState(String(params.faceCount));
   const [aoDraft, setAoDraft] = useState(params.aoStrength.toFixed(2));
@@ -64,7 +67,7 @@ export function Model3DParamsGrid({
     setAoDraft(v.toFixed(2));
   };
 
-  const isTextured = params.generateType === 'textured';
+  const isTextured = supportsTextured && params.generateType === 'textured';
   const summaryParts = [
     isTextured ? t('model3d.params.generateTypeTextured') : t('model3d.params.generateTypeGeometry'),
     ...(faceRange ? [t('model3d.params.faceCountUnit', { count: params.faceCount })] : []),
@@ -73,6 +76,15 @@ export function Model3DParamsGrid({
     ...(isTextured && texFormats.length > 0 ? [params.texFormat.toUpperCase()] : []),
     ...(modelFormats.length > 0 ? [params.modelFormat.toUpperCase()] : []),
   ];
+
+  const hasControls = generateTypes.length > 0
+    || Boolean(faceRange)
+    || supportsTextured
+    || modelFormats.length > 0;
+
+  if (!hasControls) {
+    return null;
+  }
 
   return (
     <section className="min-w-0 shrink-0">
@@ -146,7 +158,7 @@ export function Model3DParamsGrid({
               <SwitchCell label={t('model3d.params.seamless')} hint={t('model3d.params.seamlessHint')} checked={params.seamless} disabled={disabled} onChange={(seamless) => onChange({ seamless })} />
               <SwitchCell label={t('model3d.params.keepLighting')} hint={t('model3d.params.keepLightingHint')} checked={params.keepLighting} disabled={disabled} onChange={(keepLighting) => onChange({ keepLighting })} />
 
-              {isMultiview && (
+              {isMultiview && supportsTextured && (
                 <>
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-text-muted">

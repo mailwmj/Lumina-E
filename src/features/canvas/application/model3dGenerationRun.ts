@@ -30,7 +30,7 @@ export type Model3dGenerationRunErrorCode =
   | 'NODE_NOT_FOUND' | 'SOURCE_NODE_NOT_FOUND' | 'MODEL_REQUIRED' | 'ALREADY_RUNNING'
   | 'TEXT_AND_IMAGE_CONFLICT' | 'FRONT_VIEW_REQUIRED' | 'VIEW_IMAGE_UNAVAILABLE'
   | 'PROMPT_REQUIRED' | 'TEXT_INPUT_UNSUPPORTED' | 'IMAGE_INPUT_UNSUPPORTED'
-  | 'MULTIVIEW_UNSUPPORTED' | 'SUBMISSION_FAILED';
+  | 'MULTIVIEW_UNSUPPORTED' | 'SUBMISSION_FAILED' | 'PROJECT_CHANGED' | 'VIEW_IMAGE_TOO_SMALL';
 
 export class Model3dGenerationRunError extends Error {
   constructor(
@@ -52,7 +52,6 @@ export interface Model3dGenerationNodeRunResult {
 
 export interface RunModel3dGenerationNodeOptions {
   t: TFunction;
-  projectId?: string;
   onResultNodesCreated?: (resultNodeIds: readonly string[]) => void;
 }
 
@@ -61,11 +60,12 @@ export interface PollModel3dResultJobOptions {
   t: TFunction;
   isMounted: () => boolean;
   pollIntervalMs?: number;
-  sleep?: (delayMs: number) => Promise<void>;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 1400;
 const MODEL3D_EXPECTED_DURATION_MS = 120_000;
+/** Transient relay/control-plane failures are retried with backoff instead of failing the node. */
+const MAX_TRANSIENT_POLL_BACKOFF_MS = 30_000;
 const EXTRA_FILE_FORMATS = new Set<Model3dExtraFile['format']>(['obj_zip', 'fbx', 'stl', 'usdz']);
 const inFlightSourceIds = new Set<string>();
 
@@ -80,10 +80,12 @@ const CLEARED_ERROR_FIELDS = {
 } as const;
 
 const ERROR_I18N_KEYS: Partial<Record<Model3dGenerationRunErrorCode, string>> = {
+  PROJECT_CHANGED: 'model3d.error.projectChanged',
   MODEL_REQUIRED: 'model3d.error.modelRequired',
   TEXT_AND_IMAGE_CONFLICT: 'model3d.error.textAndImageConflict',
   FRONT_VIEW_REQUIRED: 'model3d.error.frontViewRequired',
   VIEW_IMAGE_UNAVAILABLE: 'model3d.error.viewImageUnavailable',
+  VIEW_IMAGE_TOO_SMALL: 'model3d.error.viewImageTooSmall',
   PROMPT_REQUIRED: 'model3d.error.promptRequired',
   TEXT_INPUT_UNSUPPORTED: 'model3d.error.textInputUnsupported',
   IMAGE_INPUT_UNSUPPORTED: 'model3d.error.imageInputUnsupported',
@@ -144,11 +146,13 @@ export function normalizeModel3dOutputCount(
 export function resolveModel3dValidationErrorCode(
   viewsState: ResolvedModel3dViewsState,
   upstreamNonEmptyText: boolean,
-  options: Partial<PublicModel3dOptions> | undefined
+  options: Partial<PublicModel3dOptions> | undefined,
+  tooSmallViews: readonly View3d[] = []
 ): Model3dGenerationRunErrorCode | null {
   if (viewsState.hasAnyView && upstreamNonEmptyText) return 'TEXT_AND_IMAGE_CONFLICT';
   if (viewsState.frontMissingError) return 'FRONT_VIEW_REQUIRED';
   if (viewsState.unavailableViewKeys.length > 0) return 'VIEW_IMAGE_UNAVAILABLE';
+  if (tooSmallViews.length > 0) return 'VIEW_IMAGE_TOO_SMALL';
   if (options?.inputs?.length) {
     if (viewsState.mode === 'multiview' && !options.inputs.includes('multiview')) return 'MULTIVIEW_UNSUPPORTED';
     if (viewsState.mode === 'image' && !options.inputs.includes('image')) return 'IMAGE_INPUT_UNSUPPORTED';
@@ -225,7 +229,12 @@ function buildSubmissionPayload(
   };
 }
 
-function resolveSubmissionContext(sourceNodeId: string, projectIdOverride?: string) {
+function resolveActiveProjectId(): string {
+  const projectState = useProjectStore.getState();
+  return projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
+}
+
+function resolveSubmissionContext(sourceNodeId: string) {
   const canvas = useCanvasStore.getState();
   const sourceNode = canvas.nodes.find((node) => node.id === sourceNodeId);
   if (!sourceNode || !isModel3dGenNode(sourceNode)) {
@@ -233,10 +242,9 @@ function resolveSubmissionContext(sourceNodeId: string, projectIdOverride?: stri
   }
   const model = resolveManagedModel3dModel(useManagedCatalogStore.getState().models, sourceNode.data.model);
   if (!model) throw new Model3dGenerationRunError('MODEL_REQUIRED', 'No configured 3D model is available.');
-  const projectState = useProjectStore.getState();
-  const projectId = projectIdOverride ?? projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
+  const projectId = resolveActiveProjectId();
   const payload = buildSubmissionPayload(sourceNodeId, sourceNode.data, selectWorkflowNodes(canvas), canvas.edges, model, projectId);
-  return { sourceNode, model, ...payload };
+  return { sourceNode, model, projectId, ...payload };
 }
 
 function extractResultFiles(job: PublicRelayJob) {
@@ -289,8 +297,8 @@ export async function runModel3dGenerationNode(
   }
   inFlightSourceIds.add(sourceNodeId);
   try {
-    const { sourceNode, model, requestWithoutClientId, normalizedParams, outputCount } =
-      resolveSubmissionContext(sourceNodeId, options.projectId);
+    const { sourceNode, model, projectId, requestWithoutClientId, normalizedParams, outputCount } =
+      resolveSubmissionContext(sourceNodeId);
 
     const settled = await Promise.allSettled(
       Array.from({ length: outputCount }, async () => {
@@ -307,6 +315,11 @@ export async function runModel3dGenerationNode(
     for (const outcome of settled) {
       if (outcome.status === 'fulfilled') succeededJobs.push(outcome.value);
       else failedErrors.push(outcome.reason);
+    }
+
+    // The canvas is swapped on project switch, so results must never land in the new project.
+    if (resolveActiveProjectId() !== projectId) {
+      throw new Model3dGenerationRunError('PROJECT_CHANGED', 'The active project changed before the 3D job was submitted.');
     }
 
     if (succeededJobs.length === 0) {
@@ -386,13 +399,13 @@ export function findModel3dGenerationSource(
 
 export async function retryModel3dResultNode(
   resultNodeId: string,
-  options: Pick<RunModel3dGenerationNodeOptions, 't' | 'projectId'>
+  options: Pick<RunModel3dGenerationNodeOptions, 't'>
 ): Promise<PublicRelayJob> {
   const { nodes, edges } = useCanvasStore.getState();
   const sourceNodeId = findModel3dGenerationSource(resultNodeId, nodes, edges);
   if (!sourceNodeId) throw new Model3dGenerationRunError('SOURCE_NODE_NOT_FOUND', 'Upstream 3D generation node not found.');
 
-  const { requestWithoutClientId, normalizedParams } = resolveSubmissionContext(sourceNodeId, options.projectId);
+  const { requestWithoutClientId, normalizedParams } = resolveSubmissionContext(sourceNodeId);
   const job = await submitModel3dJob({ ...requestWithoutClientId, client_request_id: uuidv4() });
   if (job.status === 'failed' || job.status === 'cancelled') {
     throw new Model3dGenerationRunError('SUBMISSION_FAILED', formatModel3dRunErrorMessage(options.t, job.error), job.error ? extractManagedError(job.error) : null);
@@ -412,9 +425,11 @@ export async function retryModel3dResultNode(
   return job;
 }
 
+const waitForPoll = (delayMs: number): Promise<void> =>
+  new Promise<void>((resolve) => { globalThis.setTimeout(resolve, delayMs); });
+
 export async function pollModel3dResultJob({
   nodeId, t, isMounted, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
-  sleep = (delayMs) => new Promise<void>((resolve) => { window.setTimeout(resolve, delayMs); }),
 }: PollModel3dResultJobOptions): Promise<void> {
   while (isMounted()) {
     const currentNode = useCanvasStore.getState().nodes.find((n) => n.id === nodeId);
@@ -429,13 +444,29 @@ export async function pollModel3dResultJob({
       if (!isMounted()) break;
       const managed = extractManagedError(error);
       logger.warn('[Model3dJob] poll failed', { nodeId, jobId, errorCode: managed?.code ?? 'unknown' });
+      if (managed?.retryable && isRelayJobCurrent(nodeId, jobId)) {
+        // Transient (e.g. control_plane_unavailable): keep the job id so the poll can resume.
+        const transientFailures = Number(currentData.generationRetryCount ?? 0) + 1;
+        const nextRetryAt = Date.now() + Math.min(
+          MAX_TRANSIENT_POLL_BACKOFF_MS,
+          pollIntervalMs * 2 ** Math.min(transientFailures, 4)
+        );
+        useCanvasStore.getState().updateNodeDataWithoutHistory(nodeId, {
+          generationRecoveryState: 'retrying',
+          generationRetryCount: transientFailures,
+          generationNextRetryAt: nextRetryAt,
+          generationRetryError: getManagedErrorMessage(t, managed),
+        });
+        await waitForPoll(Math.min(MAX_TRANSIENT_POLL_BACKOFF_MS, nextRetryAt - Date.now()));
+        continue;
+      }
       if (managed) {
         if (isRelayJobCurrent(nodeId, jobId)) {
           failModel3dResultNode(nodeId, getManagedErrorMessage(t, managed), managed.code, managed.retryable);
         }
         break;
       }
-      await sleep(pollIntervalMs);
+      await waitForPoll(pollIntervalMs);
       continue;
     }
 
@@ -460,7 +491,7 @@ export async function pollModel3dResultJob({
         });
       }
       if (recoveryState === 'attention_required') break;
-      await sleep(resolveGenerationPollDelay(job.recovery, Date.now(), pollIntervalMs));
+      await waitForPoll(resolveGenerationPollDelay(job.recovery, Date.now(), pollIntervalMs));
       continue;
     }
 

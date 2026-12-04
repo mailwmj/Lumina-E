@@ -20,6 +20,7 @@ import {
 } from '@/features/canvas/application/model3dGenerationRun';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { useCanvasStore } from '@/stores/canvasStore';
+import { useProjectStore, type Project } from '@/stores/projectStore';
 
 const tauriMocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -60,6 +61,21 @@ const FULL_3D_MODEL: PublicModel = {
   },
 };
 
+function makeProject(id: string): Project {
+  return {
+    id, name: id, createdAt: 1, updatedAt: 1, nodeCount: 0, thumbnailUrl: null,
+    nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    history: { past: [], future: [] },
+  };
+}
+
+function setActiveProject(id: string | null) {
+  useProjectStore.setState({
+    currentProjectId: id,
+    currentProject: id ? makeProject(id) : null,
+  });
+}
+
 function makeNode(type: CanvasNode['type'], id: string, position = { x: 0, y: 0 }, data = {}): CanvasNode {
   return {
     ...canvasNodeFactory.createNode(type, position, data),
@@ -70,14 +86,17 @@ function makeNode(type: CanvasNode['type'], id: string, position = { x: 0, y: 0 
 describe('model3dGenerationRun submission, polling, retry, and recovery', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    tauriMocks.invoke.mockReset();
     await i18n.changeLanguage('zh');
     useCanvasStore.getState().setCanvasData([], []);
     useManagedCatalogStore.getState().setModels([FULL_3D_MODEL]);
+    setActiveProject('p1');
   });
 
   afterEach(() => {
     useCanvasStore.getState().setCanvasData([], []);
     useManagedCatalogStore.getState().clear();
+    setActiveProject(null);
   });
 
   it('rejects image + non-empty upstream text, allows image + hidden local prompt without sending prompt, and sends jpeg for JPEG tex_format', async () => {
@@ -111,7 +130,7 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
       result: null,
     } satisfies PublicRelayJob);
 
-    const runResult = await runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n), projectId: 'p1' });
+    const runResult = await runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n) });
     expect(runResult.resultNodeIds).toHaveLength(1);
     expect(tauriMocks.invoke).toHaveBeenCalledTimes(1);
     const [cmd, args] = tauriMocks.invoke.mock.calls[0] as [string, { req: SubmitModel3dJobRequest }];
@@ -134,7 +153,7 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
     // Sync failure -> 0 nodes created
     tauriMocks.invoke.mockRejectedValueOnce({ code: 'invalid_input', retryable: false });
     tauriMocks.invoke.mockRejectedValueOnce({ code: 'invalid_input', retryable: false });
-    await expect(runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n), projectId: 'p1' }))
+    await expect(runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n) }))
       .rejects.toBeInstanceOf(Model3dGenerationRunError);
     expect(useCanvasStore.getState().nodes.filter((n) => n.type === CANVAS_NODE_TYPES.model3dResult)).toHaveLength(0);
     expect(useCanvasStore.getState().edges).toHaveLength(0);
@@ -145,7 +164,7 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
       .mockResolvedValueOnce({ job_id: 'relay-b', task: 'model3d_generate', status: 'running', error: null, recovery: null, result: null });
 
     const firstStart = Date.now();
-    const res1 = await runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n), projectId: 'p1' });
+    const res1 = await runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n) });
     expect(res1.resultNodeIds).toHaveLength(2);
 
     const placeholders = useCanvasStore.getState().nodes.filter((n) => n.type === CANVAS_NODE_TYPES.model3dResult);
@@ -158,9 +177,42 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
     tauriMocks.invoke
       .mockResolvedValueOnce({ job_id: 'relay-c', task: 'model3d_generate', status: 'running', error: null, recovery: null, result: null })
       .mockResolvedValueOnce({ job_id: 'relay-d', task: 'model3d_generate', status: 'running', error: null, recovery: null, result: null });
-    const res2 = await runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n), projectId: 'p1' });
+    const res2 = await runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n) });
     expect(Date.now() - firstStart).toBeLessThan(1000);
     expect(res2.resultNodeIds).toHaveLength(2);
+  });
+
+  it('does not create result nodes when the active project changes while the submit is in flight', async () => {
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 0, y: 0 }, {
+      model: 'studio-3d-v1',
+      prompt: 'ceramic robot figure',
+      outputCount: 1,
+    });
+    useCanvasStore.getState().setCanvasData([gen], []);
+
+    let resolveSubmit: ((job: PublicRelayJob) => void) | null = null;
+    tauriMocks.invoke.mockImplementationOnce(() => new Promise<PublicRelayJob>((resolve) => {
+      resolveSubmit = resolve;
+    }));
+
+    const runPromise = runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n) });
+    await Promise.resolve();
+    expect(tauriMocks.invoke).toHaveBeenCalledWith('submit_model3d_job', expect.anything());
+
+    // User switches to project B before the submit resolves.
+    setActiveProject('p2');
+    resolveSubmit!({
+      job_id: 'relay-other-project',
+      task: 'model3d_generate',
+      status: 'running',
+      error: null,
+      recovery: null,
+      result: null,
+    });
+
+    await expect(runPromise).rejects.toMatchObject({ code: 'PROJECT_CHANGED' });
+    expect(useCanvasStore.getState().nodes.filter((n) => n.type === CANVAS_NODE_TYPES.model3dResult)).toHaveLength(0);
+    expect(useCanvasStore.getState().edges).toHaveLength(0);
   });
 
   it('writes previewImageUrl, modelUrl, extraFiles on poll success and retries failed retryable result by calling submit_model3d_job', async () => {
@@ -198,7 +250,6 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
       nodeId: res.id,
       t: i18n.t.bind(i18n),
       isMounted: () => true,
-      sleep: async () => undefined,
     });
 
     const succeeded = useCanvasStore.getState().nodes.find((n) => n.id === res.id)!.data as Model3dResultNodeData;
@@ -232,7 +283,6 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
       nodeId: res.id,
       t: i18n.t.bind(i18n),
       isMounted: () => true,
-      sleep: async () => undefined,
     });
 
     const failed = useCanvasStore.getState().nodes.find((n) => n.id === res.id)!.data as Model3dResultNodeData;
@@ -253,7 +303,7 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
       result: null,
     } satisfies PublicRelayJob);
 
-    await retryModel3dResultNode(res.id, { t: i18n.t.bind(i18n), projectId: 'p1' });
+    await retryModel3dResultNode(res.id, { t: i18n.t.bind(i18n) });
     expect(tauriMocks.invoke).toHaveBeenLastCalledWith('submit_model3d_job', expect.objectContaining({
       req: expect.objectContaining({ public_model_id: 'studio-3d-v1', prompt: 'vintage lantern' }),
     }));
@@ -263,6 +313,62 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
       relayJobId: 'relay-retry-2',
       generationError: null,
     });
+  });
+
+  it('keeps relayJobId and continues polling when a retryable control_plane_unavailable error interrupts the poll', async () => {
+    vi.useFakeTimers();
+    try {
+      const res = makeNode(CANVAS_NODE_TYPES.model3dResult, 'res-transient', { x: 640, y: 0 }, {
+        isGenerating: true,
+        relayJobId: 'relay-transient-1',
+        generationStartedAt: Date.now(),
+      });
+      useCanvasStore.getState().setCanvasData([res], []);
+
+      const seenJobIds: Array<string | null> = [];
+      const unsubscribe = useCanvasStore.subscribe((state) => {
+        const data = state.nodes.find((n) => n.id === 'res-transient')?.data as Model3dResultNodeData | undefined;
+        if (data) seenJobIds.push(data.relayJobId);
+      });
+
+      tauriMocks.invoke
+        .mockRejectedValueOnce({ code: 'control_plane_unavailable', retryable: true })
+        .mockResolvedValueOnce({
+          job_id: 'relay-transient-1',
+          task: 'model3d_generate',
+          status: 'succeeded',
+          error: null,
+          recovery: null,
+          result: {
+            files: [
+              { role: 'preview', format: 'png', index: null, path: '/projects/p1/outputs/images/t.png' },
+              { role: 'model', format: 'glb', index: null, path: '/projects/p1/outputs/models/t.glb' },
+            ],
+          },
+        } satisfies PublicRelayJob);
+
+      const pollPromise = pollModel3dResultJob({
+        nodeId: 'res-transient',
+        t: i18n.t.bind(i18n),
+        isMounted: () => true,
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      await pollPromise;
+      unsubscribe();
+
+      // relayJobId must never be cleared by a transient retryable error
+      expect(seenJobIds.filter((jobId) => jobId === null)).toHaveLength(0);
+      const afterTransient = useCanvasStore.getState().nodes.find((n) => n.id === 'res-transient')!.data as Model3dResultNodeData;
+      expect(afterTransient).toMatchObject({
+        isGenerating: false,
+        relayJobId: 'relay-transient-1',
+        modelUrl: '/projects/p1/outputs/models/t.glb',
+        generationError: null,
+        generationRecoveryState: null,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('preserves relayJobId and isGenerating across persistence round-trip for resume polling, and strips relayJobId when duplicating an in-progress result', async () => {
@@ -318,8 +424,7 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
         nodeId: 'res-resume',
         t: i18n.t.bind(i18n),
         isMounted: () => true,
-        sleep: async () => undefined,
-      });
+        });
 
       const finished = useCanvasStore.getState().nodes.find((n) => n.id === 'res-resume')!.data as Model3dResultNodeData;
       expect(finished.isGenerating).toBe(false);
@@ -346,8 +451,8 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
     useCanvasStore.getState().setCanvasData([res], []);
 
     tauriMocks.invoke.mockRejectedValueOnce({
-      code: 'upstream_timeout',
-      retryable: true,
+      code: 'invalid_input',
+      retryable: false,
       request_id: 'req-wl-1',
       rawUpstream: `raw ${sentinelKey} from ${sentinelHost}`,
     });
@@ -356,7 +461,6 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
       nodeId: res.id,
       t: i18n.t.bind(i18n),
       isMounted: () => true,
-      sleep: async () => undefined,
     });
 
     const serialized = JSON.stringify(useCanvasStore.getState().nodes.find((n) => n.id === res.id));

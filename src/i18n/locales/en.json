@@ -955,7 +955,8 @@
       "pickFromCanvas": "Pick from canvas",
       "localUpload": "Upload file",
       "pickCanvasTitle": "Pick canvas image",
-      "noCanvasImages": "No images on the canvas yet"
+      "noCanvasImages": "No images on the canvas yet",
+      "tooSmall": "Image is smaller than 128px on a side and cannot be used for 3D generation"
     },
     "prompt": {
       "label": "Prompt",
@@ -1027,7 +1028,9 @@
       "textInputUnsupported": "The selected model does not support text-to-3D. Connect a reference image.",
       "imageInputUnsupported": "The selected model does not support single-image input.",
       "multiviewUnsupported": "The selected model does not support multiview input.",
-      "retrySourceMissing": "The upstream 3D generation node was removed or disconnected."
+      "retrySourceMissing": "The upstream 3D generation node was removed or disconnected.",
+      "projectChanged": "The project changed, so this 3D job will not create results in the current project.",
+      "viewImageTooSmall": "Some view images are smaller than 128px on a side. Replace them before generating."
     }
   }
 }

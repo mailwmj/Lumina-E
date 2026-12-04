@@ -2,7 +2,7 @@ import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { Position, useReactFlow, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
-import { UiButton } from '@/components/ui';
+import { UiButton, UiSelect } from '@/components/ui';
 import { Loader2, Sparkles } from '@/components/ui/icons';
 import { DEFAULT_MODEL3D_PARAMS, type Model3dGenNodeData, type Model3dOutputCount, type Model3dParams, type View3d } from '@/features/canvas/domain/canvasNodes';
 import { createNodeInputGraphSelector, selectWorkflowNodes } from '@/features/canvas/application/canvasNodeSelectors';
@@ -10,14 +10,15 @@ import { beginCompositionInput, commitCompositionInputOnBlur, completeCompositio
 import { CANVAS_IMAGE_PREVIEW_MAX_DIMENSION, prepareNodeImageFromFile } from '@/features/canvas/application/imageData';
 import { locateReferencedNode } from '@/features/canvas/application/referencedNodeLocation';
 import { createTextGenerationInputsResolver, type ResolvedImageInput } from '@/features/canvas/application/textGenerationInputs';
-import { connectImageToModel3dView, createUploadNodeForModel3dView, disconnectModel3dViewSlot, listCanvasImagePickerCandidates, resolveModel3dViewsState, swapModel3dViewSlots } from '@/features/canvas/application/model3dViewBinding';
+import { getImageDimensions } from '@/features/canvas/application/imageDimensions';
+import { connectImageToModel3dView, createUploadNodeForModel3dView, disconnectModel3dViewSlot, listCanvasImagePickerCandidates, MODEL3D_MIN_VIEW_EDGE, MODEL3D_VIEW_ORDER, resolveModel3dViewsState, swapModel3dViewSlots } from '@/features/canvas/application/model3dViewBinding';
 import { formatModel3dRunErrorMessage, normalizeModel3dOutputCount, normalizeModel3dParamsForOptions, resolveModel3dValidationErrorCode, runModel3dGenerationNode, type Model3dGenerationRunErrorCode } from '@/features/canvas/application/model3dGenerationRun';
 import { listManagedModel3dModels, resolveManagedModel3dModel, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { NODE_CONTROL_CHIP_CLASS, NODE_CONTROL_FOOTER_CLASS, NODE_CONTROL_ICON_CLASS, NODE_CONTROL_PRIMARY_BUTTON_CLASS } from '@/features/canvas/ui/nodeControlStyles';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
 import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
 import { useRevealGeneratedResults } from '@/features/canvas/ui/useRevealGeneratedResults';
-import { MODEL3D_OPTION_ACTIVE_CLASS, MODEL3D_OPTION_IDLE_CLASS, MODEL3D_SEGMENTED_GROUP_CLASS, Model3DCompactDropdown } from '@/features/canvas/ui/Model3DControls';
+import { MODEL3D_OPTION_ACTIVE_CLASS, MODEL3D_OPTION_IDLE_CLASS, MODEL3D_SEGMENTED_GROUP_CLASS } from '@/features/canvas/ui/Model3DControls';
 import { Model3DParamsGrid } from '@/features/canvas/ui/Model3DParamsGrid';
 import { Model3DViewStrip } from '@/features/canvas/ui/Model3DViewStrip';
 import { TextGenerationUpstreamContext } from './TextGenerationUpstreamContext';
@@ -36,6 +37,7 @@ const KNOWN_STYLE_KEYS: Record<string, string> = {
 };
 const VALIDATION_KEYS: Partial<Record<Model3dGenerationRunErrorCode, string>> = {
   TEXT_AND_IMAGE_CONFLICT: 'model3d.error.textAndImageConflict',
+  VIEW_IMAGE_TOO_SMALL: 'model3d.error.viewImageTooSmall',
   FRONT_VIEW_REQUIRED: 'model3d.error.frontViewRequired',
   VIEW_IMAGE_UNAVAILABLE: 'model3d.error.viewImageUnavailable',
   TEXT_INPUT_UNSUPPORTED: 'model3d.error.textInputUnsupported',
@@ -50,6 +52,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   const revealGeneratedResults = useRevealGeneratedResults(id);
 
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [tooSmallViews, setTooSmallViews] = useState<View3d[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submissionInFlightRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -84,10 +87,32 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   const maxOutputs = typeof modelOptions.max_outputs === 'number' && modelOptions.max_outputs >= 1 ? Math.min(3, Math.floor(modelOptions.max_outputs)) : 0;
 
   const hasUpstreamNonEmptyText = useMemo(() => workflowInputs.textInputs.some((i) => i.text.trim().length > 0), [workflowInputs.textInputs]);
-  const validationCode = useMemo(() => resolveModel3dValidationErrorCode(viewsState, hasUpstreamNonEmptyText, selectedModel?.options), [hasUpstreamNonEmptyText, selectedModel?.options, viewsState]);
+  const validationCode = useMemo(
+    () => resolveModel3dValidationErrorCode(viewsState, hasUpstreamNonEmptyText, selectedModel?.options, tooSmallViews),
+    [hasUpstreamNonEmptyText, selectedModel?.options, tooSmallViews, viewsState]
+  );
   const validationErrorMessage = validationCode && VALIDATION_KEYS[validationCode] ? t(VALIDATION_KEYS[validationCode]!) : null;
 
   useEffect(() => { updateNodeInternals(id); }, [id, viewsState.hasAnyView, data.paramsCollapsed, workflowInputs.textInputs.length, updateNodeInternals]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const pending = MODEL3D_VIEW_ORDER.flatMap((view) => {
+      const source = viewsState.bindings[view]?.imageUrl ?? viewsState.bindings[view]?.referenceImageUrl;
+      return source ? [{ view, source }] : [];
+    });
+    if (pending.length === 0) {
+      setTooSmallViews([]);
+      return;
+    }
+    void Promise.all(pending.map(async ({ view, source }) => {
+      const dimensions = await getImageDimensions(source);
+      return dimensions && Math.min(dimensions.width, dimensions.height) < MODEL3D_MIN_VIEW_EDGE ? view : null;
+    })).then((views) => {
+      if (!cancelled) setTooSmallViews(views.filter((view): view is View3d => view !== null));
+    });
+    return () => { cancelled = true; };
+  }, [viewsState]);
 
   useEffect(() => {
     const ext = data.prompt ?? '';
@@ -108,6 +133,17 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
     if (data.style && !styleOptions.includes(data.style)) patch.style = null;
     if (Object.keys(patch).length > 0) updateNodeDataWithoutHistory(id, patch);
   }, [data.model, data.outputCount, data.params, data.style, id, normalizedParams, outputCount, selectedModel, styleOptions, updateNodeDataWithoutHistory]);
+
+  const catalogFaceDefault = modelOptions.face_count?.default ?? null;
+  const previousCatalogFaceDefaultRef = useRef<number | null>(catalogFaceDefault);
+  useEffect(() => {
+    const previousDefault = previousCatalogFaceDefaultRef.current;
+    previousCatalogFaceDefaultRef.current = catalogFaceDefault;
+    if (previousDefault !== null || catalogFaceDefault === null) return;
+    const currentFaceCount = (data.params ?? DEFAULT_MODEL3D_PARAMS).faceCount;
+    if (currentFaceCount !== DEFAULT_MODEL3D_PARAMS.faceCount || currentFaceCount === catalogFaceDefault) return;
+    updateNodeDataWithoutHistory(id, { params: { ...normalizedParams, faceCount: catalogFaceDefault } });
+  }, [catalogFaceDefault, data.params, id, normalizedParams, updateNodeDataWithoutHistory]);
 
   const filledSig = viewsState.filledViews.join(',');
   useEffect(() => { setSubmitError(null); }, [promptDraft, workflowInputs.effectivePrompt, filledSig, data.model, data.params]);
@@ -182,7 +218,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
       <input ref={fileInputRef} type="file" accept="image/*" className="nodrag nowheel hidden" onChange={(e) => { void handleLocalFileChange(e); }} />
 
       <Model3DViewStrip
-        bindings={viewsState.bindings} frontMissingError={viewsState.frontMissingError}
+        bindings={viewsState.bindings} frontMissingError={viewsState.frontMissingError} invalidViews={tooSmallViews}
         canvasImageCandidates={canvasImageCandidates} onLocateSource={handleLocate}
         onRemoveSlot={(slot) => { disconnectModel3dViewSlot(id, slot); }}
         onSwapSlots={(from, to) => { swapModel3dViewSlots(id, from, to); }}
@@ -251,19 +287,23 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
 
       <div className={`${NODE_CONTROL_FOOTER_CLASS} gap-1`}>
         {selectedModel ? (
-          <Model3DCompactDropdown
-            ariaLabel={t('model3d.selectModel')} value={selectedModel.id} options={modelDropdownOptions} mono width={184}
-            onChange={(nextId) => {
-              const nextModel = model3dModels.find((m) => m.id === nextId);
-              if (!nextModel) return;
-              updateNodeData(id, {
-                model: nextModel.id,
-                params: normalizeModel3dParamsForOptions(normalizedParams, nextModel.options),
-                outputCount: normalizeModel3dOutputCount(outputCount, nextModel.options),
-                style: data.style && nextModel.options.styles?.includes(data.style) ? data.style : null,
-              });
-            }}
-          />
+          <div className="nodrag nowheel w-[184px] shrink-0" onClick={(e) => e.stopPropagation()}>
+            <UiSelect
+              aria-label={t('model3d.selectModel')} value={selectedModel.id} className="nodrag nowheel !h-6 !rounded-[6px] !px-1.5 font-mono !text-[10px]"
+              onChange={(e) => {
+                const nextModel = model3dModels.find((m) => m.id === e.target.value);
+                if (!nextModel) return;
+                updateNodeData(id, {
+                  model: nextModel.id,
+                  params: normalizeModel3dParamsForOptions(normalizedParams, nextModel.options),
+                  outputCount: normalizeModel3dOutputCount(outputCount, nextModel.options),
+                  style: data.style && nextModel.options.styles?.includes(data.style) ? data.style : null,
+                });
+              }}
+            >
+              {modelDropdownOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </UiSelect>
+          </div>
         ) : (
           <UiButton type="button" variant="muted" size="sm" disabled className={`nodrag nowheel shrink-0 ${NODE_CONTROL_CHIP_CLASS}`}>
             {t('model3d.noModel')}
@@ -271,10 +311,14 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
         )}
 
         {maxOutputs > 0 && (
-          <Model3DCompactDropdown
-            ariaLabel={t('model3d.outputCountLabel')} value={String(outputCount)} options={countDropdownOptions} width={108}
-            onChange={(v) => { const n = Number(v); if (n === 1 || n === 2 || n === 3) updateNodeData(id, { outputCount: n as Model3dOutputCount }); }}
-          />
+          <div className="nodrag nowheel w-[96px] shrink-0" onClick={(e) => e.stopPropagation()}>
+            <UiSelect
+              aria-label={t('model3d.outputCountLabel')} value={String(outputCount)} className="nodrag nowheel !h-6 !rounded-[6px] !px-1.5 !text-[10px]"
+              onChange={(e) => { const n = Number(e.target.value); if (n === 1 || n === 2 || n === 3) updateNodeData(id, { outputCount: n as Model3dOutputCount }); }}
+            >
+              {countDropdownOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </UiSelect>
+          </div>
         )}
 
         <div className="ml-auto" />

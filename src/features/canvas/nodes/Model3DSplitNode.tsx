@@ -2,13 +2,12 @@ import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import { memo, useEffect, useMemo } from 'react';
 import { Position, type NodeProps } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
-import { UiButton } from '@/components/ui';
+import { UiButton, UiSelect } from '@/components/ui';
 import { Blocks } from '@/components/ui/icons';
 import type { Model3dSplitNodeData } from '@/features/canvas/domain/canvasNodes';
 import { listManagedModel3dSplitModels, resolveManagedModel3dSplitModel, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { NODE_CONTROL_CHIP_CLASS, NODE_CONTROL_ICON_CLASS, NODE_CONTROL_PRIMARY_BUTTON_CLASS } from '@/features/canvas/ui/nodeControlStyles';
 import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
-import { Model3DCompactDropdown } from '@/features/canvas/ui/Model3DControls';
 import { useCanvasStore } from '@/stores/canvasStore';
 
 type Model3DSplitNodeProps = NodeProps & { id: string; data: Model3dSplitNodeData; selected?: boolean };
@@ -44,10 +43,15 @@ export const Model3DSplitNode = memo(({ id, data, selected }: Model3DSplitNodePr
           <Blocks className="h-3.5 w-3.5 text-text-muted" />{t('model3d.split.title')}
         </span>
         {selectedModel ? (
-          <Model3DCompactDropdown
-            ariaLabel={t('model3d.split.selectModel')} value={selectedModel.id} options={dropdownOptions}
-            onChange={(model) => updateNodeData(id, { model })} mono width={176} className="min-w-0 max-w-[120px]"
-          />
+          <div className="nodrag nowheel min-w-0 max-w-[120px]" onClick={(e) => e.stopPropagation()}>
+            <UiSelect
+              aria-label={t('model3d.split.selectModel')} value={selectedModel.id}
+              className="nodrag nowheel !h-6 !rounded-[6px] !px-1.5 font-mono !text-[10px]"
+              onChange={(e) => updateNodeData(id, { model: e.target.value })}
+            >
+              {dropdownOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </UiSelect>
+          </div>
         ) : (
           <UiButton type="button" variant="muted" size="sm" disabled className={`nodrag nowheel min-w-0 shrink truncate ${NODE_CONTROL_CHIP_CLASS}`}>
             {t('model3d.split.noModel')}

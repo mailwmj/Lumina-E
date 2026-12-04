@@ -1,9 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { UiChipButton, UiPanel, UiTooltip } from '@/components/ui';
-import { Check, ChevronDown, Info } from '@/components/ui/icons';
+import { UiTooltip } from '@/components/ui';
+import { Info } from '@/components/ui/icons';
 import type { View3d } from '@/features/canvas/domain/canvasNodes';
-import { NODE_CONTROL_CHIP_CLASS, NODE_CONTROL_MODEL_CHIP_CLASS } from '@/features/canvas/ui/nodeControlStyles';
 
 export const MODEL3D_OPTION_ACTIVE_CLASS = 'bg-accent/15 text-text-dark ring-1 ring-inset ring-accent/50';
 export const MODEL3D_OPTION_IDLE_CLASS = 'text-text-muted hover:bg-[var(--ui-hover)] hover:text-text-dark';
@@ -20,77 +17,6 @@ export function Model3DInfoHint({ content }: { content: string }) {
         <Info className="h-3 w-3" />
       </button>
     </UiTooltip>
-  );
-}
-
-export interface Model3DCompactDropdownOption<T extends string = string> {
-  value: T;
-  label: string;
-}
-
-export function Model3DCompactDropdown<T extends string = string>({
-  value, options, onChange, ariaLabel, mono = false, width = 176, disabled = false, className = '',
-}: {
-  value: T; options: readonly Model3DCompactDropdownOption<T>[]; onChange: (value: T) => void;
-  ariaLabel: string; mono?: boolean; width?: number; disabled?: boolean; className?: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  const [anchor, setAnchor] = useState<{ left: number; top: number } | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Node | null;
-      if (!triggerRef.current?.contains(t) && !panelRef.current?.contains(t)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    document.addEventListener('mousedown', onDown, true);
-    document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('mousedown', onDown, true); document.removeEventListener('keydown', onKey); };
-  }, [open]);
-
-  const currentLabel = options.find((opt) => opt.value === value)?.label ?? value;
-
-  return (
-    <>
-      <UiChipButton
-        ref={triggerRef} type="button" active={open} disabled={disabled} aria-label={ariaLabel} aria-expanded={open}
-        className={`nodrag nowheel ${NODE_CONTROL_CHIP_CLASS} ${NODE_CONTROL_MODEL_CHIP_CLASS} ${className}`}
-        onClick={(e) => {
-          e.stopPropagation();
-          if (disabled) return;
-          if (open) return setOpen(false);
-          const rect = triggerRef.current?.getBoundingClientRect();
-          if (rect) setAnchor({ left: rect.left, top: rect.top - 8 });
-          setOpen(true);
-        }}
-      >
-        <span className={`truncate text-[10px] font-medium leading-none ${mono ? 'font-mono' : ''}`}>{currentLabel}</span>
-        <ChevronDown className="h-2.5 w-2.5 shrink-0 text-text-muted" />
-      </UiChipButton>
-      {open && anchor && typeof document !== 'undefined' && createPortal(
-        <div ref={panelRef} className="nodrag nowheel fixed z-[110]" style={{ left: anchor.left, top: anchor.top, width, transform: 'translateY(-100%)' }}>
-          <UiPanel className="space-y-0.5 p-1">
-            {options.map((opt) => {
-              const active = opt.value === value;
-              return (
-                <button
-                  key={opt.value} type="button"
-                  className={`nodrag nowheel flex h-7 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors ${active ? MODEL3D_OPTION_ACTIVE_CLASS : MODEL3D_OPTION_IDLE_CLASS}`}
-                  onClick={(e) => { e.stopPropagation(); onChange(opt.value); setOpen(false); }}
-                >
-                  <span className={`truncate ${mono ? 'font-mono' : ''}`}>{opt.label}</span>
-                  {active && <Check className="h-3.5 w-3.5 shrink-0" />}
-                </button>
-              );
-            })}
-          </UiPanel>
-        </div>,
-        document.body
-      )}
-    </>
   );
 }
 

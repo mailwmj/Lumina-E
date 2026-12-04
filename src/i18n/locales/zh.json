@@ -948,7 +948,8 @@
       "pickFromCanvas": "从画布选择",
       "localUpload": "本地上传",
       "pickCanvasTitle": "选择画布图片",
-      "noCanvasImages": "画布上还没有可用图片"
+      "noCanvasImages": "画布上还没有可用图片",
+      "tooSmall": "图片单边小于 128px，无法用于 3D 生成"
     },
     "prompt": {
       "label": "提示词",
@@ -1020,7 +1021,9 @@
       "textInputUnsupported": "当前模型不支持文生 3D，请连线参考图。",
       "imageInputUnsupported": "当前模型不支持单图生 3D。",
       "multiviewUnsupported": "当前模型不支持多视图输入。",
-      "retrySourceMissing": "上游 3D 生成节点已删除或断开，无法重试。"
+      "retrySourceMissing": "上游 3D 生成节点已删除或断开，无法重试。",
+      "projectChanged": "项目已切换，本次 3D 任务不会在当前项目创建结果。",
+      "viewImageTooSmall": "部分视角图片单边小于 128px，请更换更大的图片后再生成。"
     }
   }
 }

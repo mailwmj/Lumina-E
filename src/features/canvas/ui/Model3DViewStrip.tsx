@@ -16,6 +16,8 @@ const VIEW_LABEL_KEYS: Record<View3d, string> = {
 export interface Model3DViewStripProps {
   bindings: Model3dViewBindingsMap;
   frontMissingError: boolean;
+  /** Views whose image is smaller than the upstream minimum edge length. */
+  invalidViews?: readonly View3d[];
   canvasImageCandidates: readonly CanvasImagePickerCandidate[];
   slotTransparency?: Partial<Record<View3d, boolean>>;
   disabled?: boolean;
@@ -29,7 +31,7 @@ export interface Model3DViewStripProps {
 }
 
 export function Model3DViewStrip({
-  bindings, frontMissingError, canvasImageCandidates, slotTransparency, disabled = false,
+  bindings, frontMissingError, invalidViews, canvasImageCandidates, slotTransparency, disabled = false,
   onRemoveAllBackgrounds, onRemoveSlotBackground, onLocateSource, onRemoveSlot, onSwapSlots,
   onPickFromCanvas, onLocalUpload,
 }: Model3DViewStripProps) {
@@ -39,6 +41,7 @@ export function Model3DViewStrip({
   const [menu, setMenu] = useState<{ slot: View3d; left: number; top: number; mode: 'root' | 'canvas' } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const invalidViewSet = new Set<View3d>(invalidViews ?? []);
   const hasNonTransparent = Boolean(
     onRemoveAllBackgrounds && MODEL3D_VIEW_ORDER.some((v) => Boolean(bindings[v]) && slotTransparency?.[v] === false)
   );
@@ -106,18 +109,21 @@ export function Model3DViewStrip({
           }
 
           const previewSource = item.previewImageUrl ?? item.imageUrl;
+          const isTooSmall = invalidViewSet.has(key);
           const isTransparent = slotTransparency?.[key] === true;
           const isOpaque = slotTransparency?.[key] === false;
 
           return (
             <div
               key={key} data-slot={key} data-slot-state={isTransparent ? 'transparent' : isOpaque ? 'opaque' : 'filled'}
+              data-slot-invalid={isTooSmall ? 'true' : undefined}
               draggable={!disabled}
               onDragStart={(e) => { setDragFrom(key); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', key); }}
               onDragEnd={() => { setDragFrom(null); setDragOver(null); }}
               {...dropHandlers(key)} onClick={(e) => e.stopPropagation()}
               className={`nodrag nowheel group/slot relative h-14 w-14 shrink-0 cursor-grab rounded-md border transition-colors active:cursor-grabbing ${
-                isDropTarget ? 'border-accent ring-1 ring-accent' : 'border-[var(--ui-border-soft)] hover:border-[var(--ui-border-strong)]'
+                isTooSmall ? 'border-danger bg-danger/10'
+                  : isDropTarget ? 'border-accent ring-1 ring-accent' : 'border-[var(--ui-border-soft)] hover:border-[var(--ui-border-strong)]'
               }`}
             >
               <div className={`relative h-full w-full overflow-hidden rounded-[5px] ${isTransparent ? 'checkerboard-surface' : 'bg-bg-dark'}`}>
@@ -132,6 +138,14 @@ export function Model3DViewStrip({
               <span aria-hidden="true" className="pointer-events-none absolute inset-x-0.5 bottom-0.5 flex justify-center transition-opacity duration-150 group-hover/slot:opacity-0">
                 <span className="rounded-[3px] bg-black/70 px-1 text-[9px] leading-[13px] text-white">{label}</span>
               </span>
+
+              {isTooSmall && (
+                <UiTooltip content={t('model3d.views.tooSmall')} delay={120}>
+                  <span className="absolute left-0.5 top-0.5 z-20 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-danger text-white">
+                    <AlertTriangle className="h-2.5 w-2.5" />
+                  </span>
+                </UiTooltip>
+              )}
 
               {isOpaque && (
                 <span className="absolute bottom-0.5 right-0.5 z-20 inline-flex">

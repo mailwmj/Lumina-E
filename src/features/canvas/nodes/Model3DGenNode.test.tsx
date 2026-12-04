@@ -69,6 +69,40 @@ const FULL_MODEL: PublicModel = {
   },
 };
 
+const EMPTY_OPTIONS_MODEL: PublicModel = {
+  public_model_id: 'studio-3d-empty',
+  display_name: 'Studio 3D Empty',
+  capability: 'model3d',
+  sort_order: 1,
+  options: {},
+};
+
+const LATE_CATALOG_MODEL: PublicModel = {
+  public_model_id: 'studio-3d-late',
+  display_name: 'Studio 3D Late',
+  capability: 'model3d',
+  sort_order: 1,
+  options: {
+    inputs: ['text', 'image'],
+    generate_types: ['textured'],
+    face_count: { min: 1000, max: 2000000, default: 25000 },
+    styles: [],
+    tex_resolutions: ['2k', '4k'],
+    tex_formats: ['png'],
+    model_formats: ['glb'],
+    max_outputs: 1,
+  },
+};
+
+// Partial catalog payload: only the 3D fields a model may expose are present.
+const COUNT_ONLY_MODEL = {
+  public_model_id: 'studio-3d-count',
+  display_name: 'Studio 3D Count',
+  capability: 'model3d',
+  sort_order: 1,
+  options: { max_outputs: 2 },
+} as PublicModel;
+
 function makeNode(type: CanvasNode['type'], id: string, position = { x: 0, y: 0 }, data = {}): CanvasNode {
   return {
     ...canvasNodeFactory.createNode(type, position, data),
@@ -86,6 +120,9 @@ describe('Model3DGenNode', () => {
     await i18n.changeLanguage('zh');
     useManagedCatalogStore.getState().setModels([FULL_MODEL]);
     useCanvasStore.getState().setCanvasData([], []);
+    mocks.invoke.mockImplementation((cmd: string) => (cmd === 'read_image_dimensions'
+      ? Promise.resolve({ width: 1024, height: 1024 })
+      : Promise.reject(new Error(`unexpected invoke ${cmd}`))));
     mocks.prepareNodeImageFromFile.mockResolvedValue({
       imageUrl: '/projects/p1/uploads/uploaded.png',
       previewImageUrl: '/projects/p1/uploads/uploaded-preview.png',
@@ -288,6 +325,78 @@ describe('Model3DGenNode', () => {
     expect(createdUpload.type).toBe(CANVAS_NODE_TYPES.upload);
     expect(createdUpload.position.x).toBeLessThan(gen.position.x);
     expect(JSON.stringify(nodes.find((n) => n.id === gen.id)!.data)).not.toContain('uploaded.png');
+  });
+
+  it('renders no parameter controls when the catalog model exposes empty options', async () => {
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-empty' });
+    useManagedCatalogStore.getState().setModels([EMPTY_OPTIONS_MODEL]);
+    useCanvasStore.getState().setCanvasData([gen], []);
+    await renderGenNode(gen.id);
+
+    expect(container.querySelector('input[type="range"]')).toBeNull();
+    expect(container.querySelector('[role="switch"]')).toBeNull();
+    expect(container.querySelector(`[aria-label="${i18n.t('model3d.params.faceCountInput')}"]`)).toBeNull();
+    expect(container.querySelector(`[aria-label="${i18n.t('model3d.params.texFormat')}"]`)).toBeNull();
+    expect(container.querySelector(`[aria-label="${i18n.t('model3d.params.modelFormat')}"]`)).toBeNull();
+    expect(container.querySelector(`[aria-label="${i18n.t('model3d.params.generateType')}"]`)).toBeNull();
+  });
+
+  it('adopts the catalog face_count default when the catalog arrives after the node mounted', async () => {
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-late' });
+    useManagedCatalogStore.getState().setModels([]);
+    useCanvasStore.getState().setCanvasData([gen], []);
+    await renderGenNode(gen.id);
+    expect((useCanvasStore.getState().nodes[0].data as Model3dGenNodeData).params.faceCount)
+      .toBe(DEFAULT_MODEL3D_PARAMS.faceCount);
+
+    await act(async () => {
+      useManagedCatalogStore.getState().setModels([LATE_CATALOG_MODEL]);
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    const data = useCanvasStore.getState().nodes[0].data as Model3dGenNodeData;
+    expect(data.model).toBe('studio-3d-late');
+    expect(data.params.faceCount).toBe(25000);
+    const slider = container.querySelector<HTMLInputElement>('input[type="range"]');
+    expect(slider?.value).toBe('25000');
+  });
+
+  it('marks a view cell invalid and blocks generation when the image is under 128px on its short edge', async () => {
+    const imgSmall = makeNode(CANVAS_NODE_TYPES.upload, 'img-small', { x: 0, y: 0 }, { imageUrl: '/projects/p1/uploads/small.png' });
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-pro' });
+    useCanvasStore.getState().setCanvasData([imgSmall, gen], []);
+    connectImageToModel3dView(imgSmall.id, gen.id, 'front');
+
+    mocks.invoke.mockImplementation((cmd: string) => (cmd === 'read_image_dimensions'
+      ? Promise.resolve({ width: 100, height: 512 })
+      : Promise.reject(new Error(`unexpected invoke ${cmd}`))));
+    try {
+      await renderGenNode(gen.id);
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { await Promise.resolve(); });
+
+      const slot = container.querySelector('[data-slot="front"]')!;
+      expect(slot.getAttribute('data-slot-invalid')).toBe('true');
+      expect(container.querySelector('[role="alert"]')?.textContent)
+        .toContain(i18n.t('model3d.error.viewImageTooSmall'));
+      const genBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes(i18n.t('canvas.generate')))!;
+      expect(genBtn.disabled).toBe(true);
+    } finally {
+      mocks.invoke.mockReset();
+    }
+  });
+
+  it('uses the shared UiSelect control for the model and output-count chips', async () => {
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-empty' });
+    useManagedCatalogStore.getState().setModels([COUNT_ONLY_MODEL]);
+    useCanvasStore.getState().setCanvasData([gen], []);
+    await renderGenNode(gen.id);
+
+    const selects = Array.from(container.querySelectorAll('select'));
+    const modelSelect = selects.find((select) => Array.from(select.options).some((option) => option.textContent === 'Studio 3D Count'));
+    const countSelect = selects.find((select) => Array.from(select.options).some((option) => option.value === '2'));
+    expect(modelSelect).toBeTruthy();
+    expect(countSelect).toBeTruthy();
   });
 
   it('submits jpeg for JPEG tex_format via UI, creates placeholders by outputCount, shows inline error with 0 nodes on sync failure, and allows re-trigger within 1s', async () => {

@@ -351,6 +351,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const applyNodesChange = useCanvasStore((state) => state.onNodesChange);
   const applyEdgesChange = useCanvasStore((state) => state.onEdgesChange);
   const connectNodes = useCanvasStore((state) => state.onConnect);
+  const addEdge = useCanvasStore((state) => state.addEdge);
   const connectNodesBatch = useCanvasStore((state) => state.onConnectBatch);
   const setCanvasData = useCanvasStore((state) => state.setCanvasData);
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
@@ -1943,11 +1944,11 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         }
 
         for (const edge of remapCanvasDuplicationEdges(internalEdges, idMap)) {
-          connectNodes({
-            source: edge.source,
-            target: edge.target,
+          // addEdge keeps slot bindings (view3d) that a duplicated edge carries.
+          addEdge(edge.source, edge.target, {
             sourceHandle: edge.sourceHandle ?? 'source',
             targetHandle: edge.targetHandle ?? 'target',
+            data: edge.data,
           });
         }
 
@@ -1966,7 +1967,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         history.endHistoryBatch();
       }
     },
-    [addNode, applyNodesChange, connectNodes, edges, nodes, scheduleCanvasPersist, setSelectedNode]
+    [addEdge, addNode, applyNodesChange, edges, nodes, scheduleCanvasPersist, setSelectedNode]
   );
 
   useEffect(() => {
