@@ -4,9 +4,9 @@ use crate::managed::control_plane::{
 use crate::managed::secret::Secret;
 use crate::managed::session_file::{LoadOutcome, PersistedSession, SessionFileStore};
 use crate::managed::types::{
-    parse_expires_at, ManagedError, ManagedErrorCode, PublicAccount, PublicModel, PublicSession,
-    Route, RouteSnapshot, RuntimeConfigResponse, SessionChangedEvent, SessionChangedReason,
-    TokensResponse, UsageReportItem, UsageReportResponse,
+    parse_expires_at, ManagedError, ManagedErrorCode, ModelCapability, PublicAccount, PublicModel,
+    PublicSession, Route, RouteSnapshot, RuntimeConfigModelError, RuntimeConfigResponse,
+    SessionChangedEvent, SessionChangedReason, TokensResponse, UsageReportItem, UsageReportResponse,
 };
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
@@ -877,7 +877,19 @@ impl ManagedState {
         let mut models = Vec::with_capacity(config.models.len());
         let mut routes = HashMap::with_capacity(config.models.len());
         for wire in config.models {
-            let (public_model, route) = wire.into_public_and_route()?;
+            let (public_model, route) = match wire.into_public_and_route() {
+                Ok(model_and_route) => model_and_route,
+                Err(RuntimeConfigModelError::InvalidOptions(
+                    ModelCapability::Model3d
+                    | ModelCapability::Model3dSplit
+                    | ModelCapability::ImageMatting,
+                )) => continue,
+                Err(
+                    RuntimeConfigModelError::InvalidOptions(_) | RuntimeConfigModelError::InvalidRoute,
+                ) => {
+                    return Err(ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable));
+                }
+            };
             if let Some(route) = route {
                 routes.insert(public_model.public_model_id.clone(), route);
             }
@@ -986,6 +998,150 @@ mod tests {
             events_clone.lock().unwrap().push(evt);
         }));
         events
+    }
+
+    fn state_with_session() -> ManagedState {
+        let state = ManagedState::with_base_url("https://upstream.invalid".to_string());
+        let tokens = serde_json::from_str(&tokens_json(
+            "access",
+            "2099-01-01T00:00:00Z",
+            "refresh",
+            false,
+        ))
+        .unwrap();
+        *state.session.write().unwrap() = Some(Session::from_tokens(tokens));
+        state
+    }
+
+    fn relay_model_json(capability: &str, options: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "public_model_id": capability,
+            "display_name": capability,
+            "capability": capability,
+            "delivery": "relay",
+            "options": options
+        })
+    }
+
+    fn model3d_options_json() -> serde_json::Value {
+        serde_json::json!({
+            "inputs": ["text"],
+            "generate_types": ["geometry"],
+            "face_count": { "min": 1000, "max": 2000000, "default": 500000 },
+            "styles": [],
+            "tex_resolutions": ["2k"],
+            "tex_formats": ["png"],
+            "model_formats": ["glb"],
+            "max_outputs": 3
+        })
+    }
+
+    #[tokio::test]
+    async fn split_and_matting_models_accept_unknown_options() {
+        let state = state_with_session();
+        let config = runtime_config_json(
+            900,
+            serde_json::json!([
+                relay_model_json("model3d_split", serde_json::json!({ "future_key": 1 })),
+                relay_model_json("image_matting", serde_json::json!({ "future_key": 1 }))
+            ]),
+        );
+        state
+            .commit_runtime_config(state.epoch(), serde_json::from_str(&config).unwrap())
+            .unwrap();
+
+        let models = state.catalog().await.unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].public_model_id, "model3d_split");
+        assert_eq!(models[1].public_model_id, "image_matting");
+        for model in models {
+            assert_eq!(
+                serde_json::to_value(model.options).unwrap(),
+                serde_json::json!({})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn model3d_accepts_unknown_options_and_face_count_fields() {
+        let state = state_with_session();
+        let expected_options = model3d_options_json();
+        let mut options = expected_options.clone();
+        options["future_key"] = serde_json::json!(1);
+        options["face_count"]["future_key"] = serde_json::json!(2);
+        let config = runtime_config_json(
+            900,
+            serde_json::json!([relay_model_json("model3d", options)]),
+        );
+        state
+            .commit_runtime_config(state.epoch(), serde_json::from_str(&config).unwrap())
+            .unwrap();
+
+        let models = state.catalog().await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].public_model_id, "model3d");
+        assert_eq!(
+            serde_json::to_value(&models[0].options).unwrap(),
+            expected_options
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_relay_options_skip_only_the_affected_model() {
+        let mut incomplete_model3d_options = model3d_options_json();
+        incomplete_model3d_options
+            .as_object_mut()
+            .unwrap()
+            .remove("max_outputs");
+
+        for bad_model in [
+            relay_model_json("model3d", incomplete_model3d_options),
+            relay_model_json("model3d_split", serde_json::json!(1)),
+            relay_model_json("image_matting", serde_json::json!(1)),
+        ] {
+            let state = state_with_session();
+            let bad_model_id = bad_model["public_model_id"].as_str().unwrap();
+            let config = runtime_config_json(
+                900,
+                serde_json::json!([sample_model_json("studio-image", "rev-1"), &bad_model]),
+            );
+            state
+                .commit_runtime_config(state.epoch(), serde_json::from_str(&config).unwrap())
+                .unwrap();
+
+            let models = state.catalog().await.unwrap();
+            assert_eq!(models.len(), 1);
+            assert_eq!(models[0].public_model_id, "studio-image");
+            let route = state.route("studio-image").await.unwrap();
+            assert_eq!(route.route.revision, "rev-1");
+            assert_eq!(
+                state.route(bad_model_id).await.unwrap_err(),
+                ManagedError::non_retryable(ManagedErrorCode::ModelUnavailable)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_image_route_rejects_runtime_config() {
+        let state = state_with_session();
+        let mut bad_image = sample_model_json("bad-image", "rev-2");
+        bad_image["route"]["base_url"] = serde_json::json!("ftp://upstream.invalid");
+        let config = runtime_config_json(
+            900,
+            serde_json::json!([sample_model_json("studio-image", "rev-1"), bad_image]),
+        );
+
+        assert_eq!(
+            state
+                .commit_runtime_config(state.epoch(), serde_json::from_str(&config).unwrap())
+                .unwrap_err(),
+            ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable)
+        );
+        let session = state.session.read().unwrap();
+        let session = session.as_ref().unwrap();
+        assert!(!session.routes_loaded);
+        assert!(session.models.is_empty());
+        assert!(session.routes.is_empty());
     }
 
     #[tokio::test]
