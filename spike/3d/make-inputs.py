@@ -11,6 +11,7 @@ Outputs (1024x1024 PNG, committed so they can be served over a public raw URL):
   assets/left.png       left view, neutral background
   assets/right.png      right view, neutral background
   assets/top.png        top view, neutral background
+  assets/back.png       back view, neutral background
 
 Usage: python3 make-inputs.py [--size 1024]
 """
@@ -85,6 +86,7 @@ VIEWS = {
     "left": ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0)),
     "right": ((-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
     "top": ((0.0, 0.0, -1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+    "back": ((0.0, -1.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
 }
 
 
@@ -186,10 +188,10 @@ def main() -> None:
     front = render("front", args.size)
     front.save(os.path.join(ASSETS, "front.png"))
     cluttered_background(front, args.size).save(os.path.join(ASSETS, "front_bg.png"))
-    for v in ("left", "right", "top"):
+    for v in ("left", "right", "top", "back"):
         render(v, args.size).save(os.path.join(ASSETS, f"{v}.png"))
 
-    for name in ("front.png", "front_bg.png", "left.png", "right.png", "top.png"):
+    for name in ("front.png", "front_bg.png", "left.png", "right.png", "top.png", "back.png"):
         p = os.path.join(ASSETS, name)
         with Image.open(p) as im:
             print(f"{name}: {im.size[0]}x{im.size[1]} {os.path.getsize(p) // 1024} KiB")

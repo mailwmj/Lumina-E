@@ -49,7 +49,7 @@ const attemptArg = (() => {
 })();
 const want = (k) => !attemptArg || attemptArg.includes(k);
 
-const views = ['left', 'right', 'top'];
+const views = ['back', 'left', 'right', 'top'];
 const viewUrls = Object.fromEntries(views.map((v) => [v, publicAssetUrl(`${v}.png`)]));
 const frontUrl = publicAssetUrl('front.png');
 
@@ -95,9 +95,9 @@ const a = want('A') ? await attempt(
     generate_type: 'Geometry',
     face_count: FACE_COUNT,
     image_base64: assetBase64('front.png'),
-    multi_view_images: [{ view_type: 'left', view_image_base64: assetBase64('left.png') }],
+    multi_view_images: views.map((v) => ({ view_type: v, view_image_base64: assetBase64(`${v}.png`) })),
   },
-  'front base64 + multi_view_images[{view_type,view_image_base64}] — expected rejection',
+  'front base64 + multi_view_images[{view_type,view_image_base64} ×全部视角] — 期望被拒（view_image 无 base64 字段）',
 ) : null;
 
 // B. front base64 + other views as URL
