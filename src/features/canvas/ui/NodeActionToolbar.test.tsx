@@ -160,7 +160,14 @@ describe('NodeActionToolbar', () => {
     expect(findButton('model3d.toolbar.view')).toBeUndefined();
   });
 
+  const useMattingCatalog = () => {
+    useManagedCatalogStore.getState().setModels([
+      { public_model_id: 'matting-1', display_name: 'Matting', capability: 'image_matting', sort_order: 1, options: {} },
+    ]);
+  };
+
   it.each([CANVAS_NODE_TYPES.exportImage, CANVAS_NODE_TYPES.upload])('offers background removal on an available image: %s', async (type) => {
+    useMattingCatalog();
     await renderToolbar(type, { imageUrl: '/projects/p1/uploads/a.png' });
     expect(findButton('nodeToolbar.removeBackground')).toBeTruthy();
 
@@ -168,6 +175,14 @@ describe('NodeActionToolbar', () => {
     expect(findButton('nodeToolbar.removeBackground')).toBeUndefined();
 
     await renderToolbar(type, { imageUrl: '/projects/p1/uploads/a.png', generationError: 'failed' });
+    expect(findButton('nodeToolbar.removeBackground')).toBeUndefined();
+  });
+
+  it.each([CANVAS_NODE_TYPES.exportImage, CANVAS_NODE_TYPES.upload])('hides background removal when no image_matting model is configured: %s', async (type) => {
+    useManagedCatalogStore.getState().setModels([
+      { public_model_id: 'studio-3d', display_name: 'Studio 3D', capability: 'model3d', sort_order: 1, options: {} },
+    ]);
+    await renderToolbar(type, { imageUrl: '/projects/p1/uploads/a.png' });
     expect(findButton('nodeToolbar.removeBackground')).toBeUndefined();
   });
 

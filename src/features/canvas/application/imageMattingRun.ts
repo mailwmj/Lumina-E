@@ -212,8 +212,7 @@ function createMattingResultNodes(
       const size = resolveFittedImageNodeSize(
         resolveSourceAspectRatio(sourceNode),
         { width: EXPORT_RESULT_NODE_DEFAULT_WIDTH, height: EXPORT_RESULT_NODE_LAYOUT_HEIGHT },
-        { minWidth: EXPORT_RESULT_NODE_MIN_WIDTH, minHeight: EXPORT_RESULT_NODE_MIN_HEIGHT }
-      );
+        { minWidth: EXPORT_RESULT_NODE_MIN_WIDTH, minHeight: EXPORT_RESULT_NODE_MIN_HEIGHT });
       const [position] = resolveImageResultBatchPositions({
         sourceNodeId: anchorNodeId,
         nodes: state.nodes,
@@ -294,7 +293,23 @@ interface PollMattingOptions {
   isActive: () => boolean;
 }
 
-async function pollMattingJob({ nodeId, projectId, t, isActive }: PollMattingOptions): Promise<'succeeded' | 'failed' | 'stopped'> {
+const activePollNodeIds = new Set<string>();
+
+/** True while the running app already polls this node, so the resume effect does not double-poll. */
+export function isImageMattingPollActive(nodeId: string): boolean {
+  return activePollNodeIds.has(nodeId);
+}
+
+async function pollMattingJob(options: PollMattingOptions): Promise<'succeeded' | 'failed' | 'stopped'> {
+  activePollNodeIds.add(options.nodeId);
+  try {
+    return await runMattingPollLoop(options);
+  } finally {
+    activePollNodeIds.delete(options.nodeId);
+  }
+}
+
+async function runMattingPollLoop({ nodeId, projectId, t, isActive }: PollMattingOptions): Promise<'succeeded' | 'failed' | 'stopped'> {
   while (isActive()) {
     const data = useCanvasStore.getState().nodes.find((node) => node.id === nodeId)?.data as Record<string, unknown> | undefined;
     const jobId = typeof data?.relayJobId === 'string' ? data.relayJobId.trim() : '';
@@ -377,6 +392,31 @@ async function pollMattingJob({ nodeId, projectId, t, isActive }: PollMattingOpt
     return 'failed';
   }
   return 'stopped';
+}
+
+export interface PollImageMattingJobOptions {
+  nodeId: string;
+  t: TFunction;
+  isMounted: () => boolean;
+}
+
+/** Resumes an in-flight transparent-background placeholder (restart / project reopen). */
+export async function pollImageMattingJob({ nodeId, t, isMounted }: PollImageMattingJobOptions): Promise<void> {
+  const projectId = resolveActiveProjectId();
+  await pollMattingJob({
+    nodeId, projectId, t,
+    isActive: () => isMounted() && resolveActiveProjectId() === projectId,
+  });
+}
+
+/** Strips in-flight matting state when duplicating/pasting a placeholder. */
+export function sanitizeDuplicatedMattingNodeData<T extends Record<string, unknown>>(sourceData: T): T {
+  return {
+    ...sourceData,
+    isGenerating: false,
+    generationStartedAt: null,
+    ...(sourceData.relayJobId ? { relayJobId: null } : {}),
+  };
 }
 
 interface MattingSource {
@@ -517,13 +557,12 @@ export async function runModel3dViewMatting(
 
     const polled = await Promise.all(submissions.map(async (submission, index) => {
       const resultNodeId = resultNodeIds[index] ?? null;
-      if (!resultNodeId) return { view: submission.key as View3d, resultNodeId, status: 'failed' as const };
-      const status = await pollMattingJob({
-        nodeId: resultNodeId,
-        projectId,
-        t: options.t,
-        isActive: () => resolveActiveProjectId() === projectId,
-      });
+      const status = resultNodeId
+        ? await pollMattingJob({
+          nodeId: resultNodeId, projectId, t: options.t,
+          isActive: () => resolveActiveProjectId() === projectId,
+        })
+        : 'stopped';
       return { view: submission.key as View3d, resultNodeId, status: status === 'succeeded' ? 'succeeded' as const : 'failed' as const };
     }));
 

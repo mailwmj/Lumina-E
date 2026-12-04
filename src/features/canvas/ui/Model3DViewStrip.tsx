@@ -70,13 +70,15 @@ export function Model3DViewStrip({
     <section className="min-w-0 shrink-0">
       <div className="mb-1 flex items-center justify-between gap-2">
         <span className="text-[10px] font-medium text-text-muted">{t('model3d.views.title')}</span>
-        <UiButton
-          type="button" variant="muted" size="sm" disabled={disabled || !hasNonTransparent}
-          className="nodrag nowheel !h-5 !rounded-md !px-2 !text-[10px] gap-1"
-          onClick={(e) => { e.stopPropagation(); onRemoveAllBackgrounds?.(); }}
-        >
-          <Eraser className="h-3 w-3" />{t('model3d.views.removeBackground')}
-        </UiButton>
+        {onRemoveAllBackgrounds && (
+          <UiButton
+            type="button" variant="muted" size="sm" disabled={disabled || !hasNonTransparent}
+            className="nodrag nowheel !h-5 !rounded-md !px-2 !text-[10px] gap-1"
+            onClick={(e) => { e.stopPropagation(); onRemoveAllBackgrounds(); }}
+          >
+            <Eraser className="h-3 w-3" />{t('model3d.views.removeBackground')}
+          </UiButton>
+        )}
       </div>
 
       <div className="flex items-center justify-between rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-2">

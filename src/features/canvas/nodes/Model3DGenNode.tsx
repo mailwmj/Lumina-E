@@ -15,7 +15,7 @@ import { getImageDimensions } from '@/features/canvas/application/imageDimension
 import { connectImageToModel3dView, createUploadNodeForModel3dView, disconnectModel3dViewSlot, listCanvasImagePickerCandidates, MODEL3D_MIN_VIEW_EDGE, MODEL3D_VIEW_ORDER, resolveModel3dViewsState, swapModel3dViewSlots } from '@/features/canvas/application/model3dViewBinding';
 import { formatModel3dRunErrorMessage, normalizeModel3dOutputCount, normalizeModel3dParamsForOptions, resolveModel3dValidationErrorCode, runModel3dGenerationNode, type Model3dGenerationRunErrorCode } from '@/features/canvas/application/model3dGenerationRun';
 import { formatImageMattingErrorMessage, resolveImageTransparency, runModel3dViewMatting } from '@/features/canvas/application/imageMattingRun';
-import { listManagedModel3dModels, resolveManagedModel3dModel, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { listManagedImageMattingModels, listManagedModel3dModels, resolveManagedModel3dModel, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { NODE_CONTROL_CHIP_CLASS, NODE_CONTROL_FOOTER_CLASS, NODE_CONTROL_ICON_CLASS, NODE_CONTROL_PRIMARY_BUTTON_CLASS } from '@/features/canvas/ui/nodeControlStyles';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
 import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
@@ -85,6 +85,8 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   const viewsState = useMemo(() => resolveModel3dViewsState(id, workflowNodes, edges), [edges, id, workflowNodes]);
   const canvasImageCandidates = useMemo(() => listCanvasImagePickerCandidates(id, allWorkflowNodes, allEdges), [allEdges, allWorkflowNodes, id]);
   const model3dModels = useMemo(() => listManagedModel3dModels(managedModels), [managedModels]);
+  // Background removal is an entitlement: no image_matting model means no entry point, no warning.
+  const hasImageMattingModel = useMemo(() => listManagedImageMattingModels(managedModels).length > 0, [managedModels]);
   const selectedModel = useMemo(() => resolveManagedModel3dModel(managedModels, data.model), [data.model, managedModels]);
   const modelOptions = selectedModel?.options ?? {};
   const normalizedParams = useMemo(() => normalizeModel3dParamsForOptions(data.params ?? DEFAULT_MODEL3D_PARAMS, modelOptions), [data.params, modelOptions]);
@@ -133,6 +135,10 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
 
   useEffect(() => {
     let cancelled = false;
+    if (!hasImageMattingModel) {
+      setSlotTransparency({});
+      return;
+    }
     const entries = MODEL3D_VIEW_ORDER
       .map((view) => [view, viewsState.bindings[view]?.imageUrl ?? viewsState.bindings[view]?.referenceImageUrl ?? null] as const)
       .filter((entry): entry is readonly [View3d, string] => Boolean(entry[1]));
@@ -149,7 +155,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
         setSlotTransparency(next);
       });
     return () => { cancelled = true; };
-  }, [viewsState]);
+  }, [hasImageMattingModel, viewsState]);
 
   useEffect(() => {
     const ext = data.prompt ?? '';
@@ -281,8 +287,12 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
         bindings={viewsState.bindings} frontMissingError={viewsState.frontMissingError} invalidViews={tooSmallViews}
         canvasImageCandidates={canvasImageCandidates} slotTransparency={slotTransparency}
         onLocateSource={handleLocate}
-        onRemoveAllBackgrounds={isRemovingBackground ? undefined : () => { void handleRemoveBackgrounds(mattingViews); }}
-        onRemoveSlotBackground={isRemovingBackground ? undefined : (slot) => { void handleRemoveBackgrounds([slot]); }}
+        onRemoveAllBackgrounds={hasImageMattingModel && !isRemovingBackground
+          ? () => { void handleRemoveBackgrounds(mattingViews); }
+          : undefined}
+        onRemoveSlotBackground={hasImageMattingModel && !isRemovingBackground
+          ? (slot) => { void handleRemoveBackgrounds([slot]); }
+          : undefined}
         onRemoveSlot={(slot) => { disconnectModel3dViewSlot(id, slot); }}
         onSwapSlots={(from, to) => { swapModel3dViewSlots(id, from, to); }}
         onPickFromCanvas={(slot, sourceNodeId) => { connectImageToModel3dView(sourceNodeId, id, slot); }}

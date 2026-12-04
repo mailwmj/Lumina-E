@@ -336,6 +336,10 @@ describe('Model3DGenNode', () => {
 
   it('marks opaque views, keeps transparent views on a checkerboard, and asks once before generating', async () => {
     mocks.resolveImageTransparency.mockImplementation(async (source: string) => source !== '/front.png');
+    useManagedCatalogStore.getState().setModels([
+      FULL_MODEL,
+      { public_model_id: 'matting-1', display_name: 'Matting', capability: 'image_matting', sort_order: 2, options: {} },
+    ]);
     const imgFront = makeNode(CANVAS_NODE_TYPES.upload, 'img-f', { x: 0, y: 0 }, { imageUrl: '/front.png' });
     const imgBack = makeNode(CANVAS_NODE_TYPES.upload, 'img-b', { x: 0, y: 200 }, { imageUrl: '/back.png' });
     const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-pro' });
@@ -369,6 +373,41 @@ describe('Model3DGenNode', () => {
     await act(async () => { generateAnyway.click(); });
     expect(mocks.invoke).toHaveBeenCalledWith('submit_model3d_job', expect.anything());
     expect(useCanvasStore.getState().nodes.some((n) => n.type === CANVAS_NODE_TYPES.model3dResult)).toBe(true);
+  });
+
+  it('hides background removal entry points, warning dots, and the confirmation when no matting model is configured', async () => {
+    mocks.resolveImageTransparency.mockImplementation(async () => false);
+    useManagedCatalogStore.getState().setModels([FULL_MODEL]);
+    const imgFront = makeNode(CANVAS_NODE_TYPES.upload, 'img-f', { x: 0, y: 0 }, { imageUrl: '/front.png' });
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-pro', prompt: 'robot' });
+    useCanvasStore.getState().setCanvasData([imgFront, gen], []);
+    connectImageToModel3dView(imgFront.id, gen.id, 'front');
+    await renderGenNode(gen.id);
+    await act(async () => { await Promise.resolve(); });
+
+    // No alpha probing is even attempted without an entitlement.
+    expect(mocks.resolveImageTransparency).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-bg-warning="front"]')).toBeNull();
+    expect(container.querySelector('[data-slot="front"] .checkerboard-surface')).toBeNull();
+    const stripButton = Array.from(container.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes(i18n.t('model3d.views.removeBackground')));
+    expect(stripButton).toBeUndefined();
+    expect(container.querySelector('[data-slot="front"] button[aria-label="' + i18n.t('model3d.views.removeBackground') + '"]')).toBeNull();
+
+    mocks.invoke.mockResolvedValueOnce({
+      job_id: 'relay-no-matting',
+      task: 'model3d_generate',
+      status: 'running',
+      error: null,
+      recovery: null,
+      result: null,
+    } satisfies PublicRelayJob);
+    const genBtn = () => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes(i18n.t('canvas.generate')))!;
+    await act(async () => { genBtn().click(); });
+
+    // Generation is unaffected: no confirmation, straight submit.
+    expect(document.body.textContent).not.toContain(i18n.t('model3d.matting.confirmTitle'));
+    expect(mocks.invoke).toHaveBeenCalledWith('submit_model3d_job', expect.anything());
   });
 
   it('removes backgrounds from every opaque view instead of submitting when the confirmation asks for it', async () => {

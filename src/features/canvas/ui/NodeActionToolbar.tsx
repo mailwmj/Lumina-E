@@ -65,6 +65,7 @@ import {
 import { Model3DDownloadMenu } from './Model3DDownloadMenu';
 import { NodeInlineError } from './NodeInlineError';
 import { formatImageMattingErrorMessage, runImageMattingForNode } from '@/features/canvas/application/imageMattingRun';
+import { listManagedImageMattingModels, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 
 import { logger } from '@/lib/logger';
 import {
@@ -422,7 +423,14 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     && !node.data.generationError;
   const canCopyImage = (isUploadNode(node) || isExportImageNode(node)) && Boolean(node.data.imageUrl);
   const isImageNode = isUploadNode(node) || isExportImageNode(node);
-  const canRemoveBackground = isImageNode
+  // Without an image_matting model in the catalog the entry point must not exist at all.
+  const managedModels = useManagedCatalogStore((state) => state.models);
+  const hasImageMattingModel = useMemo(
+    () => listManagedImageMattingModels(managedModels).length > 0,
+    [managedModels]
+  );
+  const canRemoveBackground = hasImageMattingModel
+    && isImageNode
     && Boolean(node.data.imageUrl)
     && !node.data.isGenerating
     && !node.data.generationError;

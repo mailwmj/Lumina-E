@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PublicModel } from '@/commands/managed';
+import type { ProjectRecord } from '@/commands/projectState';
 import type { PublicRelayJob, SubmitImageMattingJobRequest } from '@/commands/relay';
 import i18n from '@/i18n';
 import {
@@ -12,9 +13,11 @@ import { canvasNodeFactory } from '@/features/canvas/application/canvasServices'
 import { connectImageToModel3dView } from '@/features/canvas/application/model3dViewBinding';
 import {
   ImageMattingRunError,
+  pollImageMattingJob,
   resolveImageTransparency,
   runImageMattingForNode,
   runModel3dViewMatting,
+  sanitizeDuplicatedMattingNodeData,
 } from '@/features/canvas/application/imageMattingRun';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { useCanvasStore } from '@/stores/canvasStore';
@@ -22,6 +25,16 @@ import { useProjectStore, type Project } from '@/stores/projectStore';
 
 const tauriMocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+}));
+
+const projectCommands = vi.hoisted(() => ({
+  upsertProjectRecord: vi.fn(),
+  updateProjectViewportRecord: vi.fn(),
+  deleteProjectRecord: vi.fn(),
+  getProjectRecord: vi.fn(),
+  createProjectDirs: vi.fn(),
+  listProjectSummaries: vi.fn(),
+  renameProjectRecord: vi.fn(),
 }));
 
 const imageMocks = vi.hoisted(() => ({
@@ -34,6 +47,8 @@ vi.mock('@tauri-apps/api/core', () => ({
   isTauri: () => true,
   convertFileSrc: (path: string) => `asset://localhost/${path}`,
 }));
+
+vi.mock('@/commands/projectState', () => projectCommands);
 
 vi.mock('@/features/canvas/application/imageData', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/features/canvas/application/imageData')>(),
@@ -397,6 +412,56 @@ describe('imageMattingRun', () => {
     expect(frontEdge.source).toBe('img-front');
     const backEdge = useCanvasStore.getState().edges.find((edge) => edge.target === 'gen-1' && edge.data?.view3d === 'back')!;
     expect(backEdge.source).toBe(mattingNodes()[0].id);
+  });
+
+  it('resumes an in-flight placeholder after a persistence round-trip and strips relayJobId from pasted copies', async () => {
+    vi.useFakeTimers();
+    const records = new Map<string, ProjectRecord>();
+    try {
+      vi.stubGlobal('requestIdleCallback', (cb: () => void) => setTimeout(cb, 0));
+      projectCommands.upsertProjectRecord.mockImplementation(async (record: ProjectRecord) => { records.set(record.id, record); });
+      projectCommands.getProjectRecord.mockImplementation(async (id: string) => records.get(id) ?? null);
+      projectCommands.createProjectDirs.mockResolvedValue(undefined);
+
+      const { flushAllPendingPersists } = await import('@/stores/projectStore');
+      const projectId = useProjectStore.getState().createProject('Matting resume');
+      await vi.advanceTimersByTimeAsync(0);
+
+      const placeholder = makeNode(CANVAS_NODE_TYPES.exportImage, 'mat-resume', { x: 400, y: 0 }, {
+        imageUrl: null,
+        aspectRatio: '1:1',
+        isGenerating: true,
+        relayJobId: 'relay-resume-1',
+        generationStartedAt: 1,
+      });
+      useProjectStore.getState().saveCurrentProject([placeholder], []);
+      await flushAllPendingPersists();
+
+      useCanvasStore.getState().setCanvasData([], []);
+      useProjectStore.getState().openProject(projectId);
+      await vi.advanceTimersByTimeAsync(0);
+      const restored = useProjectStore.getState().currentProject!;
+      useCanvasStore.getState().setCanvasData(restored.nodes, restored.edges, restored.history);
+
+      // normalizeNodes keeps the relay job id so the placeholder can be resumed after restart.
+      expect(dataOf('mat-resume')).toMatchObject({ isGenerating: true, relayJobId: 'relay-resume-1' });
+
+      tauriMocks.invoke.mockResolvedValueOnce(succeededJob('relay-resume-1', '/projects/p1/outputs/images/resumed.png'));
+      await pollImageMattingJob({ nodeId: 'mat-resume', t: i18n.t.bind(i18n), isMounted: () => true });
+
+      expect(dataOf('mat-resume')).toMatchObject({
+        imageUrl: '/projects/p1/outputs/images/resumed.png',
+        isGenerating: false,
+        relayJobId: null,
+      });
+
+      const pasted = sanitizeDuplicatedMattingNodeData(placeholder.data as Record<string, unknown>);
+      expect(pasted).toMatchObject({ isGenerating: false, generationStartedAt: null });
+      expect(pasted.relayJobId).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('reports transparent, opaque, and unknown alpha for a source image', async () => {
