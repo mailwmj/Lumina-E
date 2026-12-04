@@ -23,6 +23,12 @@ export const DEFAULT_FORBIDDEN_TERMS = [
   'seedance',
   'doubao',
   'volcengine',
+  'tencentmaas',
+  'tokenhub',
+  'hy-3d',
+  'hunyuan',
+  'myqcloud',
+  'tencentcos',
 ];
 
 const MAX_CONTEXT_OUTSIDE_BYTES = 40;

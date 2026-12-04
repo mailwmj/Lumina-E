@@ -2765,6 +2765,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "chrono",
+ "crc32fast",
  "directories",
  "fast_image_resize",
  "futures-core",

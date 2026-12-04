@@ -8,6 +8,7 @@ pub mod image_metadata;
 pub mod logging;
 pub mod media;
 pub mod project_state;
+pub mod relay;
 pub mod system;
 pub mod text;
 

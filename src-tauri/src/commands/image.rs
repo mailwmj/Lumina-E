@@ -617,67 +617,56 @@ pub(crate) async fn download_generated_image_bytes(
         return Ok(decoded);
     };
 
+    download_http_bytes(
+        initial_url, Some(route), job_id, timeout, MAX_GENERATED_IMAGE_DOWNLOAD_BYTES,
+        reqwest::Client::builder,
+    ).await
+}
+
+pub(crate) async fn download_http_bytes(
+    initial_url: Url,
+    route: Option<&Route>,
+    job_id: &str,
+    timeout: Duration,
+    max_bytes: usize,
+    client_builder: impl Fn() -> reqwest::ClientBuilder,
+) -> Result<Vec<u8>, ManagedError> {
     if !matches!(initial_url.scheme(), "http" | "https") {
         return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
     }
 
     let initial_is_https = initial_url.scheme().eq_ignore_ascii_case("https");
-    let api_origin = route.base_url.origin();
-    let policy_origin = api_origin.clone();
-    let same_origin_client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= MAX_IMAGE_DOWNLOAD_REDIRECTS {
-                return attempt.error("too many redirects");
-            }
-            if !matches!(attempt.url().scheme(), "http" | "https") {
-                return attempt.error("unsupported redirect scheme");
-            }
-            if (initial_is_https
-                || attempt
-                    .previous()
-                    .iter()
-                    .any(|prev| prev.scheme().eq_ignore_ascii_case("https")))
-                && !attempt.url().scheme().eq_ignore_ascii_case("https")
-            {
-                return attempt.error("https to http downgrade refused");
-            }
-            if attempt.url().origin() == policy_origin {
-                attempt.follow()
-            } else {
-                // Stop before reqwest forwards custom auth/extra headers to a foreign origin.
-                attempt.stop()
-            }
-        }))
-        .build()
-        .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
+    let build_client = |auth_origin: Option<url::Origin>| {
+        client_builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= MAX_IMAGE_DOWNLOAD_REDIRECTS {
+                    return attempt.error("too many redirects");
+                }
+                if !matches!(attempt.url().scheme(), "http" | "https") {
+                    return attempt.error("unsupported redirect scheme");
+                }
+                if (initial_is_https
+                    || attempt.previous().iter().any(|prev| prev.scheme().eq_ignore_ascii_case("https")))
+                    && !attempt.url().scheme().eq_ignore_ascii_case("https")
+                {
+                    return attempt.error("https to http downgrade refused");
+                }
+                if auth_origin.as_ref().is_some_and(|origin| *origin != attempt.url().origin()) {
+                    // Stop before reqwest forwards custom auth/extra headers to a foreign origin.
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .build()
+            .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))
+    };
+    let cross_origin_client = build_client(None)?;
 
-    let cross_origin_client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= MAX_IMAGE_DOWNLOAD_REDIRECTS {
-                return attempt.error("too many redirects");
-            }
-            if !matches!(attempt.url().scheme(), "http" | "https") {
-                return attempt.error("unsupported redirect scheme");
-            }
-            if (initial_is_https
-                || attempt
-                    .previous()
-                    .iter()
-                    .any(|prev| prev.scheme().eq_ignore_ascii_case("https")))
-                && !attempt.url().scheme().eq_ignore_ascii_case("https")
-            {
-                return attempt.error("https to http downgrade refused");
-            }
-            attempt.follow()
-        }))
-        .build()
-        .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
-
-    let mut response = if initial_url.origin() == api_origin {
+    let mut response = if let Some(route) = route.filter(|route| initial_url.origin() == route.base_url.origin()) {
+        let same_origin_client = build_client(Some(initial_url.origin()))?;
         let headers = build_route_headers(route)
             .map_err(|_| ManagedError::retryable(ManagedErrorCode::DownloadFailed))?;
         let first_resp = same_origin_client
@@ -690,7 +679,7 @@ pub(crate) async fn download_generated_image_bytes(
                     job_id = job_id,
                     stage = "download",
                     code = ManagedErrorCode::DownloadFailed.as_str(),
-                    "image download transport error"
+                    "media download transport error"
                 );
                 ManagedError::retryable(ManagedErrorCode::DownloadFailed)
             })?;
@@ -713,7 +702,7 @@ pub(crate) async fn download_generated_image_bytes(
                     job_id = job_id,
                     stage = "download",
                     code = ManagedErrorCode::DownloadFailed.as_str(),
-                    "image redirect refused due to unsupported scheme or https downgrade"
+                    "media redirect refused due to unsupported scheme or https downgrade"
                 );
                 return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
             }
@@ -727,7 +716,7 @@ pub(crate) async fn download_generated_image_bytes(
                         job_id = job_id,
                         stage = "download",
                         code = ManagedErrorCode::DownloadFailed.as_str(),
-                        "image cross-origin redirect download failed"
+                        "media cross-origin redirect download failed"
                     );
                     ManagedError::retryable(ManagedErrorCode::DownloadFailed)
                 })?
@@ -744,7 +733,7 @@ pub(crate) async fn download_generated_image_bytes(
                     job_id = job_id,
                     stage = "download",
                     code = ManagedErrorCode::DownloadFailed.as_str(),
-                    "image cross-origin download failed"
+                    "media cross-origin download failed"
                 );
                 ManagedError::retryable(ManagedErrorCode::DownloadFailed)
             })?
@@ -757,21 +746,21 @@ pub(crate) async fn download_generated_image_bytes(
             stage = "download",
             http_status = status.as_u16(),
             code = ManagedErrorCode::DownloadFailed.as_str(),
-            "image download returned non-2xx"
+            "media download returned non-2xx"
         );
         return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
     }
 
     if response
         .content_length()
-        .is_some_and(|len| len > MAX_GENERATED_IMAGE_DOWNLOAD_BYTES as u64)
+        .is_some_and(|len| len > max_bytes as u64)
     {
         warn!(
             job_id = job_id,
             stage = "download",
             http_status = status.as_u16(),
             code = ManagedErrorCode::DownloadFailed.as_str(),
-            "image download content-length exceeded 50 MiB limit"
+            "media download content-length exceeded byte limit"
         );
         return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
     }
@@ -783,17 +772,17 @@ pub(crate) async fn download_generated_image_bytes(
             stage = "download",
             http_status = status.as_u16(),
             code = ManagedErrorCode::DownloadFailed.as_str(),
-            "image download body read failed"
+            "media download body read failed"
         );
         ManagedError::retryable(ManagedErrorCode::DownloadFailed)
     })? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_GENERATED_IMAGE_DOWNLOAD_BYTES {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
             warn!(
                 job_id = job_id,
                 stage = "download",
                 http_status = status.as_u16(),
                 code = ManagedErrorCode::DownloadFailed.as_str(),
-                "image download stream exceeded 50 MiB limit"
+                "media download stream exceeded byte limit"
             );
             return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
         }

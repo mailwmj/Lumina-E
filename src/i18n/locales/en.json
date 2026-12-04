@@ -926,6 +926,14 @@
       "enterprise_expired": "Enterprise subscription has expired",
       "weak_password": "Password does not meet requirements",
       "wrong_password": "Current password is incorrect",
+      "input_too_large": "The input file is too large",
+      "queue_full": "The queue is full. Try again later",
+      "source_expired": "The source job has expired",
+      "source_not_found": "The source job could not be found",
+      "upstream_rejected": "The request was rejected",
+      "upstream_failed": "The task failed",
+      "upstream_unavailable": "The service is temporarily unavailable",
+      "job_not_found": "The job could not be found",
       "unknown": "Operation failed. Try again later."
     }
   }

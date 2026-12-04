@@ -23,6 +23,14 @@ export const MANAGED_ERROR_CODES = [
   'enterprise_expired',
   'weak_password',
   'wrong_password',
+  'input_too_large',
+  'queue_full',
+  'source_expired',
+  'source_not_found',
+  'upstream_rejected',
+  'upstream_failed',
+  'upstream_unavailable',
+  'job_not_found',
 ] as const;
 
 export type ManagedErrorCode = (typeof MANAGED_ERROR_CODES)[number];
@@ -34,14 +42,32 @@ export interface ManagedError {
   retryable: boolean;
 }
 
-export type ModelCapability = 'image' | 'text';
+export type ModelCapability = 'image' | 'text' | 'model3d' | 'model3d_split' | 'image_matting';
 
-export interface PublicModelOptions {
+export interface PublicImageModelOptions {
   aspect_ratios: string[];
   resolutions: string[];
   default_aspect_ratio?: string | null;
   default_resolution?: string | null;
 }
+
+export interface PublicModel3dOptions {
+  inputs: ('text' | 'image' | 'multiview')[];
+  generate_types: ('textured' | 'geometry')[];
+  face_count: { min: number; max: number; default: number };
+  styles: string[];
+  tex_resolutions: string[];
+  tex_formats: string[];
+  model_formats: string[];
+  max_outputs: number;
+}
+
+type NoImageOptions = Partial<Record<keyof PublicImageModelOptions, never>>;
+
+export type PublicModelOptions =
+  | PublicImageModelOptions
+  | (PublicModel3dOptions & NoImageOptions)
+  | (Record<string, never> & NoImageOptions);
 
 export interface PublicModel {
   public_model_id: string;

@@ -15,11 +15,12 @@ use commands::image;
 use commands::image_metadata;
 use commands::logging;
 use commands::project_state;
+use commands::relay;
 use commands::system;
 use commands::text as text_commands;
 use tauri::{Emitter, Manager};
 use tracing::{info, warn};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer};
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const FRONTEND_READY_TIMEOUT_MS: u64 = 3_500;
@@ -47,6 +48,22 @@ pub(crate) fn resolve_log_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     resolve_log_dir_from_app_log_dir(app.path().app_log_dir().ok())
 }
 
+pub(crate) fn upstream_transport_log_filter() -> tracing_subscriber::filter::Targets {
+    use tracing_subscriber::filter::LevelFilter;
+    // Transport debug spans can include the signed URL or its upstream host.
+    tracing_subscriber::filter::Targets::new()
+        .with_default(LevelFilter::TRACE)
+        .with_targets([
+            ("reqwest", LevelFilter::OFF),
+            ("hyper", LevelFilter::OFF),
+            ("hyper_util", LevelFilter::OFF),
+            ("h2", LevelFilter::OFF),
+            ("rustls", LevelFilter::OFF),
+            ("native_tls", LevelFilter::OFF),
+            ("tokio_native_tls", LevelFilter::OFF),
+        ])
+}
+
 fn setup_logging(app: &tauri::AppHandle) {
     let rust_log_env = std::env::var("RUST_LOG").ok();
     let filter_spec = resolve_log_filter(rust_log_env.as_deref());
@@ -61,12 +78,14 @@ fn setup_logging(app: &tauri::AppHandle) {
 
         tracing_subscriber::registry()
             .with(env_filter)
-            .with(tracing_subscriber::fmt::layer().with_writer(non_blocking))
+            .with(tracing_subscriber::fmt::layer()
+                .with_writer(non_blocking)
+                .with_filter(upstream_transport_log_filter()))
             .init();
     } else {
         tracing_subscriber::registry()
             .with(env_filter)
-            .with(tracing_subscriber::fmt::layer())
+            .with(tracing_subscriber::fmt::layer().with_filter(upstream_transport_log_filter()))
             .init();
     }
 
@@ -232,6 +251,13 @@ pub fn run() {
             ai_commands::get_generate_image_job,
             ai_commands::retry_generate_image_job,
             ai_commands::cancel_generate_image_job,
+            relay::submit_model3d_job,
+            relay::submit_model3d_split_job,
+            relay::submit_image_matting_job,
+            relay::get_relay_job,
+            relay::cancel_relay_job,
+            relay::export_model_file,
+            relay::export_model_parts_zip,
             text_commands::polish_text,
             text_commands::generate_text,
             project_state::list_project_summaries,
