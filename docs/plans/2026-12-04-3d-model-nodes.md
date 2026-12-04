@@ -26,7 +26,7 @@
 ## 3. 单向门
 
 1. **3D 与去背景 API 统一托管在 tranapi（服务端中转），不像生图那样把上游 Key 下发给客户端。** 理由：上游 Key 不离开服务器；拆分要用源任务的上游结果 URL（24h 有效），由服务端持有并编排（必要时先转 FBX）最简单；同一 Key 被全企业共用、上游并发只有 3/1，需要服务端排队；用量天然在服务端记账。否决：沿用「路由下发 + Rust 直连」（客户端无法提供公网 URL，拆分 24h 后不可用，多员工并发无排队）。记入 ADR 0004。
-2. **客户端只认 tranapi 的公开任务 id**：`ai_generation_jobs` 加 `job_kind`（`image` | `model3d` | `model3d_split`）列自愈，上游 id/URL 不进客户端 SQLite。结果文件由 Rust 下载（tranapi 返回的下载地址只在 Rust 内存）落 `projects/<id>/outputs/models/`，白标命名。
+2. **客户端只认 tranapi 的公开任务 id**：`ai_generation_jobs` 加 `job_kind`（`image` | `relay`）列自愈，上游 id/URL 不进客户端 SQLite。结果文件由 Rust 下载（tranapi 返回的下载地址只在 Rust 内存）落 `projects/<id>/outputs/models/`，白标命名。
 3. **新依赖只加 `three`**（GLTFLoader + OrbitControls）。画布上只显示静态预览图，查看器弹窗是唯一 WebGL 上下文（Chromium 每页约 16 个上限）。若 S0 证实 glb 用 Draco/meshopt，解码器本地打包。
 4. **新数据类型 `model3d`**，视角绑定存在连线数据 `CanvasEdgeData.view3d`（断线即解绑，不在节点里藏图片）。
 5. **去背景是通用图片能力**：任何图片节点可用，产出新的透明底图片节点（非覆盖）；3D 节点只是批量调用它。服务方用 TokenHub 多媒体工具 `image-cutout`（同一 Bearer Key，收 data URI base64，异步，输出透明底 PNG，约 0.01–0.16 元/张；1823/141384）。否决：数据万象 CI（要 COS 桶与签名）、本地/自托管开源模型（可商用的 BiRefNet/rembg 体积 170MB–1GB，CPU 慢）。
@@ -58,7 +58,7 @@
 - **生成方式不做下拉，由输入推导**：无图 → 文生 3D（显示提示词框与风格）；只有正视图 → 单图；正视图 + 任一其他视角 → 多视图。视图条本身说明状态，不加模式标签。参考图的「+」上传槽与「生成方式」下拉都去掉。
 - **视图条**：8 个 56px 方格，空格是线性图标 + 视角名，填充后显示缩略图（透明底用棋盘格底，去没去背景一眼可见）。正视图在放了其他视角时为必填，缺失则该格描红并禁止生成。
   - 连线进节点左侧唯一的图片端口，自动填入第一个空视角（正视图优先）；方格之间拖拽可互换视角。
-  - 点空格：「从画布选择」（复用 `ReferencePicker`）/「本地上传」（在节点左侧生成上传节点并连线）。画布是图片唯一来源，节点里不藏图。
+  - 点空格：「从画布选择」（弹出当前画布所有带图节点的缩略图网格，点选即连线到该视角；现有 `ReferencePicker` 是提示词 @ 引用弹层且未被使用，不复用）/「本地上传」（在节点左侧生成上传节点并连线）。画布是图片唯一来源，节点里不藏图。
   - 悬停已填格：去除背景、定位来源、移除（断线）。
 - **去除背景**：右上按钮批量处理所有未透明的视角；单格也可单独处理。实测上游不会自动去背景（背景会变成模型碎片），所以不透明的视角格右下角显示一个警告色小点（Tooltip 说明），点生成时若仍有不透明视角，弹一次确认「仍然生成 / 先去除背景」。每张产出新透明底图片节点，放在源图旁，连线改接新节点并保留视角；原图与原连线历史可撤销。
 - **自动压缩：不做开关，始终开启。** 提交时 Rust 按上游限制自动缩放与重编码（单边 ≤5000、体积达标、多视图转 png），用户无需理解限制；单边 <128 的图在方格上直接标错。
@@ -99,7 +99,8 @@
 ### 5.1 tranapi 中转契约（单向门；定稿后写入 `../tranapi/docs/contract.md` §1.7 与 `model-profiles.md`）
 
 **目录下发**
-- `models.capability` 增 `model3d`、`model3d_split`、`image_matting`（迁移 `0003` 重建 `models` 表以放宽 CHECK，数据原样保留）。
+- `models.capability` 增 `model3d`、`model3d_split`、`image_matting`。迁移 `0003` 重建 `models` 与 `usage_events` 两表以放宽 CHECK（`usage_events.capability` 增三值，`action` 增 `model3d_generate`/`model3d_split`/`image_matting`），数据原样保留；客户端用量上报接口 `POST /usage/report` 的 zod 枚举**不变**（中转用量只由服务端写入）。
+- `RuntimeModelEntry.route` 改为可选（`runtimeConfig.ts:26-38`）；`adminSchemas.ts` 的 options 改为按 capability 区分的 schema（image 保持现有 4 字段严格对象），两处 `z.enum(['image','text'])` 扩展。
 - `providers.adapter_type` 增 `tokenhub_relay`（服务端专用，不下发）。`auth_type=bearer`。
 - `GET /runtime-config?adapters=...`：只有当 `adapters` 含 `relay` 时才下发中转模型（旧客户端不传 `relay`，不受影响）。中转模型条目**没有 `route`**，改为 `"delivery": "relay"`；其余字段同现有（`public_model_id`、`display_name`、`capability`、`sort_order`、`options`）。
 - `options`（管理员填写，服务端 zod 校验）：
@@ -108,7 +109,7 @@
 - `request_profile`（服务端自用）：`{ "max_concurrency": 3 }`（拆分 1；抠图 `{ "version": "1.0-flash", "max_concurrency": 10 }`）。
 
 **任务接口**（Bearer access token；鉴权、停用、过期规则同现有客户端接口）
-- `POST /api/v1/client/relay-jobs`，body ≤ 48MB（nginx 该 location 同步放宽，部署卡）：
+- `POST /api/v1/client/relay-jobs`，body ≤ 48MB：应用层现有 `/api/v1/client/*` 64KB 上限（`src/app.ts:12`、`:85-93`）对此路由单独放宽到 48MB，其余路由不变；nginx 同步放宽该 location（部署卡）：
   ```json
   { "client_request_id": "<uuid v4>", "public_model_id": "studio-3d", "task": "model3d_generate",
     "input": { "prompt": "…", "style": "cartoon",
@@ -132,11 +133,11 @@
 - 表 `relay_jobs`：`id`(uuid)、`enterprise_id`、`user_id`、`model_id`、`key_id`、`task`、`status`、`client_request_id`、`upstream_job_id`、`source_job_id`、`intermediate_upstream_job_id`（转 FBX 用）、`error_code`、`created_at`、`submitted_at`、`finished_at`。**不存图片、不存上游 URL、不存上游响应体**；提交请求体只在内存中保留到提交成功。
 - 排队：按 `key_id` 计并发（`request_profile.max_concurrency`），超出时 `queued`；上游返回 `JobNumExceed` 时视为未提交、留在队列。单进程内的定时器推进队列与状态（轮询上游间隔 ≥5s，查询结果在内存缓存 5s，客户端频繁轮询不放大上游请求）。服务重启时，`queued` 且请求体已丢失的任务置 `failed`/`upstream_unavailable`。
 - 拆分：源任务须属于同一用户、`succeeded`、完成不超过 23h，否则 `source_expired`；重新查询源上游任务取 `fbx` URL；没有 fbx 时先提交 `hy-3d-format`（`format: "FBX"`）作为中间任务，完成后再提交组件拆分。
-- 用量：中转任务终态时写 `usage_events`（`action`=`model3d_generate`/`model3d_split`/`image_matting`，`billable_units`=1，`resolution`=null），不经客户端 Outbox。
+- 用量：中转任务终态时由服务端直接写 `usage_events`（`capability`=任务对应值，`action`=`model3d_generate`/`model3d_split`/`image_matting`，`billable_units`=1，`resolution`=`''`），不经客户端 Outbox。
 
 ### 5.2 Rust（Lumina-E）
 
-- `managed/types.rs`：`Adapter::query_value()` 追加 `relay`；`ModelCapability` 增三值；runtime-config 条目 `delivery: "relay"` 时无 route，进入目录但不进入路由表。
+- `managed/types.rs`：`Adapter::query_value()` 追加 `relay`；`ModelCapability` 增三值；`RuntimeConfigModelWire.route`（`types.rs:311`）改为 `Option`，`delivery: "relay"` 的条目进入目录但不进入路由表，`into_public_and_route()`（`:367`）拆成对两类条目分别处理。
 - `commands/relay.rs`（新）：
   ```text
   submit_model3d_job(req: { public_model_id, project_id, prompt?, style?, views?: { <view>: image_path }, params }) -> PublicRelayJob
@@ -146,10 +147,11 @@
   cancel_relay_job(job_id)
   ```
   - 图片预处理：读本地图片 → 长边 >4096 或解码后 >5MB 时缩放/重编码（有透明通道用 PNG，否则 JPEG q90），短边 <128 返回 `invalid_input`；多视图非正视图强制 png/jpeg。
+  - 下载：把 `image.rs:572 download_generated_image_bytes` 中的重定向策略（`:627-680`，跨 origin 停止并清空敏感头）抽成共用函数，生图与中转下载都调用它，生图行为与现有测试不变；图片元数据剥离仍只用于图片。
   - 成功后按 `files` 下载到 `projects/<id>/outputs/models/`（模型、部件、obj_zip）与 `outputs/images/`（预览、抠图结果走现有图片落盘函数）；沿用生图下载的重定向策略与「写前复核任务仍 running、会话 epoch 未变」。文件名 `model-<shortid>.<ext>`、`model-<shortid>-part-<n>.glb`。
   - `ai_generation_jobs` 加 `job_kind`（`image`|`relay`）列自愈；`relay` 行存 relay job id 与 task，不存任何上游信息。续查规则同生图。
-  - `collect_image_paths_from_nodes` 增 `modelUrl`、`extraFiles[].path`、`parts[].path`。
-  - 白标扫描规则加 `tencentmaas`、`tokenhub`、`hy-3d`、`hunyuan`、`myqcloud`、`tencentcos`。
+  - `collect_image_paths_from_nodes`（`project_state.rs:159`）增 `modelUrl` 顶层键，并新增 `extraFiles[]`、`parts[]` 两个嵌套数组分支读取 `path`。
+  - 白标扫描规则加 `tencentmaas`、`tokenhub`、`hy-3d`、`hunyuan`、`myqcloud`、`tencentcos`，只改 `scripts/check-white-label.mjs`（`white-label-allowlist.json` 规定只能为空）。
 
 ### 5.3 前端
 
