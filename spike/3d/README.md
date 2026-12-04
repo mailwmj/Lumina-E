@@ -32,7 +32,8 @@ python3 make-inputs.py            # 需要 Pillow
 | `01-probe-boundaries.mjs` | 免费边界探测：错 Key、prompt+image、LowPoly、face_count=500、style+图、ao_strength+单图、未知 model | 0（预期被拒） |
 | `02-geometry-single.mjs` | 单图 Geometry，face_count=50000，`result_format=fbx` | 25 |
 | `03-inspect-glb.mjs` | 解析 local `.glb`：extensionsUsed/Required、Draco/BasisU/meshopt、mesh/材质/贴图计数 | 0 |
-| `04-multiview.mjs` | 多视图接受矩阵（base64 → base64+URL → 全 URL），只在一个配置被接受时计费一次 | 45 |
+| `04-multiview.mjs` | 多视图接受矩阵（base64 → base64+URL → 全 URL），只在一个配置被接受时计费一次；`--attempts A\|B\|C` 只跑单个配置 | 45 / 每个被接受的任务 |
+| `04b-compare-jobs.mjs` | 重查两个已完成的多视图任务（免费）+ 下载 + glb 结构/bbox/轮廓 IoU 对比 | 0 |
 | `05-component.mjs` | 组件拆分：步骤 2 的 fbx URL 原样喂 `hy-3d-component`；被拒则 `hy-3d-format` 转 fbx 再喂 | 30（+5 若走 format） |
 | `06-normal-textured.mjs` | 单图 Normal（几何+纹理），face_count=200000，`enable_pbr`，`tex_res=2k`，带背景图 | 55 |
 | `07-query-edge.mjs` | 不存在 id / 非法 id / 已完成 id 重复查询 / 跨模型查询 / 429 Retry-After 汇总 | 0 |
@@ -90,5 +91,9 @@ out/03/inspect.json 所有 glb 的结构检查结果
    文件名 `_part_0…_part_N`；部件为白模（无 materials/textures）。
 8. **`query` 的 `created_at`/`completed_at` 不可信**：未完成任务里等于本次查询时间。
 9. 用错误的 `model` 查任务 id 会得到 `FailedOperation.ServerError 算法服务异常`（不是 JobNotFound）。
+10. **多视图可以全用 base64**：`image_base64` + `multi_view_images[{view_type, view_image_base64}]` 实测被接受
+    （25/45 计费档按是否多图区分，Geometry 多图只回 1 条 glb，预览 1024²）。文档只写了 `view_image_url`，
+    但 `view_image_base64` 同样可用；正视图**不必**是 URL。对照脚本 `04b-compare-jobs.mjs`。
+11. 预览图尺寸不固定（单图 2048²、多图 1024²），UI 不要写死分辨率/格式。
 
 完整实测报告：`../../.reports/S0.md`（`.reports/` 已 gitignore）。
