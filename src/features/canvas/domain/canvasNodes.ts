@@ -353,7 +353,8 @@ export interface SD2VideoGenNodeData extends NodeDisplayData {
 
 export interface Model3dParams {
   generateType: 'textured' | 'geometry';
-  faceCount: number;
+  /** null = unset: render/submit the catalog `face_count.default`; a number means the user chose it. */
+  faceCount: number | null;
   faceStrict: boolean;
   pbr: boolean;
   texResolution: string;
@@ -366,7 +367,7 @@ export interface Model3dParams {
 
 export const DEFAULT_MODEL3D_PARAMS: Model3dParams = {
   generateType: 'textured',
-  faceCount: 500000,
+  faceCount: null,
   faceStrict: false,
   pbr: false,
   texResolution: '4k',

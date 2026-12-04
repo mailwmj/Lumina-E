@@ -116,7 +116,7 @@ export function Model3DViewStrip({
           return (
             <div
               key={key} data-slot={key} data-slot-state={isTransparent ? 'transparent' : isOpaque ? 'opaque' : 'filled'}
-              data-slot-invalid={isTooSmall ? 'true' : undefined}
+              aria-invalid={isTooSmall ? true : undefined}
               draggable={!disabled}
               onDragStart={(e) => { setDragFrom(key); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', key); }}
               onDragEnd={() => { setDragFrom(null); setDragOver(null); }}

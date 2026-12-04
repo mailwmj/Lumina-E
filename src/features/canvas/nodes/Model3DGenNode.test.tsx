@@ -341,24 +341,64 @@ describe('Model3DGenNode', () => {
     expect(container.querySelector(`[aria-label="${i18n.t('model3d.params.generateType')}"]`)).toBeNull();
   });
 
-  it('adopts the catalog face_count default when the catalog arrives after the node mounted', async () => {
+  it('follows the catalog face_count default while the param is unset and stores the chosen value after an edit', async () => {
     const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-late' });
     useManagedCatalogStore.getState().setModels([]);
     useCanvasStore.getState().setCanvasData([gen], []);
     await renderGenNode(gen.id);
-    expect((useCanvasStore.getState().nodes[0].data as Model3dGenNodeData).params.faceCount)
-      .toBe(DEFAULT_MODEL3D_PARAMS.faceCount);
+
+    const readData = () => useCanvasStore.getState().nodes[0].data as Model3dGenNodeData;
+    // Unset, not a hard-coded 500000 default.
+    expect(readData().params.faceCount).toBeNull();
 
     await act(async () => {
       useManagedCatalogStore.getState().setModels([LATE_CATALOG_MODEL]);
     });
     await act(async () => { await Promise.resolve(); });
 
-    const data = useCanvasStore.getState().nodes[0].data as Model3dGenNodeData;
-    expect(data.model).toBe('studio-3d-late');
-    expect(data.params.faceCount).toBe(25000);
-    const slider = container.querySelector<HTMLInputElement>('input[type="range"]');
-    expect(slider?.value).toBe('25000');
+    expect(readData().model).toBe('studio-3d-late');
+    expect(readData().params.faceCount).toBeNull();
+    const slider = container.querySelector<HTMLInputElement>('input[type="range"]')!;
+    expect(slider.value).toBe('25000');
+    expect(container.querySelector<HTMLInputElement>(`[aria-label="${i18n.t('model3d.params.faceCountInput')}"]`)!.value).toBe('25000');
+
+    // Editing the slider stores an explicit value instead of following the catalog default.
+    const rangeInput = container.querySelector<HTMLInputElement>('input[type="range"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(rangeInput, '32000');
+      rangeInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(readData().params.faceCount).toBe(32000);
+    expect(container.querySelector<HTMLInputElement>('input[type="range"]')!.value).toBe('32000');
+  });
+
+  it('blocks generation while view image dimensions are still being read', async () => {
+    const img = makeNode(CANVAS_NODE_TYPES.upload, 'img-pending', { x: 0, y: 0 }, { imageUrl: '/projects/p1/uploads/pending.png' });
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-pro' });
+    useCanvasStore.getState().setCanvasData([img, gen], []);
+    connectImageToModel3dView(img.id, gen.id, 'front');
+
+    let resolveDimensions: ((value: { width: number; height: number }) => void) | null = null;
+    mocks.invoke.mockImplementation((cmd: string) => (cmd === 'read_image_dimensions'
+      ? new Promise((resolve) => { resolveDimensions = resolve; })
+      : Promise.reject(new Error(`unexpected invoke ${cmd}`))));
+    try {
+      await renderGenNode(gen.id);
+      const genBtn = () => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes(i18n.t('canvas.generate')))!;
+      expect(genBtn().disabled).toBe(true);
+
+      await act(async () => { genBtn().click(); });
+      expect(mocks.invoke).not.toHaveBeenCalledWith('submit_model3d_job', expect.anything());
+
+      await act(async () => {
+        resolveDimensions!({ width: 1024, height: 1024 });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(genBtn().disabled).toBe(false);
+    } finally {
+      mocks.invoke.mockReset();
+    }
   });
 
   it('marks a view cell invalid and blocks generation when the image is under 128px on its short edge', async () => {
@@ -376,7 +416,7 @@ describe('Model3DGenNode', () => {
       await act(async () => { await Promise.resolve(); });
 
       const slot = container.querySelector('[data-slot="front"]')!;
-      expect(slot.getAttribute('data-slot-invalid')).toBe('true');
+      expect(slot.getAttribute('aria-invalid')).toBe('true');
       expect(container.querySelector('[role="alert"]')?.textContent)
         .toContain(i18n.t('model3d.error.viewImageTooSmall'));
       const genBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes(i18n.t('canvas.generate')))!;

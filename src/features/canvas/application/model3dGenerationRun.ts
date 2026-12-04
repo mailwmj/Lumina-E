@@ -112,11 +112,14 @@ export function normalizeModel3dParamsForOptions(
   const generateType = (options.generate_types?.length
     ? (options.generate_types.includes(base.generateType) ? base.generateType : options.generate_types[0])
     : base.generateType);
+  const requestedFaceCount = typeof base.faceCount === 'number' && Number.isFinite(base.faceCount)
+    ? Math.round(base.faceCount)
+    : null;
   const faceCount = options.face_count
-    ? (Number.isFinite(base.faceCount)
-      ? Math.min(options.face_count.max, Math.max(options.face_count.min, Math.round(base.faceCount)))
-      : options.face_count.default)
-    : base.faceCount;
+    ? (requestedFaceCount === null
+      ? options.face_count.default
+      : Math.min(options.face_count.max, Math.max(options.face_count.min, requestedFaceCount)))
+    : requestedFaceCount;
 
   return {
     generateType,
@@ -179,7 +182,12 @@ function buildSubmissionPayload(
   edges: readonly CanvasEdge[],
   model: Model3dModelDefinition,
   projectId: string
-): { requestWithoutClientId: Omit<SubmitModel3dJobRequest, 'client_request_id'>; normalizedParams: Model3dParams; outputCount: Model3dOutputCount } {
+): {
+  requestWithoutClientId: Omit<SubmitModel3dJobRequest, 'client_request_id'>;
+  normalizedParams: Model3dParams;
+  faceCount: number;
+  outputCount: Model3dOutputCount;
+} {
   const viewsState = resolveModel3dViewsState(sourceNodeId, workflowNodes, edges);
   const textResolution = resolveTextGenerationInputs(sourceNodeId, workflowNodes, edges);
   const upstreamText = textResolution.textInputs.map((i) => i.text.trim()).filter(Boolean).join('\n\n');
@@ -188,13 +196,17 @@ function buildSubmissionPayload(
   if (validationCode) throw new Model3dGenerationRunError(validationCode, validationCode);
 
   const normalizedParams = normalizeModel3dParamsForOptions(sourceData.params, model.options);
+  const faceCount = normalizedParams.faceCount ?? model.options.face_count?.default ?? null;
+  if (typeof faceCount !== 'number' || !Number.isFinite(faceCount)) {
+    throw new Model3dGenerationRunError('MODEL_REQUIRED', 'The selected 3D model does not expose a face count.');
+  }
   const outputCount = normalizeModel3dOutputCount(sourceData.outputCount, model.options);
   const isGeometry = normalizedParams.generateType === 'geometry';
   const isMultiviewTextured = viewsState.mode === 'multiview' && !isGeometry;
 
   const relayParams: RelayModel3dParams = {
     generate_type: normalizedParams.generateType,
-    face_count: normalizedParams.faceCount,
+    face_count: faceCount,
     face_strict: normalizedParams.faceStrict,
     pbr: isGeometry ? false : normalizedParams.pbr,
     tex_resolution: isGeometry ? pickOption(model.options.tex_resolutions, '4k', '4k') : normalizedParams.texResolution,
@@ -215,7 +227,7 @@ function buildSubmissionPayload(
       if (!commandPath) throw new Model3dGenerationRunError('VIEW_IMAGE_UNAVAILABLE', 'View image unavailable');
       views[viewKey] = commandPath;
     }
-    return { requestWithoutClientId: { public_model_id: model.id, project_id: projectId, views, params: relayParams }, normalizedParams, outputCount };
+    return { requestWithoutClientId: { public_model_id: model.id, project_id: projectId, views, params: relayParams }, normalizedParams, faceCount, outputCount };
   }
 
   const effectivePrompt = [upstreamText, (sourceData.prompt ?? '').trim()].filter(Boolean).join('\n\n');
@@ -225,6 +237,7 @@ function buildSubmissionPayload(
   return {
     requestWithoutClientId: { public_model_id: model.id, project_id: projectId, prompt: effectivePrompt, ...(style ? { style } : {}), params: relayParams },
     normalizedParams,
+    faceCount,
     outputCount,
   };
 }
@@ -297,7 +310,7 @@ export async function runModel3dGenerationNode(
   }
   inFlightSourceIds.add(sourceNodeId);
   try {
-    const { sourceNode, model, projectId, requestWithoutClientId, normalizedParams, outputCount } =
+    const { sourceNode, model, projectId, requestWithoutClientId, normalizedParams, faceCount, outputCount } =
       resolveSubmissionContext(sourceNodeId);
 
     const settled = await Promise.allSettled(
@@ -354,7 +367,7 @@ export async function runModel3dGenerationNode(
           extraFiles: [],
           parts: null,
           requestedModelFormat: normalizedParams.modelFormat,
-          faceCount: normalizedParams.faceCount,
+          faceCount,
           relayJobId: job.job_id,
           completedAt: null,
           isGenerating: true,
@@ -405,7 +418,7 @@ export async function retryModel3dResultNode(
   const sourceNodeId = findModel3dGenerationSource(resultNodeId, nodes, edges);
   if (!sourceNodeId) throw new Model3dGenerationRunError('SOURCE_NODE_NOT_FOUND', 'Upstream 3D generation node not found.');
 
-  const { requestWithoutClientId, normalizedParams } = resolveSubmissionContext(sourceNodeId);
+  const { requestWithoutClientId, normalizedParams, faceCount } = resolveSubmissionContext(sourceNodeId);
   const job = await submitModel3dJob({ ...requestWithoutClientId, client_request_id: uuidv4() });
   if (job.status === 'failed' || job.status === 'cancelled') {
     throw new Model3dGenerationRunError('SUBMISSION_FAILED', formatModel3dRunErrorMessage(options.t, job.error), job.error ? extractManagedError(job.error) : null);
@@ -418,7 +431,7 @@ export async function retryModel3dResultNode(
     generationStartedAt: Date.now(),
     generationDurationMs: MODEL3D_EXPECTED_DURATION_MS,
     requestedModelFormat: normalizedParams.modelFormat,
-    faceCount: normalizedParams.faceCount,
+    faceCount,
     completedAt: null,
   });
   if (job.status === 'succeeded') applyModel3dJobResult(resultNodeId, job);

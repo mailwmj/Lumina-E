@@ -182,6 +182,65 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
     expect(res2.resultNodeIds).toHaveLength(2);
   });
 
+  it('submits the catalog face_count default while the node face count is unset', async () => {
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 0, y: 0 }, {
+      model: 'studio-3d-v1',
+      prompt: 'ceramic robot figure',
+    });
+    expect((gen.data as { params: { faceCount: number | null } }).params.faceCount).toBeNull();
+    useCanvasStore.getState().setCanvasData([gen], []);
+
+    tauriMocks.invoke.mockResolvedValueOnce({
+      job_id: 'relay-default-faces',
+      task: 'model3d_generate',
+      status: 'running',
+      error: null,
+      recovery: null,
+      result: null,
+    } satisfies PublicRelayJob);
+
+    const run = await runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n) });
+    const [, args] = tauriMocks.invoke.mock.calls[0] as [string, { req: SubmitModel3dJobRequest }];
+    expect(args.req.params.face_count).toBe(500000);
+    const result = useCanvasStore.getState().nodes.find((n) => n.id === run.resultNodeIds[0])!.data as Model3dResultNodeData;
+    expect(result.faceCount).toBe(500000);
+    // The generator keeps the unset marker so the catalog default stays authoritative.
+    expect((useCanvasStore.getState().nodes.find((n) => n.id === gen.id)!.data as { params: { faceCount: number | null } }).params.faceCount).toBeNull();
+  });
+
+  it('persists an unset face count as null across a project round-trip', async () => {
+    vi.useFakeTimers();
+    const records = new Map<string, ProjectRecord>();
+    try {
+      vi.stubGlobal('requestIdleCallback', (cb: () => void) => setTimeout(cb, 0));
+      projectCommands.upsertProjectRecord.mockImplementation(async (record: ProjectRecord) => {
+        records.set(record.id, record);
+      });
+      projectCommands.getProjectRecord.mockImplementation(async (id: string) => records.get(id) ?? null);
+      projectCommands.createProjectDirs.mockResolvedValue(undefined);
+
+      const { useProjectStore, flushAllPendingPersists } = await import('@/stores/projectStore');
+      const projectId = useProjectStore.getState().createProject('Unset faces');
+      await vi.advanceTimersByTimeAsync(0);
+
+      const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-unset', { x: 0, y: 0 }, { model: 'studio-3d-v1' });
+      useProjectStore.getState().saveCurrentProject([gen], []);
+      await flushAllPendingPersists();
+
+      useCanvasStore.getState().setCanvasData([], []);
+      useProjectStore.getState().openProject(projectId);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const restored = useProjectStore.getState().currentProject!;
+      useCanvasStore.getState().setCanvasData(restored.nodes, restored.edges);
+      const data = useCanvasStore.getState().nodes.find((n) => n.id === 'gen-unset')!.data as { params: { faceCount: number | null } };
+      expect(data.params.faceCount).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('does not create result nodes when the active project changes while the submit is in flight', async () => {
     const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 0, y: 0 }, {
       model: 'studio-3d-v1',

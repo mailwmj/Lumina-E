@@ -14,6 +14,7 @@ import {
 import {
   CANVAS_NODE_TYPES,
   DEFAULT_ASPECT_RATIO,
+  DEFAULT_MODEL3D_PARAMS,
   DEFAULT_NODE_WIDTH,
   EXPORT_RESULT_NODE_DEFAULT_WIDTH,
   EXPORT_RESULT_NODE_LAYOUT_HEIGHT,
@@ -131,8 +132,8 @@ function applyNodeModelDefaults(
     }
     const opts = resolved.options;
     const defaultParams = {
+      ...DEFAULT_MODEL3D_PARAMS,
       ...(opts.generate_types?.[0] ? { generateType: opts.generate_types[0] } : {}),
-      ...(opts.face_count ? { faceCount: opts.face_count.default } : {}),
       ...(opts.tex_resolutions?.[0] ? { texResolution: opts.tex_resolutions.includes('4k') ? '4k' : opts.tex_resolutions[0] } : {}),
       ...(opts.tex_formats?.[0] ? { texFormat: opts.tex_formats.includes('png') ? 'png' : opts.tex_formats[0] } : {}),
       ...(opts.model_formats?.[0] ? { modelFormat: opts.model_formats.includes('glb') ? 'glb' : opts.model_formats[0] } : {}),
@@ -1271,10 +1272,25 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       return null;
     }
 
-    const edgeId = `e-${source}-${target}`;
-    // Check if edge already exists
-    if (state.edges.some((e) => e.id === edgeId)) {
-      return edgeId;
+    // Dedupe by the full connection: one source may feed two handles of the same
+    // target (e.g. first/last frame video nodes).
+    const existingEdge = state.edges.find((edge) => edge.source === source
+      && edge.target === target
+      && (edge.sourceHandle ?? 'source') === sourceHandle
+      && (edge.targetHandle ?? 'target') === targetHandle);
+    if (existingEdge) {
+      return existingEdge.id;
+    }
+
+    const baseEdgeId = `e-${source}-${target}`;
+    let edgeId = baseEdgeId;
+    if (state.edges.some((edge) => edge.id === edgeId)) {
+      edgeId = `${baseEdgeId}-${targetHandle}`;
+      let suffix = 2;
+      while (state.edges.some((edge) => edge.id === edgeId)) {
+        edgeId = `${baseEdgeId}-${targetHandle}-${suffix}`;
+        suffix += 1;
+      }
     }
 
     const newEdge: CanvasEdge = {

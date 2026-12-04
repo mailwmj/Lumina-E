@@ -36,6 +36,7 @@ import {
   listManagedModel3dSplitModels,
   resolveManagedModel3dModel,
 } from '@/features/managed/managedModelMapping';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { useCanvasStore } from '@/stores/canvasStore';
 
 const projectCommands = vi.hoisted(() => ({
@@ -92,6 +93,33 @@ describe('model3d registry, connectivity, and managed catalog mapping', () => {
     expect(canvasNodeDefinitions[CANVAS_NODE_TYPES.model3dResult].capabilities.toolbar).toBe(true);
     expect(canvasNodeDefinitions[CANVAS_NODE_TYPES.model3dGen].connectivity.targetInputLimits).toEqual({ image: 8 });
     expect(canvasNodeDefinitions[CANVAS_NODE_TYPES.model3dSplit].connectivity.targetInputLimits).toEqual({ model3d: 1 });
+  });
+
+  it('creates model3dGen with an unset face count so the catalog default stays authoritative', () => {
+    useManagedCatalogStore.getState().setModels([{
+      public_model_id: 'studio-3d-defaults',
+      display_name: 'Studio 3D Defaults',
+      capability: 'model3d',
+      sort_order: 1,
+      options: {
+        inputs: ['text', 'image', 'multiview'],
+        generate_types: ['textured', 'geometry'],
+        face_count: { min: 1000, max: 2000000, default: 25000 },
+        styles: [],
+        tex_resolutions: ['2k', '4k'],
+        tex_formats: ['png'],
+        model_formats: ['glb'],
+        max_outputs: 1,
+      },
+    }]);
+    try {
+      const nodeId = useCanvasStore.getState().addNode(CANVAS_NODE_TYPES.model3dGen, { x: 0, y: 0 });
+      const data = useCanvasStore.getState().nodes.find((node) => node.id === nodeId)!.data as { model: string; params: { faceCount: number | null } };
+      expect(data.model).toBe('studio-3d-defaults');
+      expect(data.params.faceCount).toBeNull();
+    } finally {
+      useManagedCatalogStore.getState().clear();
+    }
   });
 
   it('enforces single model3d input limit on model3dSplit and rejects image inputs', () => {

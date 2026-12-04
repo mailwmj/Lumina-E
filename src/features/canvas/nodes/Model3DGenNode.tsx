@@ -53,6 +53,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
 
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [tooSmallViews, setTooSmallViews] = useState<View3d[]>([]);
+  const [isProbingViews, setIsProbingViews] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submissionInFlightRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -84,6 +85,13 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   const normalizedParams = useMemo(() => normalizeModel3dParamsForOptions(data.params ?? DEFAULT_MODEL3D_PARAMS, modelOptions), [data.params, modelOptions]);
   const outputCount = useMemo(() => normalizeModel3dOutputCount(data.outputCount, modelOptions), [data.outputCount, modelOptions]);
   const styleOptions = modelOptions.styles ?? [];
+  const unsetFaceCount = (data.params ?? DEFAULT_MODEL3D_PARAMS).faceCount === null;
+  /** Keeps `faceCount` unset (following the catalog default) until the user edits that field. */
+  const normalizeForNode = useCallback((patch?: Partial<Model3dParams>) => {
+    const merged = normalizeModel3dParamsForOptions({ ...normalizedParams, ...(patch ?? {}) }, modelOptions);
+    const keepUnset = unsetFaceCount && !(patch && 'faceCount' in patch);
+    return keepUnset ? { ...merged, faceCount: null } : merged;
+  }, [modelOptions, normalizedParams, unsetFaceCount]);
   const maxOutputs = typeof modelOptions.max_outputs === 'number' && modelOptions.max_outputs >= 1 ? Math.min(3, Math.floor(modelOptions.max_outputs)) : 0;
 
   const hasUpstreamNonEmptyText = useMemo(() => workflowInputs.textInputs.some((i) => i.text.trim().length > 0), [workflowInputs.textInputs]);
@@ -103,13 +111,17 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
     });
     if (pending.length === 0) {
       setTooSmallViews([]);
+      setIsProbingViews(false);
       return;
     }
+    setIsProbingViews(true);
     void Promise.all(pending.map(async ({ view, source }) => {
       const dimensions = await getImageDimensions(source);
       return dimensions && Math.min(dimensions.width, dimensions.height) < MODEL3D_MIN_VIEW_EDGE ? view : null;
     })).then((views) => {
-      if (!cancelled) setTooSmallViews(views.filter((view): view is View3d => view !== null));
+      if (cancelled) return;
+      setTooSmallViews(views.filter((view): view is View3d => view !== null));
+      setIsProbingViews(false);
     });
     return () => { cancelled = true; };
   }, [viewsState]);
@@ -126,24 +138,14 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
     const patch: Partial<Model3dGenNodeData> = {};
     if (data.model !== selectedModel.id) patch.model = selectedModel.id;
     const cur = data.params ?? DEFAULT_MODEL3D_PARAMS;
-    if ((Object.keys(normalizedParams) as Array<keyof Model3dParams>).some((k) => !Object.is(cur[k], normalizedParams[k]))) {
-      patch.params = normalizedParams;
+    const normalizedForNode = normalizeForNode();
+    if ((Object.keys(normalizedForNode) as Array<keyof Model3dParams>).some((k) => !Object.is(cur[k], normalizedForNode[k]))) {
+      patch.params = normalizedForNode;
     }
     if (data.outputCount !== outputCount) patch.outputCount = outputCount;
     if (data.style && !styleOptions.includes(data.style)) patch.style = null;
     if (Object.keys(patch).length > 0) updateNodeDataWithoutHistory(id, patch);
-  }, [data.model, data.outputCount, data.params, data.style, id, normalizedParams, outputCount, selectedModel, styleOptions, updateNodeDataWithoutHistory]);
-
-  const catalogFaceDefault = modelOptions.face_count?.default ?? null;
-  const previousCatalogFaceDefaultRef = useRef<number | null>(catalogFaceDefault);
-  useEffect(() => {
-    const previousDefault = previousCatalogFaceDefaultRef.current;
-    previousCatalogFaceDefaultRef.current = catalogFaceDefault;
-    if (previousDefault !== null || catalogFaceDefault === null) return;
-    const currentFaceCount = (data.params ?? DEFAULT_MODEL3D_PARAMS).faceCount;
-    if (currentFaceCount !== DEFAULT_MODEL3D_PARAMS.faceCount || currentFaceCount === catalogFaceDefault) return;
-    updateNodeDataWithoutHistory(id, { params: { ...normalizedParams, faceCount: catalogFaceDefault } });
-  }, [catalogFaceDefault, data.params, id, normalizedParams, updateNodeDataWithoutHistory]);
+  }, [data.model, data.outputCount, data.params, data.style, id, normalizeForNode, outputCount, selectedModel, styleOptions, updateNodeDataWithoutHistory]);
 
   const filledSig = viewsState.filledViews.join(',');
   useEffect(() => { setSubmitError(null); }, [promptDraft, workflowInputs.effectivePrompt, filledSig, data.model, data.params]);
@@ -161,8 +163,8 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   }, [reactFlow, setSelectedNode]);
 
   const handleParamsChange = useCallback((patch: Partial<Model3dParams>) => {
-    updateNodeData(id, { params: normalizeModel3dParamsForOptions({ ...normalizedParams, ...patch }, modelOptions) });
-  }, [id, modelOptions, normalizedParams, updateNodeData]);
+    updateNodeData(id, { params: normalizeForNode(patch) });
+  }, [id, normalizeForNode, updateNodeData]);
 
   const handleLocalFileChange = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -182,7 +184,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   }, [getCurrentProject, id, t, useUploadFilenameAsNodeTitle]);
 
   const handleGenerate = useCallback(async () => {
-    if (!selectedModel || validationErrorMessage || submissionInFlightRef.current) return;
+    if (!selectedModel || validationErrorMessage || isProbingViews || submissionInFlightRef.current) return;
     submissionInFlightRef.current = true;
     setIsSubmitting(true);
     setSubmitError(null);
@@ -195,7 +197,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
       submissionInFlightRef.current = false;
       setIsSubmitting(false);
     }
-  }, [id, revealGeneratedResults, selectedModel, t, validationErrorMessage]);
+  }, [id, isProbingViews, revealGeneratedResults, selectedModel, t, validationErrorMessage]);
 
   const handlePromptKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void handleGenerate(); }
@@ -295,7 +297,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
                 if (!nextModel) return;
                 updateNodeData(id, {
                   model: nextModel.id,
-                  params: normalizeModel3dParamsForOptions(normalizedParams, nextModel.options),
+                  params: normalizeForNode(),
                   outputCount: normalizeModel3dOutputCount(outputCount, nextModel.options),
                   style: data.style && nextModel.options.styles?.includes(data.style) ? data.style : null,
                 });
@@ -323,7 +325,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
 
         <div className="ml-auto" />
         <UiButton
-          type="button" variant="primary" disabled={!selectedModel || Boolean(validationErrorMessage) || isSubmitting} aria-busy={isSubmitting}
+          type="button" variant="primary" disabled={!selectedModel || Boolean(validationErrorMessage) || isProbingViews || isSubmitting} aria-busy={isSubmitting}
           className={`nodrag nowheel min-w-[88px] shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
           onClick={(e) => { e.stopPropagation(); void handleGenerate(); }}
         >

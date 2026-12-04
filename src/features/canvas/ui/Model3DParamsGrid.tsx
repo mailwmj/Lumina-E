@@ -48,15 +48,17 @@ export function Model3DParamsGrid({
   // generation must not render PBR/seamless/lighting switches at all.
   const supportsTextured = generateTypes.includes('textured');
 
-  const [faceDraft, setFaceDraft] = useState(String(params.faceCount));
+  // Unset (null) face count follows the catalog default until the user edits it.
+  const effectiveFaceCount = params.faceCount ?? faceRange?.default ?? 0;
+  const [faceDraft, setFaceDraft] = useState(String(effectiveFaceCount));
   const [aoDraft, setAoDraft] = useState(params.aoStrength.toFixed(2));
-  useEffect(() => setFaceDraft(String(params.faceCount)), [params.faceCount]);
+  useEffect(() => setFaceDraft(String(effectiveFaceCount)), [effectiveFaceCount]);
   useEffect(() => setAoDraft(params.aoStrength.toFixed(2)), [params.aoStrength]);
 
   const commitFace = () => {
     if (!faceRange) return;
     const n = Math.round(Number(faceDraft));
-    const v = Number.isFinite(n) ? Math.min(faceRange.max, Math.max(faceRange.min, n)) : params.faceCount;
+    const v = Number.isFinite(n) ? Math.min(faceRange.max, Math.max(faceRange.min, n)) : effectiveFaceCount;
     onChange({ faceCount: v });
     setFaceDraft(String(v));
   };
@@ -70,7 +72,7 @@ export function Model3DParamsGrid({
   const isTextured = supportsTextured && params.generateType === 'textured';
   const summaryParts = [
     isTextured ? t('model3d.params.generateTypeTextured') : t('model3d.params.generateTypeGeometry'),
-    ...(faceRange ? [t('model3d.params.faceCountUnit', { count: params.faceCount })] : []),
+    ...(faceRange ? [t('model3d.params.faceCountUnit', { count: effectiveFaceCount })] : []),
     ...(isTextured && params.pbr ? [t('model3d.params.pbrShort')] : []),
     ...(isTextured && texResolutions.length > 0 ? [params.texResolution.toUpperCase()] : []),
     ...(isTextured && texFormats.length > 0 ? [params.texFormat.toUpperCase()] : []),
@@ -123,7 +125,7 @@ export function Model3DParamsGrid({
             <>
               <div className="flex min-w-0 items-center gap-2">
                 <span className="shrink-0 text-[11px] text-text-muted">{t('model3d.params.faceCount')}</span>
-                <UiSlider ariaLabel={t('model3d.params.faceCount')} min={faceRange.min} max={faceRange.max} step={1000} value={params.faceCount} disabled={disabled} onChange={(faceCount) => onChange({ faceCount })} />
+                <UiSlider ariaLabel={t('model3d.params.faceCount')} min={faceRange.min} max={faceRange.max} step={1000} value={effectiveFaceCount} disabled={disabled} onChange={(faceCount) => onChange({ faceCount })} />
                 <input
                   type="text" inputMode="numeric" aria-label={t('model3d.params.faceCountInput')} disabled={disabled} value={faceDraft}
                   onClick={(e) => e.stopPropagation()} onChange={(e) => setFaceDraft(e.target.value.replace(/[^\d]/g, ''))}
