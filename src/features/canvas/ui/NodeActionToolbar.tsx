@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 import { NodeToolbar as ReactFlowNodeToolbar } from '@xyflow/react';
+import { createPortal } from 'react-dom';
 import {
   Copy,
   Crop,
@@ -78,6 +79,18 @@ const toolIconMap: Record<ToolIconKey, typeof Crop> = {
   annotate: PenLine,
   split: Scissors,
 };
+
+const MODEL3D_DOWNLOAD_MENU_WIDTH = 300;
+const MODEL3D_DOWNLOAD_MENU_HEIGHT = 220;
+
+/** Keeps the download menu inside the viewport (portal, so coordinates are viewport-based). */
+function resolveModel3dMenuPosition(anchor: { x: number; y: number }): { left: string; top: string } {
+  const viewportWidth = typeof window === 'undefined' ? 1024 : window.innerWidth;
+  const viewportHeight = typeof window === 'undefined' ? 768 : window.innerHeight;
+  const left = Math.max(8, Math.min(anchor.x, viewportWidth - MODEL3D_DOWNLOAD_MENU_WIDTH - 8));
+  const top = Math.max(8, Math.min(anchor.y + 8, viewportHeight - MODEL3D_DOWNLOAD_MENU_HEIGHT - 8));
+  return { left: `${left}px`, top: `${top}px` };
+}
 
 const TOOLBAR_BUTTON_RADIUS_CLASS = 'rounded-full';
 const TOOLBAR_NEUTRAL_BUTTON_CLASS =
@@ -608,10 +621,10 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
         )}
       </UiPanel>
 
-      {model3dDownloadAnchor && isModel3dResultNode(node) && (
+      {model3dDownloadAnchor && isModel3dResultNode(node) && typeof document !== 'undefined' && createPortal(
         <div
           className="fixed z-[120]"
-          style={{ left: `${model3dDownloadAnchor.x}px`, top: `${model3dDownloadAnchor.y + 8}px` }}
+          style={resolveModel3dMenuPosition(model3dDownloadAnchor)}
         >
           <Model3DDownloadMenu
             nodeId={node.id}
@@ -620,7 +633,8 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
             partPaths={model3dPartPaths}
             onClose={() => setModel3dDownloadAnchor(null)}
           />
-        </div>
+        </div>,
+        document.body
       )}
 
       {!isImageEdit && downloadMenu && (

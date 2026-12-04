@@ -381,7 +381,8 @@ describe('Model3DGenNode', () => {
     expect(faceInput.value).toBe('500000');
     expect((useCanvasStore.getState().nodes[0].data as Model3dGenNodeData).params.faceCount).toBeNull();
 
-    await act(async () => { faceInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+    await act(async () => { faceInput.focus(); });
+    await act(async () => { faceInput.blur(); });
 
     expect((useCanvasStore.getState().nodes[0].data as Model3dGenNodeData).params.faceCount).toBeNull();
   });

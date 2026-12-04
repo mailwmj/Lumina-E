@@ -145,7 +145,7 @@ describe('NodeActionToolbar', () => {
       completedAt: 1,
     });
     await act(async () => findButton('nodeToolbar.download')!.click());
-    expect(container.querySelector('[data-model3d-download-menu]')).toBeNull();
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
 
     await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
       modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
@@ -154,9 +154,44 @@ describe('NodeActionToolbar', () => {
       completedAt: 1,
     });
     await act(async () => findButton('nodeToolbar.download')!.click());
-    const menu = container.querySelector('[data-model3d-download-menu]');
+    const menu = document.body.querySelector<HTMLElement>('[role="menu"]');
     expect(menu).not.toBeNull();
     expect(Array.from(menu!.querySelectorAll('[role="radio"]')).map((button) => button.textContent)).toEqual(['GLB', 'FBX']);
+    // Portaled to the body and clamped inside the viewport.
+    const anchor = menu!.parentElement!;
+    const left = Number.parseFloat(anchor.style.left);
+    const top = Number.parseFloat(anchor.style.top);
+    expect(left).toBeGreaterThanOrEqual(8);
+    expect(left).toBeLessThanOrEqual(window.innerWidth - 300);
+    expect(top).toBeGreaterThanOrEqual(8);
+    expect(top).toBeLessThanOrEqual(window.innerHeight - 220);
+  });
+
+  it('keeps the 3D download menu inside the viewport when the toolbar sits near the right edge', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 700 });
+    try {
+      await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+        modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+        requestedModelFormat: 'fbx',
+        extraFiles: [{ format: 'fbx', path: '/projects/p1/outputs/models/model-a7f2c1.fbx' }],
+        completedAt: 1,
+      });
+      await act(async () => {
+        findButton('nodeToolbar.download')!.dispatchEvent(new MouseEvent('click', {
+          bubbles: true, clientX: 980, clientY: 60,
+        }));
+      });
+      const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!;
+      expect(menu).not.toBeNull();
+      const anchor = menu.parentElement!;
+      expect(Number.parseFloat(anchor.style.left)).toBeLessThanOrEqual(1000 - 300);
+      expect(Number.parseFloat(anchor.style.top)).toBeLessThanOrEqual(700 - 220);
+      expect(container.contains(menu)).toBe(false);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
+    }
   });
 
   it('saves the parts zip straight away when no preset directory is configured', async () => {
@@ -171,7 +206,7 @@ describe('NodeActionToolbar', () => {
     });
     await act(async () => findButton('nodeToolbar.download')!.click());
     // Single artifact without presets -> direct save-as, no format menu.
-    expect(container.querySelector('[data-model3d-download-menu]')).toBeNull();
+    expect(container.querySelector('[role="menu"]')).toBeNull();
   });
 
   it('shows the parts zip entry inside the menu when a preset directory exists', async () => {
@@ -187,7 +222,7 @@ describe('NodeActionToolbar', () => {
         completedAt: 1,
       });
       await act(async () => findButton('nodeToolbar.download')!.click());
-      const menu = container.querySelector('[data-model3d-download-menu]')!;
+      const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!;
       expect(menu.textContent).toContain(i18n.t('model3d.download.allParts'));
       expect(menu.textContent).toContain('-parts.zip');
     } finally {

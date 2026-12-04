@@ -34,7 +34,22 @@ export function resolveModel3dFormatExtension(format: string): string {
   return FORMAT_EXTENSION[format] ?? (format || 'glb');
 }
 
-/** Formats that this result actually produced: the GLB model plus requested extra files. */
+const EXTENSION_FORMAT: Record<string, string> = {
+  glb: 'glb',
+  obj: 'obj_zip',
+  zip: 'obj_zip',
+  fbx: 'fbx',
+  stl: 'stl',
+  usdz: 'usdz',
+};
+
+/** Format derived from the real file name, never from the requested format. */
+function resolveModel3dPathFormat(path: string, fallback = 'glb'): string {
+  const extension = trimPath(path).split('?')[0].split('.').pop()?.toLowerCase() ?? '';
+  return EXTENSION_FORMAT[extension] ?? fallback;
+}
+
+/** Formats that this result actually produced, derived from the stored file names. */
 export function listModel3dDownloadOptions(
   data: Pick<Model3dResultNodeData, 'modelUrl' | 'extraFiles' | 'requestedModelFormat'>
 ): Model3dDownloadOption[] {
@@ -42,9 +57,10 @@ export function listModel3dDownloadOptions(
   const seen = new Set<string>();
   const modelUrl = trimPath(data.modelUrl);
   if (modelUrl) {
-    // Rust always stores the merged model as GLB; other formats arrive as extra files.
-    options.push({ format: 'glb', path: modelUrl });
-    seen.add('glb');
+    // The merged model may be GLB or, when only FBX came back, an FBX file.
+    const format = resolveModel3dPathFormat(modelUrl, trimPath(data.requestedModelFormat) || 'glb');
+    options.push({ format, path: modelUrl });
+    seen.add(format);
   }
   for (const file of data.extraFiles ?? []) {
     const path = trimPath(file?.path);
@@ -81,22 +97,32 @@ function resolveExtensionLabel(format: string): string {
   return format === 'obj_zip' ? 'OBJ' : format.toUpperCase();
 }
 
+function resolveFilterLabel(format: string): string {
+  if (format === 'obj_zip') return 'ZIP';
+  return resolveExtensionLabel(format);
+}
+
 export function formatModel3dDownloadLabel(format: string): string {
   return resolveExtensionLabel(format);
 }
 
-async function promptSavePath(fileName: string, format: string, presetTarget?: string): Promise<ExportDestination | null> {
+interface PromptedDestination {
+  destination: ExportDestination;
+  /** Remembered only once the copy actually succeeded. */
+  rememberDirectory?: string;
+}
+
+async function promptSavePath(fileName: string, format: string, presetTarget?: string): Promise<PromptedDestination | null> {
   if (presetTarget) {
-    return { kind: 'directory', path: presetTarget, file_name: fileName };
+    return { destination: { kind: 'directory', path: presetTarget, file_name: fileName }, rememberDirectory: presetTarget };
   }
   const settings = useSettingsStore.getState();
   const selectedPath = await save({
     defaultPath: await join(settings.lastDownloadDirectory || await downloadDir(), fileName),
-    filters: [{ name: resolveExtensionLabel(format), extensions: [resolveModel3dFormatExtension(format)] }],
+    filters: [{ name: resolveFilterLabel(format), extensions: [resolveModel3dFormatExtension(format)] }],
   });
   if (!selectedPath || Array.isArray(selectedPath)) return null;
-  settings.setLastDownloadDirectory(await dirname(selectedPath));
-  return { kind: 'path', path: selectedPath };
+  return { destination: { kind: 'path', path: selectedPath }, rememberDirectory: await dirname(selectedPath) };
 }
 
 /** Copies one local model file to the user's chosen destination (no network). */
@@ -112,10 +138,10 @@ export async function downloadModel3dFile(options: {
   if (!sourcePath) return 'failed';
   const fileName = options.fileName ?? resolveModel3dDownloadFileName(options.nodeId, options.format);
   try {
-    const destination = await promptSavePath(fileName, options.format, options.targetDir);
-    if (!destination) return 'cancelled';
-    await exportModelFile({ source_path: sourcePath, destination });
-    if (options.targetDir) useSettingsStore.getState().setLastDownloadDirectory(options.targetDir);
+    const prompted = await promptSavePath(fileName, options.format, options.targetDir);
+    if (!prompted) return 'cancelled';
+    await exportModelFile({ source_path: sourcePath, destination: prompted.destination });
+    if (prompted.rememberDirectory) useSettingsStore.getState().setLastDownloadDirectory(prompted.rememberDirectory);
     return 'saved';
   } catch (error) {
     logger.error('[Model3dDownload] export failed', { format: options.format, error });
@@ -133,10 +159,10 @@ export async function downloadModel3dPartsZip(options: {
   if (partPaths.length === 0) return 'failed';
   const fileName = resolveModel3dPartsZipFileName(options.nodeId);
   try {
-    const destination = await promptSavePath(fileName, 'obj_zip', options.targetDir);
-    if (!destination) return 'cancelled';
-    await exportModelPartsZip({ part_paths: partPaths, destination });
-    if (options.targetDir) useSettingsStore.getState().setLastDownloadDirectory(options.targetDir);
+    const prompted = await promptSavePath(fileName, 'obj_zip', options.targetDir);
+    if (!prompted) return 'cancelled';
+    await exportModelPartsZip({ part_paths: partPaths, destination: prompted.destination });
+    if (prompted.rememberDirectory) useSettingsStore.getState().setLastDownloadDirectory(prompted.rememberDirectory);
     return 'saved';
   } catch (error) {
     logger.error('[Model3dDownload] parts zip failed', { error });

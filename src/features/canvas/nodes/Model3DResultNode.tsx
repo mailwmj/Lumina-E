@@ -1,5 +1,5 @@
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
@@ -19,6 +19,11 @@ import { NodeResizeHandle } from '@/features/canvas/ui/NodeResizeHandle';
 import { resolveNodeStatusSurfaceClass, resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
 import { canvasEventBus } from '@/features/canvas/application/canvasServices';
 import { Model3DViewerModal } from '@/features/canvas/ui/Model3DViewerModal';
+import {
+  closeModel3dViewer,
+  openModel3dViewer,
+  useActiveModel3dViewerNodeId,
+} from '@/features/canvas/application/model3dViewerSession';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useProjectStore } from '@/stores/projectStore';
 
@@ -34,7 +39,10 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
   const sourceNodeId = useCanvasStore((s) => findModel3dGenerationSource(id, s.nodes, s.edges));
   const getCurrentProject = useProjectStore((s) => s.getCurrentProject);
   const [now, setNow] = useState(() => Date.now());
-  const [isViewerOpen, setIsViewerOpen] = useState(false);
+  const activeViewerNodeId = useActiveModel3dViewerNodeId();
+  const isViewerOpen = activeViewerNodeId === id;
+  // Snapshot of the project that opened the viewer; previews never cross projects.
+  const viewerProjectIdRef = useRef<string | null>(null);
 
   const resolvedWidth = dim(width, MODEL3D_RESULT_NODE_DEFAULT_WIDTH);
   const resolvedHeight = dim(height, MODEL3D_RESULT_NODE_DEFAULT_HEIGHT);
@@ -52,9 +60,20 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
   const previewSrc = data.previewImageUrl ? resolveImageDisplayUrl(data.previewImageUrl) : null;
 
   useEffect(() => { updateNodeInternals(id); }, [id, resolvedHeight, resolvedWidth, updateNodeInternals]);
+  const openViewer = useCallback(() => {
+    viewerProjectIdRef.current = getCurrentProject()?.id ?? null;
+    openModel3dViewer(id);
+  }, [getCurrentProject, id]);
+
   useEffect(() => canvasEventBus.subscribe('model3d-viewer/open', ({ nodeId }) => {
-    if (nodeId === id) setIsViewerOpen(true);
-  }), [id]);
+    if (nodeId === id) openViewer();
+  }), [id, openViewer]);
+
+  const handlePreviewCaptured = useCallback((previewImageUrl: string) => {
+    const projectId = viewerProjectIdRef.current;
+    if (!projectId || getCurrentProject()?.id !== projectId) return;
+    updateNodeDataWithoutHistory(id, { previewImageUrl });
+  }, [getCurrentProject, id, updateNodeDataWithoutHistory]);
   useEffect(() => {
     if (!isGenerating) return;
     const timer = window.setInterval(() => setNow(Date.now()), 300);
@@ -106,7 +125,7 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
     <div
       style={{ width: resolvedWidth, height: resolvedHeight }} aria-busy={isGenerating}
       onClick={() => setSelectedNode(id)}
-      onDoubleClick={(event) => { event.stopPropagation(); if (isReady) setIsViewerOpen(true); }}
+      onDoubleClick={(event) => { event.stopPropagation(); if (isReady) openViewer(); }}
       className={`group relative overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/85 p-0 transition-colors duration-150 ${
         isFailed ? resolveNodeStatusSurfaceClass('danger', selected)
           : requiresManualRequery ? resolveNodeStatusSurfaceClass('warning', selected)
@@ -185,9 +204,9 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
           open={isViewerOpen}
           nodeId={id}
           data={data}
-          projectId={getCurrentProject()?.id ?? null}
-          onClose={() => setIsViewerOpen(false)}
-          onPreviewCaptured={(previewImageUrl) => updateNodeDataWithoutHistory(id, { previewImageUrl })}
+          projectId={viewerProjectIdRef.current}
+          onClose={() => closeModel3dViewer(id)}
+          onPreviewCaptured={handlePreviewCaptured}
         />,
         document.body
       )}

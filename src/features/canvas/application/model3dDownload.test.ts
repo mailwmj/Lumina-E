@@ -174,4 +174,33 @@ describe('model3d download', () => {
 
     await expect(downloadModel3dPartsZip({ nodeId: 'x', partPaths: [], targetDir: '/preset' })).resolves.toBe('failed');
   });
+
+  it('derives the format from the stored file when only an FBX came back', () => {
+    const onlyFbx = resultData({
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.fbx',
+      extraFiles: [],
+      requestedModelFormat: 'glb',
+    });
+    expect(listModel3dDownloadOptions(onlyFbx)).toEqual([
+      { format: 'fbx', path: '/projects/p1/outputs/models/model-a7f2c1.fbx' },
+    ]);
+    expect(resolveModel3dDefaultFormat(onlyFbx)).toBe('fbx');
+    expect(resolveModel3dDownloadFileName('0f7a4c11', 'fbx')).toBe('model-0f7a4c11.fbx');
+  });
+
+  it('labels the parts zip as ZIP and leaves the last directory untouched when the copy fails', async () => {
+    tauriMocks.invoke.mockRejectedValueOnce(new Error('copy failed'));
+    useSettingsStore.setState({ lastDownloadDirectory: '/previous' });
+    tauriMocks.saveDialog.mockResolvedValueOnce('/chosen/model-0f7a4c11-parts.zip');
+
+    await expect(downloadModel3dPartsZip({
+      nodeId: '0f7a4c11',
+      partPaths: ['/projects/p1/outputs/models/part-1.glb'],
+    })).resolves.toBe('failed');
+
+    expect(tauriMocks.saveDialog).toHaveBeenCalledWith(expect.objectContaining({
+      filters: [{ name: 'ZIP', extensions: ['zip'] }],
+    }));
+    expect(useSettingsStore.getState().lastDownloadDirectory).toBe('/previous');
+  });
 });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { LoadingManager } from 'three';
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
 import { logger } from '@/lib/logger';
 
@@ -41,6 +42,47 @@ interface SceneRuntime {
 
 const ACCENT_HIGHLIGHT = 0x9de500;
 const CLAY_COLOR = 0xd8d8d8;
+/** Only resources we produced locally may be fetched by the loader. */
+const ALLOWED_ASSET_PROTOCOLS = ['blob:', 'data:', 'asset:', 'http://asset.localhost', 'https://asset.localhost', 'tauri:'];
+const BLOCKED_ASSET_URL = 'data:application/x-lumina-blocked,0';
+const disposedObjects = new WeakSet<THREE.Object3D>();
+
+function isAllowedModel3dAssetUrl(url: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  const value = url.trim().toLowerCase();
+  if (!value) return false;
+  return ALLOWED_ASSET_PROTOCOLS.some((protocol) => value.startsWith(protocol));
+}
+
+/** Releases geometry/materials/textures of a loaded model tree exactly once. */
+function disposeModel3dObject(root: THREE.Object3D): void {
+  if (disposedObjects.has(root)) return;
+  disposedObjects.add(root);
+  root.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    mesh.geometry?.dispose();
+    const material = mesh.material;
+    if (Array.isArray(material)) {
+      material.forEach(disposeMaterial);
+    } else if (material) {
+      disposeMaterial(material);
+    }
+  });
+}
+
+type Model3dLoadFailure = 'blocked-asset' | 'load-failed' | 'context-unavailable';
+
+function classifyLoadFailure(error: unknown): Model3dLoadFailure {
+  return error instanceof Model3dAssetBlockedError ? 'blocked-asset' : 'load-failed';
+}
+
+/** Thrown when a model references remote resources; never carries the upstream URL. */
+class Model3dAssetBlockedError extends Error {
+  constructor() {
+    super('Model references a blocked external asset');
+    this.name = 'Model3dAssetBlockedError';
+  }
+}
 
 function disposeMaterial(material: THREE.Material): void {
   const maps = material as unknown as Record<string, unknown>;
@@ -54,7 +96,7 @@ function disposeMaterial(material: THREE.Material): void {
 }
 
 /** Releases every GPU resource the viewer created; safe to call more than once. */
-export function disposeModel3dScene(runtime: SceneRuntime): void {
+function disposeModel3dScene(runtime: SceneRuntime): void {
   if (runtime.disposed) return;
   runtime.disposed = true;
   if (runtime.frameId !== null) {
@@ -64,16 +106,7 @@ export function disposeModel3dScene(runtime: SceneRuntime): void {
   runtime.resizeObserver?.disconnect();
   runtime.controls.dispose();
   for (const root of runtime.roots) {
-    root.traverse((child) => {
-      const mesh = child as THREE.Mesh;
-      mesh.geometry?.dispose();
-      const material = mesh.material;
-      if (Array.isArray(material)) {
-        material.forEach(disposeMaterial);
-      } else if (material) {
-        disposeMaterial(material);
-      }
-    });
+    disposeModel3dObject(root);
   }
   for (const material of runtime.clayMaterials.values()) {
     material.dispose();
@@ -145,9 +178,19 @@ export function useModel3dScene({ containerRef, enabled, modelUrl, parts }: UseM
     setHiddenParts(new Set());
     setPartStats([]);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    } catch (error) {
+      // No WebGL context (unsupported GPU / lost context): show the viewer error state.
+      logger.warn('[Model3dViewer] webgl context unavailable', {
+        reason: 'context-unavailable' satisfies Model3dLoadFailure,
+        name: error instanceof Error ? error.name : 'unknown',
+      });
+      setStatus('error');
+      return;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.domElement.setAttribute('data-model3d-canvas', 'true');
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
@@ -196,36 +239,62 @@ export function useModel3dScene({ containerRef, enabled, modelUrl, parts }: UseM
     };
     runtime.frameId = requestAnimationFrame(animate);
 
-    const loader = new GLTFLoader();
+    // Never fetch anything but local assets: GLB textures may reference remote URLs.
+    const loadingManager = new LoadingManager();
+    const blockedAssetUrls: string[] = [];
+    loadingManager.setURLModifier((url) => {
+      if (isAllowedModel3dAssetUrl(url)) return url;
+      blockedAssetUrls.push(url);
+      return BLOCKED_ASSET_URL;
+    });
+    const loader = new GLTFLoader(loadingManager);
+    let aborted = false;
     const load = (path: string) => new Promise<THREE.Object3D>((resolve, reject) => {
       loader.load(
         resolveImageDisplayUrl(path),
-        (gltf) => resolve(gltf.scene),
+        (gltf) => {
+          if (aborted || disposed || runtime.disposed) {
+            // The viewer closed (or the batch failed) while this model was in flight.
+            disposeModel3dObject(gltf.scene);
+          }
+          resolve(gltf.scene);
+        },
         undefined,
-        (error) => reject(error instanceof Error ? error : new Error(String(error)))
+        () => {
+          aborted = true;
+          reject(blockedAssetUrls.length > 0 ? new Model3dAssetBlockedError() : new Error('model load failed'));
+        }
       );
     });
 
     const loadAll = async () => {
       if (partList.length > 0) {
-        const loaded = await Promise.all(partList.map((part) => load(part.path)));
-        return loaded.map((root, index) => ({ root, partIndex: partList[index].index }));
+        const settled = await Promise.allSettled(partList.map((part) => load(part.path)));
+        const failure = settled.find((item): item is PromiseRejectedResult => item.status === 'rejected');
+        if (failure) {
+          aborted = true;
+          if (blockedAssetUrls.length > 0) throw new Model3dAssetBlockedError();
+          throw new Error('model load failed');
+        }
+        const roots = settled
+          .map((item) => (item as PromiseFulfilledResult<THREE.Object3D>).value);
+        if (blockedAssetUrls.length > 0) {
+          roots.forEach(disposeModel3dObject);
+          throw new Model3dAssetBlockedError();
+        }
+        return roots.map((root, index) => ({ root, partIndex: partList[index].index }));
       }
       const root = await load(modelUrl as string);
+      if (blockedAssetUrls.length > 0) {
+        disposeModel3dObject(root);
+        throw new Model3dAssetBlockedError();
+      }
       return [{ root, partIndex: null as number | null }];
     };
 
     void loadAll().then((loaded) => {
-      if (disposed || runtime.disposed) {
-        for (const item of loaded) {
-          item.root.traverse((child) => {
-            const mesh = child as THREE.Mesh;
-            mesh.geometry?.dispose();
-            const material = mesh.material;
-            if (Array.isArray(material)) material.forEach(disposeMaterial);
-            else if (material) disposeMaterial(material);
-          });
-        }
+      if (disposed || runtime.disposed || aborted) {
+        loaded.forEach((item) => disposeModel3dObject(item.root));
         return;
       }
       const stats: Model3dPartStats[] = [];
@@ -252,8 +321,9 @@ export function useModel3dScene({ containerRef, enabled, modelUrl, parts }: UseM
       setPartStats(stats);
       setStatus('ready');
     }).catch((error) => {
-      if (disposed) return;
-      logger.error('[Model3dViewer] failed to load model', error);
+      if (disposed || runtime.disposed) return;
+      // Never log the raw error: loader errors carry the (possibly upstream) asset URL.
+      logger.warn('[Model3dViewer] model load failed', { reason: classifyLoadFailure(error) });
       setStatus('error');
     });
 

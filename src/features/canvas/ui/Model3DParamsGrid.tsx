@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PublicModel3dOptions } from '@/commands/managed';
 import { UiSelect, UiSlider, UiSwitch } from '@/components/ui';
@@ -55,15 +55,16 @@ export function Model3DParamsGrid({
   useEffect(() => setFaceDraft(String(effectiveFaceCount)), [effectiveFaceCount]);
   useEffect(() => setAoDraft(params.aoStrength.toFixed(2)), [params.aoStrength]);
 
+  // Value at focus time: focusing and blurring without typing must not write anything
+  // (the field may show a catalog default that is not stored on the node yet).
+  const faceFocusValueRef = useRef<string | null>(null);
   const commitFace = () => {
     if (!faceRange) return;
+    const unchanged = faceFocusValueRef.current === null || faceFocusValueRef.current === faceDraft;
+    faceFocusValueRef.current = null;
     const n = Math.round(Number(faceDraft));
     const v = Number.isFinite(n) ? Math.min(faceRange.max, Math.max(faceRange.min, n)) : effectiveFaceCount;
-    // Only write when the value actually changed: focusing the field must not
-    // persist the catalog default as an explicit user choice.
-    if (v !== params.faceCount) {
-      onChange({ faceCount: v });
-    }
+    if (!unchanged) onChange({ faceCount: v });
     setFaceDraft(String(v));
   };
   const commitAo = () => {
@@ -133,6 +134,7 @@ export function Model3DParamsGrid({
                 <input
                   type="text" inputMode="numeric" aria-label={t('model3d.params.faceCountInput')} disabled={disabled} value={faceDraft}
                   onClick={(e) => e.stopPropagation()} onChange={(e) => setFaceDraft(e.target.value.replace(/[^\d]/g, ''))}
+                  onFocus={(e) => { faceFocusValueRef.current = e.currentTarget.value; }}
                   onBlur={commitFace} onKeyDown={(e) => e.key === 'Enter' && commitFace()}
                   className={`${MONO_INPUT_CLASS} w-[74px]`}
                 />

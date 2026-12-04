@@ -6,6 +6,7 @@ import { UI_CONTENT_OVERLAY_INSET_CLASS } from '@/components/ui/motion';
 import { autoSaveImageToProject } from '@/commands/image';
 import {
   downloadModel3dFile,
+  downloadModel3dPartsZip,
   listModel3dDownloadOptions,
   resolveModel3dDefaultFormat,
   resolveModel3dDownloadFileName,
@@ -18,6 +19,7 @@ import { logger } from '@/lib/logger';
 import { MODEL3D_OPTION_ACTIVE_CLASS, MODEL3D_OPTION_IDLE_CLASS } from './Model3DControls';
 import { Model3DDownloadMenu } from './Model3DDownloadMenu';
 import { useModel3dScene, type Model3dRenderMode } from './useModel3dScene';
+import { useSettingsStore } from '@/stores/settingsStore';
 
 export interface Model3DViewerModalProps {
   open: boolean;
@@ -38,6 +40,7 @@ export function Model3DViewerModal({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const capturedRef = useRef(false);
   const [downloadOpen, setDownloadOpen] = useState(false);
+  const downloadPresetPaths = useSettingsStore((state) => state.downloadPresetPaths);
   const isSplit = data.resultKind === 'parts' || data.parts !== null;
   const downloadOptions = useMemo(() => listModel3dDownloadOptions(data), [data]);
   const defaultFormat = useMemo(() => resolveModel3dDefaultFormat(data), [data]);
@@ -87,6 +90,21 @@ export function Model3DViewerModal({
       .catch((error) => logger.warn('[Model3dViewer] preview capture persist failed', error));
   }, [capturePreview, needsPreviewCapture, onPreviewCaptured, open, projectId, status]);
 
+  // Acceptance: one artifact and no preset directory saves straight away.
+  const canDownloadDirectly = isSplit
+    ? downloadPresetPaths.length === 0
+    : downloadOptions.length <= 1 && downloadPresetPaths.length === 0;
+
+  const handleMainDownload = useCallback(async () => {
+    if (isSplit) {
+      await downloadModel3dPartsZip({ nodeId, partPaths: partPaths ?? [] });
+      return;
+    }
+    const option = downloadOptions[0];
+    if (!option) return;
+    await downloadModel3dFile({ nodeId, path: option.path, format: option.format });
+  }, [downloadOptions, isSplit, nodeId, partPaths]);
+
   const handlePartDownload = useCallback(async (partIndex: number, path: string) => {
     await downloadModel3dFile({
       nodeId,
@@ -110,7 +128,6 @@ export function Model3DViewerModal({
       role="dialog"
       aria-modal="true"
       aria-label={t('model3d.viewer.title')}
-      data-model3d-viewer
       className={`fixed ${UI_CONTENT_OVERLAY_INSET_CLASS} z-[100] overflow-hidden bg-black/95`}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
     >
@@ -118,9 +135,15 @@ export function Model3DViewerModal({
         <div className="relative">
           <button
             type="button"
-            data-viewer-download
             aria-label={t('model3d.viewer.download')}
-            onClick={() => setDownloadOpen((previous) => !previous)}
+            aria-expanded={downloadOpen}
+            onClick={() => {
+              if (canDownloadDirectly) {
+                void handleMainDownload();
+                return;
+              }
+              setDownloadOpen((previous) => !previous);
+            }}
             className={`${VIEWER_CONTROL_CLASS} gap-1.5 transition-colors hover:bg-[var(--ui-surface-elevated)]`}
           >
             <Download className="h-3.5 w-3.5" /><span>{t('model3d.viewer.download')}</span>
@@ -140,7 +163,8 @@ export function Model3DViewerModal({
 
       {isSplit && (
         <UiPanel
-          data-viewer-parts
+          role="region"
+          aria-label={t('model3d.viewer.partsTitle')}
           className="absolute left-5 top-5 z-20 flex max-h-[calc(100%-40px)] w-[264px] flex-col overflow-hidden p-2"
           onClick={(event) => event.stopPropagation()}
         >
@@ -152,7 +176,7 @@ export function Model3DViewerModal({
               {visibleParts}/{data.parts?.length ?? 0}
             </span>
           </div>
-          <div className="ui-scrollbar-y space-y-0.5 overflow-y-auto">
+          <div role="list" className="ui-scrollbar-y space-y-0.5 overflow-y-auto">
             {(data.parts ?? []).map((part) => {
               const stats = partStats.find((item) => item.index === part.index);
               const isSelected = selectedPart === part.index;
@@ -161,6 +185,7 @@ export function Model3DViewerModal({
               return (
                 <div
                   key={part.index}
+                  role="listitem"
                   onClick={() => focusPart(part.index)}
                   className={`flex h-8 cursor-pointer items-center justify-between gap-1.5 rounded-md px-2 text-xs transition-colors ${
                     isSelected ? MODEL3D_OPTION_ACTIVE_CLASS : MODEL3D_OPTION_IDLE_CLASS
@@ -202,7 +227,6 @@ export function Model3DViewerModal({
       <div className="absolute inset-0 flex items-center justify-center p-8" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
         <div
           ref={containerRef}
-          data-viewer-stage
           className="relative aspect-square w-[min(560px,72vh)] overflow-hidden rounded-[var(--node-radius)] border border-[var(--ui-border-soft)] bg-[#18181c] shadow-[var(--ui-shadow-panel)]"
           onClick={(event) => event.stopPropagation()}
         >

@@ -66,7 +66,8 @@ export function Model3DDownloadMenu({
 
   return (
     <UiPanel
-      data-model3d-download-menu
+      role="menu"
+      aria-label={t('model3d.viewer.download')}
       className={`min-w-[280px] p-2 ${className}`}
       onClick={(event) => event.stopPropagation()}
     >
