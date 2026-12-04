@@ -1,12 +1,15 @@
 import { forwardRef } from 'react';
 import type { IconSvgElement } from '@hugeicons/react';
 import {
+  AiEraserIcon,
   Alert02Icon,
   AtSignIcon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  BlocksIcon,
   BrushIcon,
   Cancel01Icon,
+  CenterFocusIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -14,6 +17,7 @@ import {
   CircleIcon,
   Copy01Icon,
   CropIcon,
+  CubeIcon,
   CursorPointer02Icon,
   Delete02Icon,
   Download01Icon,
@@ -26,6 +30,7 @@ import {
   HandIcon,
   Image01Icon,
   ImageAdd01Icon,
+  InformationCircleIcon,
   LanguageSquareIcon,
   LayoutGridIcon,
   Loading03Icon,
@@ -78,7 +83,9 @@ export const AlertTriangle = createNamedIcon(Alert02Icon, 'AlertTriangle');
 export const AtSign = createNamedIcon(AtSignIcon, 'AtSign');
 export const ArrowLeft = createNamedIcon(ArrowLeft01Icon, 'ArrowLeft');
 export const ArrowRight = createNamedIcon(ArrowRight01Icon, 'ArrowRight');
+export const Blocks = createNamedIcon(BlocksIcon, 'Blocks');
 export const Brush = createNamedIcon(BrushIcon, 'Brush');
+export const CenterFocus = createNamedIcon(CenterFocusIcon, 'CenterFocus');
 export const Check = createNamedIcon(Tick02Icon, 'Check');
 export const ChevronDown = createNamedIcon(ChevronDownIcon, 'ChevronDown');
 export const ChevronLeft = createNamedIcon(ChevronLeftIcon, 'ChevronLeft');
@@ -87,8 +94,10 @@ export const ChevronUp = createNamedIcon(ChevronUpIcon, 'ChevronUp');
 export const Circle = createNamedIcon(CircleIcon, 'Circle');
 export const Copy = createNamedIcon(Copy01Icon, 'Copy');
 export const Crop = createNamedIcon(CropIcon, 'Crop');
+export const Cube = createNamedIcon(CubeIcon, 'Cube');
 export const Download = createNamedIcon(Download01Icon, 'Download');
 export const Edit2 = createNamedIcon(Edit02Icon, 'Edit2');
+export const Eraser = createNamedIcon(AiEraserIcon, 'Eraser');
 export const Eye = createNamedIcon(EyeIcon, 'Eye');
 export const EyeOff = createNamedIcon(EyeOffIcon, 'EyeOff');
 export const FileText = createNamedIcon(File02Icon, 'FileText');
@@ -97,6 +106,7 @@ export const Grid3X3 = createNamedIcon(Grid3X3Icon, 'Grid3X3');
 export const Hand = createNamedIcon(HandIcon, 'Hand');
 export const Image = createNamedIcon(Image01Icon, 'Image');
 export const ImagePlus = createNamedIcon(ImageAdd01Icon, 'ImagePlus');
+export const Info = createNamedIcon(InformationCircleIcon, 'Info');
 export const Languages = createNamedIcon(LanguageSquareIcon, 'Languages');
 export const LayoutGrid = createNamedIcon(LayoutGridIcon, 'LayoutGrid');
 export const Loader2 = createNamedIcon(Loading03Icon, 'Loader2');

@@ -31,6 +31,7 @@ import {
   isExportVideoNode,
   isGroupNode,
   isImageEditNode,
+  isModel3dResultNode,
   isStoryboardGenNode,
   isStoryboardSplitNode,
   isUploadNode,
@@ -115,22 +116,23 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
   }, [node]);
   const canHandleVideo = Boolean(videoSource);
 
+  const isErrorReportableNode = isExportImageNode(node) || isModel3dResultNode(node);
   const generationError =
-    isExportImageNode(node)
+    isErrorReportableNode
     && typeof (node.data as { generationError?: unknown }).generationError === 'string'
       ? ((node.data as { generationError?: string }).generationError ?? '').trim()
       : '';
   const generationErrorCode =
-    isExportImageNode(node)
+    isErrorReportableNode
     && typeof node.data.generationErrorCode === 'string'
       ? node.data.generationErrorCode.trim()
       : '';
   const generationErrorDetails =
-    isExportImageNode(node)
+    isErrorReportableNode
     && typeof (node.data as { generationErrorDetails?: unknown }).generationErrorDetails === 'string'
       ? ((node.data as { generationErrorDetails?: string }).generationErrorDetails ?? '').trim()
       : '';
-  const canCopyGenerationError = isExportImageNode(node) && generationError.length > 0;
+  const canCopyGenerationError = isErrorReportableNode && generationError.length > 0;
   const generationErrorReport = useMemo(
     () =>
       buildGenerationErrorReport({
@@ -336,6 +338,33 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     },
     [closeDownloadMenu, node.id, setLastDownloadDirectory, videoSource]
   );
+
+  const canShowGenerationRecord = isExportImageNode(node)
+    && Boolean(node.data.generationRecord)
+    && Boolean(node.data.imageUrl)
+    && !node.data.isGenerating
+    && !node.data.generationError;
+  const canCopyImage = (isUploadNode(node) || isExportImageNode(node)) && Boolean(node.data.imageUrl);
+  const hasVisibleActions = Boolean(
+    canShowGenerationRecord
+    || canCopyImage
+    || canAddNodeToAgentChat(node)
+    || hasOrigin
+    || canContinueFromImage(node)
+    || (!isImageEdit && (
+      tools.length > 0
+      || canReupload
+      || canCopyStoryboardText
+      || canCopyGenerationError
+      || canHandleImage
+      || canHandleVideo
+      || isGroupNode(node)
+    ))
+  );
+
+  if (!hasVisibleActions) {
+    return null;
+  }
 
   return (
     <ReactFlowNodeToolbar

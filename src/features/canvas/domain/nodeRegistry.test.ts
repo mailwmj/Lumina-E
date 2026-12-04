@@ -28,10 +28,30 @@ describe('nodeRegistry menu, connect menu, and agent visibility', () => {
       CANVAS_NODE_TYPES.imageEdit,
       CANVAS_NODE_TYPES.textGeneration,
       CANVAS_NODE_TYPES.storyboardGen,
+      CANVAS_NODE_TYPES.model3dGen,
+      CANVAS_NODE_TYPES.model3dSplit,
       CANVAS_NODE_TYPES.textAnnotation,
     ]);
     for (const hiddenType of HIDDEN_AUDIO_VIDEO_NODE_TYPES) {
       expect(menuTypes).not.toContain(hiddenType);
+    }
+  });
+
+  it('registers 3D nodes in menus and drag-connect recommendations while keeping agent.creatable false', () => {
+    const fromSource = getConnectMenuNodeTypes('source');
+    const agentCreatable = getAgentCreatableNodeTypes();
+
+    expect(fromSource).toContain(CANVAS_NODE_TYPES.model3dGen);
+    expect(fromSource).toContain(CANVAS_NODE_TYPES.model3dSplit);
+    expect(fromSource).not.toContain(CANVAS_NODE_TYPES.model3dResult);
+
+    for (const type of [
+      CANVAS_NODE_TYPES.model3dGen,
+      CANVAS_NODE_TYPES.model3dResult,
+      CANVAS_NODE_TYPES.model3dSplit,
+    ]) {
+      expect(canvasNodeDefinitions[type].agent.creatable).toBe(false);
+      expect(agentCreatable).not.toContain(type);
     }
   });
 

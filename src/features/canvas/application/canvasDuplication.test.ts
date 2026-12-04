@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
-import type { CanvasEdge, CanvasNode } from '../domain/canvasNodes';
+import { CANVAS_NODE_TYPES, type CanvasEdge, type CanvasNode } from '../domain/canvasNodes';
+import { canvasNodeFactory } from './canvasServices';
+import { useCanvasStore } from '@/stores/canvasStore';
 import {
   cloneCanvasDuplicationSnapshot,
   createCanvasDuplicationNodeInput,
@@ -8,6 +10,10 @@ import {
   selectCanvasDuplicationSource,
   sortCanvasEdgesForDuplication,
 } from './canvasDuplication';
+
+afterEach(() => {
+  useCanvasStore.getState().setCanvasData([], []);
+});
 
 function edge(
   id: string,
@@ -84,5 +90,42 @@ describe('canvas duplication sources', () => {
       data: child.data,
     });
     expect(input).not.toHaveProperty('parentId');
+  });
+
+  it('pastes both first-frame and last-frame edges when one image feeds a first/last frame node', () => {
+    const create = (type: CanvasNode['type'], id: string, data = {}): CanvasNode => ({
+      ...canvasNodeFactory.createNode(type, { x: 0, y: 0 }, data),
+      id,
+    });
+    const source = create(CANVAS_NODE_TYPES.upload, 'frame-src', { imageUrl: '/projects/p1/uploads/frame.png' });
+    const video = create(CANVAS_NODE_TYPES.videoFrame, 'video-1');
+    useCanvasStore.getState().setCanvasData([source, video], []);
+    expect(useCanvasStore.getState().addEdge(source.id, video.id, { targetHandle: 'target-first' })).not.toBeNull();
+    expect(useCanvasStore.getState().addEdge(source.id, video.id, { targetHandle: 'target-last' })).not.toBeNull();
+
+    // Paste the pair the way Canvas does: remap ids, then re-add each edge with its handles.
+    const remapped = remapCanvasDuplicationEdges(
+      sortCanvasEdgesForDuplication(useCanvasStore.getState().edges),
+      new Map([[source.id, 'frame-src-copy'], [video.id, 'video-1-copy']])
+    );
+    const sourceCopy = create(CANVAS_NODE_TYPES.upload, 'frame-src-copy', { imageUrl: '/projects/p1/uploads/frame.png' });
+    const videoCopy = create(CANVAS_NODE_TYPES.videoFrame, 'video-1-copy');
+    useCanvasStore.getState().setCanvasData(
+      [...useCanvasStore.getState().nodes, sourceCopy, videoCopy],
+      useCanvasStore.getState().edges
+    );
+    for (const copied of remapped) {
+      useCanvasStore.getState().addEdge(copied.source, copied.target, {
+        sourceHandle: copied.sourceHandle ?? 'source',
+        targetHandle: copied.targetHandle ?? 'target',
+        data: copied.data,
+      });
+    }
+
+    const pastedHandles = useCanvasStore.getState().edges
+      .filter((item) => item.target === 'video-1-copy')
+      .map((item) => item.targetHandle)
+      .sort();
+    expect(pastedHandles).toEqual(['target-first', 'target-last']);
   });
 });

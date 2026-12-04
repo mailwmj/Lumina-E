@@ -936,5 +936,109 @@
       "job_not_found": "The job could not be found",
       "unknown": "Operation failed. Try again later."
     }
+  },
+  "model3d": {
+    "menu": {
+      "model3dGen": "3D Model",
+      "model3dResult": "3D Result",
+      "model3dSplit": "3D Part Split"
+    },
+    "view": {
+      "front": "Front",
+      "back": "Back",
+      "left": "Left",
+      "right": "Right",
+      "left_front": "Front-L",
+      "right_front": "Front-R",
+      "top": "Top",
+      "bottom": "Bottom"
+    },
+    "views": {
+      "title": "Views",
+      "removeBackground": "Remove BG",
+      "backgroundRemoved": "Background removed",
+      "opaqueWarning": "Background will be generated as part of the 3D mesh",
+      "locate": "Locate",
+      "remove": "Remove",
+      "pickFromCanvas": "Pick from canvas",
+      "localUpload": "Upload file",
+      "pickCanvasTitle": "Pick canvas image",
+      "noCanvasImages": "No images on the canvas yet",
+      "tooSmall": "Image is smaller than 128px on a side and cannot be used for 3D generation"
+    },
+    "prompt": {
+      "label": "Prompt",
+      "placeholder": "Describe the 3D character, prop, or product form, materials, and proportions…"
+    },
+    "style": {
+      "label": "Style",
+      "none": "None",
+      "qinghuaci": "Porcelain",
+      "china_style": "Guofeng",
+      "sculpture": "Sculpture",
+      "cartoon": "Cartoon",
+      "cyberpunk": "Cyberpunk"
+    },
+    "params": {
+      "title": "Parameters",
+      "generateType": "Task Type",
+      "generateTypeTextured": "Textured",
+      "generateTypeGeometry": "White Model",
+      "faceCount": "Face Count",
+      "faceCountInput": "Target face count value",
+      "faceCountUnit": "{{count}} faces",
+      "faceStrict": "Strict Faces",
+      "faceStrictHint": "Closely match the target face count; when off, topology is automatically optimized.",
+      "pbr": "PBR Maps",
+      "pbrShort": "PBR",
+      "texResolution": "Texture Res",
+      "seamless": "Reduce Seams",
+      "seamlessHint": "Optimize UV layout and seam blending to reduce visible texture cracks.",
+      "keepLighting": "Keep Lighting",
+      "keepLightingHint": "Bake reference lighting into the texture; when off, output cleaner diffuse maps.",
+      "aoStrength": "Ambient Occlusion",
+      "aoStrengthInput": "Ambient occlusion value",
+      "aoStrengthHint": "Control crease and corner shadow depth (0.00–1.00). Multiview mode only.",
+      "texFormat": "Texture Format",
+      "modelFormat": "Model Format"
+    },
+    "selectModel": "Select 3D model",
+    "noModel": "No 3D model available",
+    "outputCountLabel": "Select output count",
+    "outputCountOption_one": "{{count}} model",
+    "outputCountOption_other": "{{count}} models",
+    "submitting": "Submitting",
+    "result": {
+      "title": "3D Result",
+      "badge": "3D",
+      "generatingModel": "Generating 3D model…",
+      "generatingParts": "Splitting components…",
+      "failed": "Generation failed",
+      "readyNoPreview": "3D model ready",
+      "partsReadyNoPreview_one": "Split into {{count}} part",
+      "partsReadyNoPreview_other": "Split into {{count}} parts",
+      "partCount_one": "{{count}} part",
+      "partCount_other": "{{count}} parts",
+      "faceCountMeta": "{{count}} faces"
+    },
+    "split": {
+      "title": "3D Part Split",
+      "selectModel": "Select split model",
+      "noModel": "No split model",
+      "action": "Split"
+    },
+    "error": {
+      "modelRequired": "No 3D model is configured. Contact your administrator.",
+      "textAndImageConflict": "Images and upstream text cannot be used together. Disconnect images or clear upstream text.",
+      "frontViewRequired": "Front view is required for multiview mode. Add a front view before generating.",
+      "viewImageUnavailable": "One or more connected view images are not ready yet.",
+      "promptRequired": "Enter a 3D prompt or connect a reference image before generating.",
+      "textInputUnsupported": "The selected model does not support text-to-3D. Connect a reference image.",
+      "imageInputUnsupported": "The selected model does not support single-image input.",
+      "multiviewUnsupported": "The selected model does not support multiview input.",
+      "retrySourceMissing": "The upstream 3D generation node was removed or disconnected.",
+      "projectChanged": "The project changed, so this 3D job will not create results in the current project.",
+      "viewImageTooSmall": "Some view images are smaller than 128px on a side. Replace them before generating."
+    }
   }
 }

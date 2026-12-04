@@ -1,4 +1,4 @@
-import type { CanvasEdge, CanvasNode, CanvasNodeType } from '../domain/canvasNodes';
+import type { CanvasEdge, CanvasEdgeData, CanvasNode, CanvasNodeType } from '../domain/canvasNodes';
 
 export interface CanvasDuplicationSnapshot {
   nodes: CanvasNode[];
@@ -48,15 +48,32 @@ export function createCanvasDuplicationNodeInput(
   return { type: node.type as CanvasNodeType, position, data };
 }
 
+/**
+ * Remaps duplicated nodes' internal edges onto the copied node ids.
+ * Slot bindings (`view3d`) travel with the copy: re-deriving them on paste would
+ * reassign swapped slots to the first free view.
+ */
 export function remapCanvasDuplicationEdges(
   edges: CanvasEdge[],
   idMap: Map<string, string>
-): Array<{ source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null }> {
+): Array<{
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
+  data?: Partial<CanvasEdgeData>;
+}> {
   return edges.flatMap((edge) => {
     const source = idMap.get(edge.source);
     const target = idMap.get(edge.target);
     return source && target
-      ? [{ source, target, sourceHandle: edge.sourceHandle, targetHandle: edge.targetHandle }]
+      ? [{
+        source,
+        target,
+        sourceHandle: edge.sourceHandle,
+        targetHandle: edge.targetHandle,
+        ...(edge.data?.view3d ? { data: { view3d: edge.data.view3d } } : {}),
+      }]
       : [];
   });
 }

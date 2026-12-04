@@ -14,6 +14,7 @@ import {
 import {
   CANVAS_NODE_TYPES,
   DEFAULT_ASPECT_RATIO,
+  DEFAULT_MODEL3D_PARAMS,
   DEFAULT_NODE_WIDTH,
   EXPORT_RESULT_NODE_DEFAULT_WIDTH,
   EXPORT_RESULT_NODE_LAYOUT_HEIGHT,
@@ -21,6 +22,7 @@ import {
   EXPORT_RESULT_NODE_MIN_WIDTH,
   type ActiveToolDialog,
   type CanvasEdge,
+  type CanvasEdgeData,
   type CanvasDataType,
   type CanvasNode,
   type CanvasNodeData,
@@ -45,7 +47,12 @@ import {
 } from '@/features/canvas/application/canvasConnection';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
 import { resolveConfiguredImageModel } from '@/features/canvas/models';
-import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import {
+  resolveManagedModel3dModel,
+  resolveManagedModel3dSplitModel,
+  useManagedCatalogStore,
+} from '@/features/managed/managedCatalogStore';
+import { resolveNextModel3dView } from '@/features/canvas/application/model3dViewBinding';
 import { useSettingsStore } from '@/stores/settingsStore';
 import {
   resolveMinEdgeFittedSize,
@@ -112,6 +119,40 @@ function applyNodeModelDefaults(
     return resolved
       ? { ...data, textModelId: resolved.publicModelId }
       : data;
+  }
+
+  if (type === CANVAS_NODE_TYPES.model3dGen) {
+    const raw = data as { model?: unknown; params?: Record<string, unknown> };
+    if (typeof raw.model === 'string' && raw.model.trim()) {
+      return data;
+    }
+    const resolved = resolveManagedModel3dModel(useManagedCatalogStore.getState().models);
+    if (!resolved) {
+      return data;
+    }
+    const opts = resolved.options;
+    const defaultParams = {
+      ...DEFAULT_MODEL3D_PARAMS,
+      ...(opts.generate_types?.[0] ? { generateType: opts.generate_types[0] } : {}),
+      ...(opts.tex_resolutions?.[0] ? { texResolution: opts.tex_resolutions.includes('4k') ? '4k' : opts.tex_resolutions[0] } : {}),
+      ...(opts.tex_formats?.[0] ? { texFormat: opts.tex_formats.includes('png') ? 'png' : opts.tex_formats[0] } : {}),
+      ...(opts.model_formats?.[0] ? { modelFormat: opts.model_formats.includes('glb') ? 'glb' : opts.model_formats[0] } : {}),
+      ...(raw.params ?? {}),
+    };
+    return {
+      ...data,
+      model: resolved.id,
+      ...(Object.keys(defaultParams).length > 0 ? { params: defaultParams } : {}),
+    } as Partial<CanvasNodeData>;
+  }
+
+  if (type === CANVAS_NODE_TYPES.model3dSplit) {
+    const raw = data as { model?: unknown };
+    if (typeof raw.model === 'string' && raw.model.trim()) {
+      return data;
+    }
+    const resolved = resolveManagedModel3dSplitModel(useManagedCatalogStore.getState().models);
+    return resolved ? ({ ...data, model: resolved.id } as Partial<CanvasNodeData>) : data;
   }
 
   if ((type !== CANVAS_NODE_TYPES.imageEdit && type !== CANVAS_NODE_TYPES.storyboardGen)
@@ -209,7 +250,19 @@ interface CanvasState {
       height?: number;
     }>
   ) => string[];
-  addEdge: (source: string, target: string) => string | null;
+  addEdge: (
+    source: string,
+    target: string,
+    options?: {
+      data?: Partial<CanvasEdgeData>;
+      sourceHandle?: string;
+      targetHandle?: string;
+      recordHistory?: boolean;
+    }
+  ) => string | null;
+  updateEdgesData: (
+    updates: ReadonlyArray<{ edgeId: string; data: Partial<CanvasEdgeData> }>
+  ) => boolean;
   connectNodesSequentially: (nodeIds: string[]) => string[];
   autoLayoutNodes: (nodeIds: string[], direction?: 'horizontal' | 'vertical' | 'grid', gap?: number) => void;
   findNodePosition: (sourceNodeId: string, newNodeWidth: number, newNodeHeight: number) => { x: number; y: number };
@@ -346,11 +399,13 @@ function normalizeEdgesWithNodes(rawEdges: CanvasEdge[], nodes: CanvasNode[]): C
 function createInputEdgeData(
   sourceNode: CanvasNode,
   targetId: string,
-  edges: CanvasEdge[]
+  edges: CanvasEdge[],
+  targetNode?: CanvasNode,
+  extraData?: Partial<CanvasEdgeData>
 ): CanvasEdge['data'] {
-  const valueType = inferCanvasConnectionValueType(sourceNode);
+  const valueType = extraData?.valueType ?? inferCanvasConnectionValueType(sourceNode) ?? undefined;
   if (!valueType) {
-    return undefined;
+    return extraData ? { ...extraData } : undefined;
   }
   const inputOrder = edges.reduce((highest, edge) => {
     if (edge.target !== targetId || edge.data?.valueType !== valueType) {
@@ -359,7 +414,18 @@ function createInputEdgeData(
     const order = Number.isFinite(edge.data?.inputOrder) ? Number(edge.data?.inputOrder) : -1;
     return Math.max(highest, order);
   }, -1) + 1;
-  return { valueType, inputOrder };
+
+  let view3d = extraData?.view3d;
+  if (targetNode?.type === CANVAS_NODE_TYPES.model3dGen && valueType === 'image') {
+    view3d = resolveNextModel3dView(targetId, edges, view3d);
+  }
+
+  return {
+    ...extraData,
+    valueType,
+    inputOrder,
+    ...(view3d !== undefined ? { view3d } : {}),
+  };
 }
 
 function normalizeNodes(rawNodes: CanvasNode[]): CanvasNode[] {
@@ -425,7 +491,11 @@ function normalizeNodes(rawNodes: CanvasNode[]): CanvasNode[] {
           typeof (mergedData as { generationJobId?: unknown }).generationJobId === 'string'
             ? (mergedData as { generationJobId?: string }).generationJobId?.trim() ?? ''
             : '';
-        if (!generationJobId) {
+        const relayJobId =
+          typeof (mergedData as { relayJobId?: unknown }).relayJobId === 'string'
+            ? (mergedData as { relayJobId?: string }).relayJobId?.trim() ?? ''
+            : '';
+        if (!generationJobId && !relayJobId) {
           mergedData.isGenerating = false;
           if ('generationStartedAt' in mergedData) {
             mergedData.generationStartedAt = null;
@@ -950,8 +1020,11 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       const sourceNode = connection.source
         ? state.nodes.find((node) => node.id === connection.source)
         : undefined;
+      const targetNode = connection.target
+        ? state.nodes.find((node) => node.id === connection.target)
+        : undefined;
       const edgeData = sourceNode && connection.target
-        ? createInputEdgeData(sourceNode, connection.target, newEdges)
+        ? createInputEdgeData(sourceNode, connection.target, newEdges, targetNode)
         : undefined;
 
       return {
@@ -989,8 +1062,9 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         const targetHandle = normalizeHandleId(connection.targetHandle) ?? 'target';
         const beforeCount = nextEdges.length;
         const sourceNode = state.nodes.find((node) => node.id === connection.source);
+        const targetNode = state.nodes.find((node) => node.id === connection.target);
         const edgeData = sourceNode
-          ? createInputEdgeData(sourceNode, connection.target, nextEdges)
+          ? createInputEdgeData(sourceNode, connection.target, nextEdges, targetNode)
           : undefined;
         nextEdges = addEdge<CanvasEdge>(
           {
@@ -1174,7 +1248,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     return newNodes.map((node) => node.id);
   },
 
-  addEdge: (source, target) => {
+  addEdge: (source, target, options) => {
     const state = get();
     // Check if both nodes exist
     const sourceNode = state.nodes.find((n) => n.id === source);
@@ -1186,37 +1260,110 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       return null;
     }
 
+    const sourceHandle = normalizeHandleId(options?.sourceHandle) ?? 'source';
+    const targetHandle = normalizeHandleId(options?.targetHandle) ?? 'target';
     const connection: Connection = {
       source,
       target,
-      sourceHandle: 'source',
-      targetHandle: 'target',
+      sourceHandle,
+      targetHandle,
     };
     if (!isCanvasProgrammaticConnectionValid(connection, state.nodes, state.edges)) {
       return null;
     }
 
-    const edgeId = `e-${source}-${target}`;
-    // Check if edge already exists
-    if (state.edges.some((e) => e.id === edgeId)) {
-      return edgeId;
+    // Dedupe by the full connection: one source may feed two handles of the same
+    // target (e.g. first/last frame video nodes).
+    const existingEdge = state.edges.find((edge) => edge.source === source
+      && edge.target === target
+      && (edge.sourceHandle ?? 'source') === sourceHandle
+      && (edge.targetHandle ?? 'target') === targetHandle);
+    if (existingEdge) {
+      return existingEdge.id;
+    }
+
+    const baseEdgeId = `e-${source}-${target}`;
+    let edgeId = baseEdgeId;
+    if (state.edges.some((edge) => edge.id === edgeId)) {
+      edgeId = `${baseEdgeId}-${targetHandle}`;
+      let suffix = 2;
+      while (state.edges.some((edge) => edge.id === edgeId)) {
+        edgeId = `${baseEdgeId}-${targetHandle}-${suffix}`;
+        suffix += 1;
+      }
     }
 
     const newEdge: CanvasEdge = {
       id: edgeId,
       source,
       target,
-      sourceHandle: 'source',
-      targetHandle: 'target',
+      sourceHandle,
+      targetHandle,
       type: 'disconnectableEdge',
-      data: createInputEdgeData(sourceNode, target, state.edges),
+      data: createInputEdgeData(sourceNode, target, state.edges, targetNode, options?.data),
     };
 
-    set({
-      edges: [...state.edges, newEdge],
-    });
+    if (options?.recordHistory) {
+      set({
+        edges: [...state.edges, newEdge],
+        history: {
+          past: pushSnapshot(state.history.past, createSnapshot(state.nodes, state.edges)),
+          future: [],
+        },
+        dragHistorySnapshot: null,
+      });
+    } else {
+      set({
+        edges: [...state.edges, newEdge],
+      });
+    }
 
     return edgeId;
+  },
+
+  updateEdgesData: (updates) => {
+    if (updates.length === 0) {
+      return false;
+    }
+
+    const updateMap = new Map(updates.map((item) => [item.edgeId, item.data] as const));
+    let changed = false;
+    set((state) => {
+      const nextEdges = state.edges.map((edge) => {
+        const patch = updateMap.get(edge.id);
+        if (!patch) {
+          return edge;
+        }
+        const currentData = (edge.data ?? {}) as Record<string, unknown>;
+        const hasDiff = Object.entries(patch).some(([key, value]) => !Object.is(currentData[key], value));
+        if (!hasDiff) {
+          return edge;
+        }
+        changed = true;
+        return {
+          ...edge,
+          data: {
+            ...edge.data,
+            ...patch,
+          },
+        };
+      });
+
+      if (!changed) {
+        return {};
+      }
+
+      return {
+        edges: nextEdges,
+        history: {
+          past: pushSnapshot(state.history.past, createSnapshot(state.nodes, state.edges)),
+          future: [],
+        },
+        dragHistorySnapshot: null,
+      };
+    });
+
+    return changed;
   },
 
   connectNodesSequentially: (nodeIds) => {
@@ -1265,7 +1412,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         sourceHandle: 'source',
         targetHandle: 'target',
         type: 'disconnectableEdge',
-        data: createInputEdgeData(sourceNode, targetId, get().edges),
+        data: createInputEdgeData(sourceNode, targetId, get().edges, targetNode),
       };
 
       set((s) => ({

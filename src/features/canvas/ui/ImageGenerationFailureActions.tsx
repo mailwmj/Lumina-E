@@ -10,7 +10,31 @@ import { showErrorDialog } from '../application/errorDialog';
 import { buildGenerationErrorReport } from '../application/generationErrorReport';
 import type { ExportImageNodeData } from '../domain/canvasNodes';
 
-export function ImageGenerationFailureActions({ id, data }: { id: string; data: ExportImageNodeData }) {
+export interface GenerationFailureDataLike {
+  generationError?: string | null;
+  generationErrorCode?: string | null;
+  generationErrorRetryable?: boolean | null;
+  generationErrorDetails?: string | null;
+  generationDebugContext?: unknown;
+}
+
+export interface ImageGenerationFailureActionsProps {
+  id: string;
+  data: ExportImageNodeData | GenerationFailureDataLike;
+  onRetry?: () => Promise<void>;
+  canRetry?: boolean;
+  retryDisabled?: boolean;
+  retryTooltip?: string;
+}
+
+export function ImageGenerationFailureActions({
+  id,
+  data,
+  onRetry,
+  canRetry: canRetryProp,
+  retryDisabled: retryDisabledProp,
+  retryTooltip: retryTooltipProp,
+}: ImageGenerationFailureActionsProps) {
   const { t } = useTranslation();
   const sourceNodeId = useCanvasStore((state) => findImageGenerationSource(id, state.nodes, state.edges));
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -21,11 +45,19 @@ export function ImageGenerationFailureActions({ id, data }: { id: string; data: 
     setIsSubmitting(true);
     setError(null);
     try {
+      if (onRetry) {
+        await onRetry();
+        return;
+      }
       await retryImageGenerationResult(id, {
         fallbackResultTitle: t('node.imageEdit.resultTitle'),
         fallbackErrorMessage: t('ai.error'),
       });
     } catch (failure) {
+      if (onRetry) {
+        setError(failure instanceof Error && failure.message.trim() ? failure.message : t('node.imageNode.retryUnavailable'));
+        return;
+      }
       const code = failure instanceof ImageGenerationRunError ? failure.code : null;
       const key = code === 'MODEL_REQUIRED' ? 'node.imageEdit.modelRequired'
         : code === 'EDIT_UNSUPPORTED' ? 'node.imageEdit.editUnsupported'
@@ -50,17 +82,19 @@ export function ImageGenerationFailureActions({ id, data }: { id: string; data: 
     }
   };
 
-  const canRetry = isImageGenerationOutput(data) && data.generationErrorRetryable !== false;
+  const canRetry = canRetryProp ?? (isImageGenerationOutput(data as ExportImageNodeData) && data.generationErrorRetryable !== false);
+  const retryDisabled = retryDisabledProp ?? !sourceNodeId;
+  const retryTooltip = retryTooltipProp ?? (!sourceNodeId ? t('node.imageNode.retrySourceMissing') : t('node.imageNode.retry'));
 
   return (
     <>
       <div className="nodrag nowheel flex gap-2">
-        {canRetry && <UiTooltip content={!sourceNodeId ? t('node.imageNode.retrySourceMissing') : t('node.imageNode.retry')}>
+        {canRetry && <UiTooltip content={retryTooltip}>
           <span>
             <UiButton
               type="button" size="sm" variant="muted"
               className="gap-1.5"
-              disabled={!sourceNodeId || isSubmitting}
+              disabled={retryDisabled || isSubmitting}
               onClick={(event) => { event.stopPropagation(); void retry(); }}
             >
               <RefreshCw className="h-3.5 w-3.5" />
