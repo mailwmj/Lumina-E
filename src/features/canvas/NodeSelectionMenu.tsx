@@ -1,6 +1,6 @@
 import { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Image, Upload, Sparkles, LayoutGrid, Type, Video } from '@/components/ui/icons';
+import { Blocks, Cube, Image, Upload, Sparkles, LayoutGrid, Type, Video } from '@/components/ui/icons';
 import { UI_POPOVER_TRANSITION_MS } from '@/components/ui/motion';
 
 import type { CanvasNodeType } from '@/features/canvas/domain/canvasNodes';
@@ -20,6 +20,8 @@ const iconMap: Record<MenuIconKey, typeof Upload> = {
   layout: LayoutGrid,
   text: Type,
   video: Video,
+  cube: Cube,
+  blocks: Blocks,
 };
 
 export function NodeSelectionMenu({

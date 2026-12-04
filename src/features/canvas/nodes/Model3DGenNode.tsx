@@ -1,0 +1,296 @@
+import { CanvasHandle as Handle } from '../ui/CanvasHandle';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { Position, useReactFlow, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
+import { useTranslation } from 'react-i18next';
+import { UiButton } from '@/components/ui';
+import { Loader2, Sparkles } from '@/components/ui/icons';
+import { DEFAULT_MODEL3D_PARAMS, type Model3dGenNodeData, type Model3dOutputCount, type Model3dParams, type View3d } from '@/features/canvas/domain/canvasNodes';
+import { createNodeInputGraphSelector, selectWorkflowNodes } from '@/features/canvas/application/canvasNodeSelectors';
+import { beginCompositionInput, commitCompositionInputOnBlur, completeCompositionInput, createCompositionInputState, updateCompositionInputDraft } from '@/features/canvas/application/compositionInputState';
+import { CANVAS_IMAGE_PREVIEW_MAX_DIMENSION, prepareNodeImageFromFile } from '@/features/canvas/application/imageData';
+import { locateReferencedNode } from '@/features/canvas/application/referencedNodeLocation';
+import { createTextGenerationInputsResolver, type ResolvedImageInput } from '@/features/canvas/application/textGenerationInputs';
+import { connectImageToModel3dView, createUploadNodeForModel3dView, disconnectModel3dViewSlot, listCanvasImagePickerCandidates, resolveModel3dViewsState, swapModel3dViewSlots } from '@/features/canvas/application/model3dViewBinding';
+import { formatModel3dRunErrorMessage, normalizeModel3dOutputCount, normalizeModel3dParamsForOptions, resolveModel3dValidationErrorCode, runModel3dGenerationNode, type Model3dGenerationRunErrorCode } from '@/features/canvas/application/model3dGenerationRun';
+import { listManagedModel3dModels, resolveManagedModel3dModel, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { NODE_CONTROL_CHIP_CLASS, NODE_CONTROL_FOOTER_CLASS, NODE_CONTROL_ICON_CLASS, NODE_CONTROL_PRIMARY_BUTTON_CLASS } from '@/features/canvas/ui/nodeControlStyles';
+import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
+import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
+import { useRevealGeneratedResults } from '@/features/canvas/ui/useRevealGeneratedResults';
+import { MODEL3D_OPTION_ACTIVE_CLASS, MODEL3D_OPTION_IDLE_CLASS, MODEL3D_SEGMENTED_GROUP_CLASS, Model3DCompactDropdown } from '@/features/canvas/ui/Model3DControls';
+import { Model3DParamsGrid } from '@/features/canvas/ui/Model3DParamsGrid';
+import { Model3DViewStrip } from '@/features/canvas/ui/Model3DViewStrip';
+import { TextGenerationUpstreamContext } from './TextGenerationUpstreamContext';
+import { useCanvasStore } from '@/stores/canvasStore';
+import { useProjectStore } from '@/stores/projectStore';
+import { useSettingsStore } from '@/stores/settingsStore';
+import { logger } from '@/lib/logger';
+
+type Model3DGenNodeProps = NodeProps & { id: string; data: Model3dGenNodeData; selected?: boolean };
+
+const EMPTY_IMAGE_INPUTS: ResolvedImageInput[] = [];
+const NOOP = () => undefined;
+const KNOWN_STYLE_KEYS: Record<string, string> = {
+  qinghuaci: 'model3d.style.qinghuaci', china_style: 'model3d.style.china_style',
+  sculpture: 'model3d.style.sculpture', cartoon: 'model3d.style.cartoon', cyberpunk: 'model3d.style.cyberpunk',
+};
+const VALIDATION_KEYS: Partial<Record<Model3dGenerationRunErrorCode, string>> = {
+  TEXT_AND_IMAGE_CONFLICT: 'model3d.error.textAndImageConflict',
+  FRONT_VIEW_REQUIRED: 'model3d.error.frontViewRequired',
+  VIEW_IMAGE_UNAVAILABLE: 'model3d.error.viewImageUnavailable',
+  TEXT_INPUT_UNSUPPORTED: 'model3d.error.textInputUnsupported',
+  IMAGE_INPUT_UNSUPPORTED: 'model3d.error.imageInputUnsupported',
+  MULTIVIEW_UNSUPPORTED: 'model3d.error.multiviewUnsupported',
+};
+
+export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps) => {
+  const { t } = useTranslation();
+  const reactFlow = useReactFlow();
+  const updateNodeInternals = useUpdateNodeInternals();
+  const revealGeneratedResults = useRevealGeneratedResults(id);
+
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submissionInFlightRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const pendingUploadSlotRef = useRef<View3d | null>(null);
+  const [promptDraft, setPromptDraft] = useState(() => data.prompt ?? '');
+  const promptCompRef = useRef(createCompositionInputState(data.prompt ?? ''));
+
+  const inputGraphSelector = useMemo(() => createNodeInputGraphSelector(id), [id]);
+  const { workflowNodes, edges } = useCanvasStore(inputGraphSelector);
+  const allWorkflowNodes = useCanvasStore(selectWorkflowNodes);
+  const allEdges = useCanvasStore((s) => s.edges);
+  const resolveTextInputs = useMemo(() => createTextGenerationInputsResolver(id), [id]);
+  const setSelectedNode = useCanvasStore((s) => s.setSelectedNode);
+  const updateNodeData = useCanvasStore((s) => s.updateNodeData);
+  const updateNodeDataCoalesced = useCanvasStore((s) => s.updateNodeDataCoalesced);
+  const updateNodeDataWithoutHistory = useCanvasStore((s) => s.updateNodeDataWithoutHistory);
+  const deleteEdge = useCanvasStore((s) => s.deleteEdge);
+  const reorderNodeInput = useCanvasStore((s) => s.reorderNodeInput);
+  const managedModels = useManagedCatalogStore((s) => s.models);
+  const getCurrentProject = useProjectStore((s) => s.getCurrentProject);
+  const useUploadFilenameAsNodeTitle = useSettingsStore((s) => s.useUploadFilenameAsNodeTitle);
+
+  const workflowInputs = resolveTextInputs(workflowNodes, edges);
+  const viewsState = useMemo(() => resolveModel3dViewsState(id, workflowNodes, edges), [edges, id, workflowNodes]);
+  const canvasImageCandidates = useMemo(() => listCanvasImagePickerCandidates(id, allWorkflowNodes, allEdges), [allEdges, allWorkflowNodes, id]);
+  const model3dModels = useMemo(() => listManagedModel3dModels(managedModels), [managedModels]);
+  const selectedModel = useMemo(() => resolveManagedModel3dModel(managedModels, data.model), [data.model, managedModels]);
+  const modelOptions = selectedModel?.options ?? {};
+  const normalizedParams = useMemo(() => normalizeModel3dParamsForOptions(data.params ?? DEFAULT_MODEL3D_PARAMS, modelOptions), [data.params, modelOptions]);
+  const outputCount = useMemo(() => normalizeModel3dOutputCount(data.outputCount, modelOptions), [data.outputCount, modelOptions]);
+  const styleOptions = modelOptions.styles ?? [];
+  const maxOutputs = typeof modelOptions.max_outputs === 'number' && modelOptions.max_outputs >= 1 ? Math.min(3, Math.floor(modelOptions.max_outputs)) : 0;
+
+  const hasUpstreamNonEmptyText = useMemo(() => workflowInputs.textInputs.some((i) => i.text.trim().length > 0), [workflowInputs.textInputs]);
+  const validationCode = useMemo(() => resolveModel3dValidationErrorCode(viewsState, hasUpstreamNonEmptyText, selectedModel?.options), [hasUpstreamNonEmptyText, selectedModel?.options, viewsState]);
+  const validationErrorMessage = validationCode && VALIDATION_KEYS[validationCode] ? t(VALIDATION_KEYS[validationCode]!) : null;
+
+  useEffect(() => { updateNodeInternals(id); }, [id, viewsState.hasAnyView, data.paramsCollapsed, workflowInputs.textInputs.length, updateNodeInternals]);
+
+  useEffect(() => {
+    const ext = data.prompt ?? '';
+    if (promptCompRef.current.isComposing || ext === promptCompRef.current.committedValue) return;
+    promptCompRef.current = createCompositionInputState(ext);
+    setPromptDraft(promptCompRef.current.draft);
+  }, [data.prompt]);
+
+  useEffect(() => {
+    if (!selectedModel) return;
+    const patch: Partial<Model3dGenNodeData> = {};
+    if (data.model !== selectedModel.id) patch.model = selectedModel.id;
+    const cur = data.params ?? DEFAULT_MODEL3D_PARAMS;
+    if ((Object.keys(normalizedParams) as Array<keyof Model3dParams>).some((k) => !Object.is(cur[k], normalizedParams[k]))) {
+      patch.params = normalizedParams;
+    }
+    if (data.outputCount !== outputCount) patch.outputCount = outputCount;
+    if (data.style && !styleOptions.includes(data.style)) patch.style = null;
+    if (Object.keys(patch).length > 0) updateNodeDataWithoutHistory(id, patch);
+  }, [data.model, data.outputCount, data.params, data.style, id, normalizedParams, outputCount, selectedModel, styleOptions, updateNodeDataWithoutHistory]);
+
+  const filledSig = viewsState.filledViews.join(',');
+  useEffect(() => { setSubmitError(null); }, [promptDraft, workflowInputs.effectivePrompt, filledSig, data.model, data.params]);
+
+  const applyPromptTransition = useCallback((tr: ReturnType<typeof updateCompositionInputDraft>) => {
+    promptCompRef.current = tr.state;
+    setPromptDraft(tr.state.draft);
+    if (tr.committedValue !== null && !promptCompRef.current.isComposing) {
+      updateNodeDataCoalesced(id, { prompt: tr.committedValue }, 'model3d-prompt');
+    }
+  }, [id, updateNodeDataCoalesced]);
+
+  const handleLocate = useCallback((nodeId: string) => {
+    void locateReferencedNode(nodeId, { setSelectedNode, getInternalNode: reactFlow.getInternalNode, getViewport: reactFlow.getViewport, setCenter: reactFlow.setCenter });
+  }, [reactFlow, setSelectedNode]);
+
+  const handleParamsChange = useCallback((patch: Partial<Model3dParams>) => {
+    updateNodeData(id, { params: normalizeModel3dParamsForOptions({ ...normalizedParams, ...patch }, modelOptions) });
+  }, [id, modelOptions, normalizedParams, updateNodeData]);
+
+  const handleLocalFileChange = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    const slot = pendingUploadSlotRef.current;
+    event.target.value = '';
+    pendingUploadSlotRef.current = null;
+    if (!file || !slot || !file.type.startsWith('image/')) return;
+    try {
+      const prepared = await prepareNodeImageFromFile(file, CANVAS_IMAGE_PREVIEW_MAX_DIMENSION, getCurrentProject()?.id);
+      createUploadNodeForModel3dView(id, slot, {
+        ...prepared, sourceFileName: file.name, ...(useUploadFilenameAsNodeTitle ? { displayName: file.name } : {}),
+      });
+    } catch (error) {
+      logger.error('[Model3DGenNode] local upload failed', error);
+      setSubmitError(t('managed.error.unknown'));
+    }
+  }, [getCurrentProject, id, t, useUploadFilenameAsNodeTitle]);
+
+  const handleGenerate = useCallback(async () => {
+    if (!selectedModel || validationErrorMessage || submissionInFlightRef.current) return;
+    submissionInFlightRef.current = true;
+    setIsSubmitting(true);
+    setSubmitError(null);
+    try {
+      const result = await runModel3dGenerationNode(id, { t, onResultNodesCreated: revealGeneratedResults });
+      if (result.partialErrorMessage) setSubmitError(result.partialErrorMessage);
+    } catch (error) {
+      setSubmitError(formatModel3dRunErrorMessage(t, error));
+    } finally {
+      submissionInFlightRef.current = false;
+      setIsSubmitting(false);
+    }
+  }, [id, revealGeneratedResults, selectedModel, t, validationErrorMessage]);
+
+  const handlePromptKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void handleGenerate(); }
+  };
+
+  const activeError = validationErrorMessage ?? submitError;
+  const modelDropdownOptions = useMemo(() => model3dModels.map((m) => ({ value: m.id, label: m.displayName })), [model3dModels]);
+  const countDropdownOptions = useMemo(
+    () => Array.from({ length: maxOutputs }, (_, i) => ({ value: String(i + 1), label: t('model3d.outputCountOption', { count: i + 1 }) })),
+    [maxOutputs, t]
+  );
+
+  return (
+    <div
+      className={`group relative flex w-[560px] flex-col gap-2 overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/90 p-2 transition-colors duration-150 ${resolveNodeSurfaceStateClass(selected)}`}
+      onClick={() => setSelectedNode(id)}
+    >
+      <Handle type="target" id="target" position={Position.Left} />
+      <Handle type="source" id="source" position={Position.Right} />
+      <input ref={fileInputRef} type="file" accept="image/*" className="nodrag nowheel hidden" onChange={(e) => { void handleLocalFileChange(e); }} />
+
+      <Model3DViewStrip
+        bindings={viewsState.bindings} frontMissingError={viewsState.frontMissingError}
+        canvasImageCandidates={canvasImageCandidates} onLocateSource={handleLocate}
+        onRemoveSlot={(slot) => { disconnectModel3dViewSlot(id, slot); }}
+        onSwapSlots={(from, to) => { swapModel3dViewSlots(id, from, to); }}
+        onPickFromCanvas={(slot, sourceNodeId) => { connectImageToModel3dView(sourceNodeId, id, slot); }}
+        onLocalUpload={(slot) => { pendingUploadSlotRef.current = slot; fileInputRef.current?.click(); }}
+      />
+
+      {workflowInputs.textInputs.length > 0 && (
+        <TextGenerationUpstreamContext
+          textInputs={workflowInputs.textInputs} imageInputs={EMPTY_IMAGE_INPUTS}
+          textContextHeight={workflowInputs.textInputs.length === 1 ? 64 : 88} referenceImagesHeight={0}
+          onLocate={handleLocate} onDisconnect={deleteEdge} onInsertReference={NOOP}
+          onReorder={(kind, dragged, target) => { reorderNodeInput(id, kind, dragged, target); }}
+        />
+      )}
+
+      {!viewsState.hasAnyView && (
+        <>
+          <section className="min-w-0 shrink-0">
+            <div className="mb-1 text-[10px] font-medium text-text-muted">{t('model3d.prompt.label')}</div>
+            <div className="nodrag nowheel rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]">
+              <textarea
+                rows={3} aria-label={t('model3d.prompt.label')} value={promptDraft} placeholder={t('model3d.prompt.placeholder')}
+                onClick={(e) => e.stopPropagation()} onKeyDown={handlePromptKeyDown}
+                onCompositionStart={() => { promptCompRef.current = beginCompositionInput(promptCompRef.current); }}
+                onCompositionEnd={(e) => applyPromptTransition(completeCompositionInput(promptCompRef.current, e.currentTarget.value))}
+                onBlur={(e) => applyPromptTransition(commitCompositionInputOnBlur(promptCompRef.current, e.currentTarget.value))}
+                onChange={(e) => applyPromptTransition(updateCompositionInputDraft(promptCompRef.current, e.target.value, Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing)))}
+                className="nodrag nowheel ui-scrollbar-y block w-full resize-none bg-transparent px-2.5 py-2 text-xs leading-5 text-text-dark outline-none placeholder:text-text-muted/70"
+              />
+            </div>
+          </section>
+
+          {styleOptions.length > 0 && (
+            <section className="flex items-center justify-between gap-3">
+              <span className="shrink-0 text-[11px] text-text-muted">{t('model3d.style.label')}</span>
+              <div role="radiogroup" aria-label={t('model3d.style.label')} className={`flex-1 ${MODEL3D_SEGMENTED_GROUP_CLASS}`}>
+                <button
+                  type="button" role="radio" aria-checked={data.style === null}
+                  onClick={(e) => { e.stopPropagation(); updateNodeData(id, { style: null }); }}
+                  className={`nodrag nowheel h-6 min-w-0 flex-1 rounded-[7px] text-[11px] font-medium transition-colors ${data.style === null ? MODEL3D_OPTION_ACTIVE_CLASS : MODEL3D_OPTION_IDLE_CLASS}`}
+                >
+                  {t('model3d.style.none')}
+                </button>
+                {styleOptions.map((styleKey) => (
+                  <button
+                    key={styleKey} type="button" role="radio" aria-checked={data.style === styleKey}
+                    onClick={(e) => { e.stopPropagation(); updateNodeData(id, { style: styleKey }); }}
+                    className={`nodrag nowheel h-6 min-w-0 flex-1 truncate rounded-[7px] px-1 text-[11px] font-medium transition-colors ${data.style === styleKey ? MODEL3D_OPTION_ACTIVE_CLASS : MODEL3D_OPTION_IDLE_CLASS}`}
+                  >
+                    {KNOWN_STYLE_KEYS[styleKey] ? t(KNOWN_STYLE_KEYS[styleKey]) : styleKey}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </>
+      )}
+
+      <Model3DParamsGrid
+        params={normalizedParams} options={modelOptions} isMultiview={viewsState.hasFrontView && viewsState.hasOtherView}
+        collapsed={Boolean(data.paramsCollapsed)}
+        onToggleCollapse={() => updateNodeData(id, { paramsCollapsed: !data.paramsCollapsed })}
+        onChange={handleParamsChange}
+      />
+
+      <div className={`${NODE_CONTROL_FOOTER_CLASS} gap-1`}>
+        {selectedModel ? (
+          <Model3DCompactDropdown
+            ariaLabel={t('model3d.selectModel')} value={selectedModel.id} options={modelDropdownOptions} mono width={184}
+            onChange={(nextId) => {
+              const nextModel = model3dModels.find((m) => m.id === nextId);
+              if (!nextModel) return;
+              updateNodeData(id, {
+                model: nextModel.id,
+                params: normalizeModel3dParamsForOptions(normalizedParams, nextModel.options),
+                outputCount: normalizeModel3dOutputCount(outputCount, nextModel.options),
+                style: data.style && nextModel.options.styles?.includes(data.style) ? data.style : null,
+              });
+            }}
+          />
+        ) : (
+          <UiButton type="button" variant="muted" size="sm" disabled className={`nodrag nowheel shrink-0 ${NODE_CONTROL_CHIP_CLASS}`}>
+            {t('model3d.noModel')}
+          </UiButton>
+        )}
+
+        {maxOutputs > 0 && (
+          <Model3DCompactDropdown
+            ariaLabel={t('model3d.outputCountLabel')} value={String(outputCount)} options={countDropdownOptions} width={108}
+            onChange={(v) => { const n = Number(v); if (n === 1 || n === 2 || n === 3) updateNodeData(id, { outputCount: n as Model3dOutputCount }); }}
+          />
+        )}
+
+        <div className="ml-auto" />
+        <UiButton
+          type="button" variant="primary" disabled={!selectedModel || Boolean(validationErrorMessage) || isSubmitting} aria-busy={isSubmitting}
+          className={`nodrag nowheel min-w-[88px] shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
+          onClick={(e) => { e.stopPropagation(); void handleGenerate(); }}
+        >
+          {isSubmitting ? <Loader2 className={`${NODE_CONTROL_ICON_CLASS} animate-spin`} strokeWidth={2.8} /> : <Sparkles className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />}
+          {isSubmitting ? t('model3d.submitting') : t('canvas.generate')}
+        </UiButton>
+      </div>
+
+      {activeError && <NodeInlineError message={activeError} />}
+    </div>
+  );
+});
+
+Model3DGenNode.displayName = 'Model3DGenNode';

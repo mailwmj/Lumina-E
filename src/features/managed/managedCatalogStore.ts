@@ -73,3 +73,16 @@ export const useManagedCatalogStore = create<ManagedCatalogState>((set, get) => 
     set({ models: [], loading: false, error: null });
   },
 }));
+
+export {
+  extractModel3dOptions,
+  listManagedImageMattingModels,
+  listManagedModel3dModels,
+  listManagedModel3dSplitModels,
+  mapManagedModelToModel3dDefinition,
+  resolveManagedModel3dModel,
+  resolveManagedModel3dSplitModel,
+  type ImageMattingModelDefinition,
+  type Model3dModelDefinition,
+  type Model3dSplitModelDefinition,
+} from './managedModelMapping';

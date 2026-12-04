@@ -3,6 +3,8 @@ import {
   CANVAS_NODE_TYPES,
   DEFAULT_ASPECT_RATIO,
   DEFAULT_IMAGE_OUTPUT_COUNT,
+  DEFAULT_MODEL3D_OUTPUT_COUNT,
+  DEFAULT_MODEL3D_PARAMS,
   type ImageSize,
   type CanvasNodeData,
   type CanvasDataType,
@@ -11,6 +13,9 @@ import {
   type ExportVideoNodeData,
   type GroupNodeData,
   type ImageEditNodeData,
+  type Model3dGenNodeData,
+  type Model3dResultNodeData,
+  type Model3dSplitNodeData,
   type AudioUploadRefNodeData,
   type VideoUploadRefNodeData,
   type SD2VideoGenNodeData,
@@ -24,7 +29,7 @@ import {
 import { DEFAULT_NODE_DISPLAY_NAME } from './nodeDisplay';
 import { DEFAULT_IMAGE_MODEL_ID } from '../models';
 
-export type MenuIconKey = 'upload' | 'sparkles' | 'layout' | 'text' | 'video';
+export type MenuIconKey = 'upload' | 'sparkles' | 'layout' | 'text' | 'video' | 'cube' | 'blocks';
 
 export interface CanvasNodeCapabilities {
   toolbar: boolean;
@@ -837,6 +842,127 @@ const sd2VideoGenNodeDefinition: CanvasNodeDefinition<SD2VideoGenNodeData> = {
   }),
 };
 
+const model3dGenNodeDefinition: CanvasNodeDefinition<Model3dGenNodeData> = {
+  type: CANVAS_NODE_TYPES.model3dGen,
+  menuLabelKey: 'model3d.menu.model3dGen',
+  menuIcon: 'cube',
+  visibleInMenu: true,
+  capabilities: {
+    toolbar: false,
+    promptInput: false,
+  },
+  agent: {
+    creatable: false,
+    readableFields: ['displayName', 'prompt', 'style', 'model', 'params', 'outputCount', 'paramsCollapsed'],
+    writableFields: [],
+  },
+  connectivity: {
+    sourceHandle: true,
+    targetHandle: true,
+    sourceDataTypes: ['model3d'],
+    targetDataTypes: ['image', 'text'],
+    targetInputLimits: { image: 8 },
+    connectMenu: {
+      fromSource: true,
+      fromTarget: false,
+    },
+  },
+  createDefaultData: () => ({
+    displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.model3dGen],
+    prompt: '',
+    style: null,
+    model: '',
+    params: { ...DEFAULT_MODEL3D_PARAMS },
+    outputCount: DEFAULT_MODEL3D_OUTPUT_COUNT,
+    paramsCollapsed: false,
+  }),
+};
+
+const model3dResultNodeDefinition: CanvasNodeDefinition<Model3dResultNodeData> = {
+  type: CANVAS_NODE_TYPES.model3dResult,
+  menuLabelKey: 'model3d.menu.model3dResult',
+  menuIcon: 'cube',
+  visibleInMenu: false,
+  capabilities: {
+    toolbar: true,
+    promptInput: false,
+  },
+  agent: {
+    creatable: false,
+    readableFields: [
+      'displayName',
+      'resultKind',
+      'requestedModelFormat',
+      'faceCount',
+      'completedAt',
+      'isGenerating',
+      'generationStartedAt',
+      'generationError',
+      'generationRecoveryState',
+    ],
+    writableFields: ['displayName'],
+  },
+  connectivity: {
+    sourceHandle: true,
+    targetHandle: true,
+    sourceDataTypes: ['model3d'],
+    targetDataTypes: ['model3d'],
+    connectMenu: {
+      fromSource: false,
+      fromTarget: false,
+    },
+  },
+  createDefaultData: () => ({
+    displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.model3dResult],
+    resultKind: 'model',
+    previewImageUrl: null,
+    modelUrl: null,
+    extraFiles: [],
+    parts: null,
+    requestedModelFormat: null,
+    faceCount: null,
+    relayJobId: null,
+    completedAt: null,
+    isGenerating: false,
+    generationStartedAt: null,
+    generationError: null,
+    generationErrorCode: null,
+    generationErrorRetryable: null,
+    generationRecoveryState: null,
+  }),
+};
+
+const model3dSplitNodeDefinition: CanvasNodeDefinition<Model3dSplitNodeData> = {
+  type: CANVAS_NODE_TYPES.model3dSplit,
+  menuLabelKey: 'model3d.menu.model3dSplit',
+  menuIcon: 'blocks',
+  visibleInMenu: true,
+  capabilities: {
+    toolbar: false,
+    promptInput: false,
+  },
+  agent: {
+    creatable: false,
+    readableFields: ['displayName', 'model'],
+    writableFields: [],
+  },
+  connectivity: {
+    sourceHandle: true,
+    targetHandle: true,
+    sourceDataTypes: ['model3d'],
+    targetDataTypes: ['model3d'],
+    targetInputLimits: { model3d: 1 },
+    connectMenu: {
+      fromSource: true,
+      fromTarget: false,
+    },
+  },
+  createDefaultData: () => ({
+    displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.model3dSplit],
+    model: '',
+  }),
+};
+
 export const canvasNodeDefinitions: Record<CanvasNodeType, CanvasNodeDefinition> = {
   [CANVAS_NODE_TYPES.upload]: uploadNodeDefinition,
   [CANVAS_NODE_TYPES.imageEdit]: imageEditNodeDefinition,
@@ -846,6 +972,9 @@ export const canvasNodeDefinitions: Record<CanvasNodeType, CanvasNodeDefinition>
   [CANVAS_NODE_TYPES.group]: groupNodeDefinition,
   [CANVAS_NODE_TYPES.storyboardSplit]: storyboardSplitDefinition,
   [CANVAS_NODE_TYPES.storyboardGen]: storyboardGenNodeDefinition,
+  [CANVAS_NODE_TYPES.model3dGen]: model3dGenNodeDefinition,
+  [CANVAS_NODE_TYPES.model3dResult]: model3dResultNodeDefinition,
+  [CANVAS_NODE_TYPES.model3dSplit]: model3dSplitNodeDefinition,
   [CANVAS_NODE_TYPES.videoFrame]: videoFrameNodeDefinition,
   [CANVAS_NODE_TYPES.videoSingle]: videoSingleNodeDefinition,
   [CANVAS_NODE_TYPES.autoVideo]: autoVideoNodeDefinition,
@@ -865,6 +994,8 @@ const menuNodeTypeOrder = [
   CANVAS_NODE_TYPES.videoUpload,
   CANVAS_NODE_TYPES.audioUpload,
   CANVAS_NODE_TYPES.storyboardGen,
+  CANVAS_NODE_TYPES.model3dGen,
+  CANVAS_NODE_TYPES.model3dSplit,
   CANVAS_NODE_TYPES.textAnnotation,
 ] as const satisfies readonly CanvasNodeType[];
 

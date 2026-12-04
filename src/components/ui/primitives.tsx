@@ -56,6 +56,23 @@ interface UiCheckboxProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 
   onCheckedChange?: (checked: boolean) => void;
 }
 
+export interface UiSwitchProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onChange'> {
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  ariaLabel: string;
+}
+
+export interface UiSliderProps {
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (value: number) => void;
+  ariaLabel: string;
+  disabled?: boolean;
+  className?: string;
+}
+
 interface UiSelectProps extends SelectHTMLAttributes<HTMLSelectElement> {
   menuMinWidth?: number;
   compact?: boolean;
@@ -214,6 +231,82 @@ export const UiCheckbox = forwardRef<HTMLButtonElement, UiCheckboxProps>(
 );
 
 UiCheckbox.displayName = 'UiCheckbox';
+
+export const UiSwitch = forwardRef<HTMLButtonElement, UiSwitchProps>(
+  ({ className = '', checked, onCheckedChange, ariaLabel, disabled = false, onClick, ...props }, ref) => (
+    <button
+      ref={ref}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick?.(event);
+        if (!event.defaultPrevented && !disabled) {
+          onCheckedChange(!checked);
+        }
+      }}
+      className={`nodrag nowheel relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45 disabled:cursor-not-allowed disabled:opacity-50 ${
+        checked
+          ? 'border-accent/70 bg-accent/25'
+          : 'border-[var(--ui-border-strong)] bg-[var(--ui-surface-field)] hover:border-text-muted/60'
+      } ${className}`}
+      {...props}
+    >
+      <span
+        className={`pointer-events-none block h-3 w-3 rounded-full transition-transform duration-150 ${
+          checked
+            ? 'translate-x-[15px] bg-accent ring-1 ring-black/20'
+            : 'translate-x-[2px] bg-text-muted/80'
+        }`}
+      />
+    </button>
+  )
+);
+
+UiSwitch.displayName = 'UiSwitch';
+
+export function UiSlider({
+  value,
+  min,
+  max,
+  step,
+  onChange,
+  ariaLabel,
+  disabled = false,
+  className = '',
+}: UiSliderProps) {
+  const ratio = max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
+  const pct = `${(ratio * 100).toFixed(2)}%`;
+  return (
+    <div
+      className={`nodrag nowheel relative flex h-5 flex-1 items-center ${disabled ? 'opacity-50' : ''} ${className}`}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <div className="relative h-1 w-full rounded-full bg-[var(--ui-border-strong)]">
+        <div className="absolute left-0 top-0 h-full rounded-full bg-accent" style={{ width: pct }} />
+      </div>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px] border-accent bg-[var(--surface)] shadow-sm"
+        style={{ left: pct }}
+      />
+      <input
+        type="range"
+        aria-label={ariaLabel}
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(Number(event.target.value))}
+        className="nodrag nowheel absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+      />
+    </div>
+  );
+}
 
 export function UiSelect({ className = '', children, menuMinWidth, compact = false, ...props }: UiSelectProps) {
   const {

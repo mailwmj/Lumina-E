@@ -3,6 +3,10 @@ import { CanvasImageClipboardSession, isCanvasTypingTarget } from './application
 import { registerCanvasPersistFlush } from './application/canvasPersistFlush';
 import { isGenerationJobCurrent } from './application/generationJobGuard';
 import { pollExportImageGenerationJob } from './application/imageGenerationPoll';
+import {
+  pollModel3dResultJob,
+  sanitizeDuplicatedModel3dNodeData,
+} from './application/model3dGenerationRun';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import {
   useState,
@@ -670,6 +674,41 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     nodes,
     t,
   ]);
+
+  useEffect(() => {
+    const pendingModel3dNodes = nodes.filter((node) => {
+      if (node.type !== CANVAS_NODE_TYPES.model3dResult) {
+        return false;
+      }
+      const data = node.data as Record<string, unknown>;
+      return (
+        data.isGenerating === true
+        && typeof data.relayJobId === 'string'
+        && data.relayJobId.length > 0
+        && data.generationRecoveryState !== 'attention_required'
+      );
+    });
+
+    for (const pendingNode of pendingModel3dNodes) {
+      if (activeGenerationPollNodeIdsRef.current.has(pendingNode.id)) {
+        continue;
+      }
+      activeGenerationPollNodeIdsRef.current.add(pendingNode.id);
+
+      void (async () => {
+        try {
+          await pollModel3dResultJob({
+            nodeId: pendingNode.id,
+            t,
+            isMounted: () => isCanvasMountedRef.current,
+            pollIntervalMs: GENERATION_JOB_POLL_INTERVAL_MS,
+          });
+        } finally {
+          activeGenerationPollNodeIdsRef.current.delete(pendingNode.id);
+        }
+      })();
+    }
+  }, [nodes, t]);
 
   // Polling for export video nodes (retained hidden for phase 2)
   useEffect(() => {
@@ -1834,7 +1873,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         const idMap = new Map<string, string>();
         const sizeMap = new Map<string, { width: number; height: number }>();
         for (const sourceNode of sourceNodes) {
-          const data = cloneNodeData(sourceNode.data);
+          let data = cloneNodeData(sourceNode.data);
+          if (sourceNode.type === CANVAS_NODE_TYPES.model3dResult) {
+            data = sanitizeDuplicatedModel3dNodeData(data as Record<string, unknown>) as typeof data;
+          }
           if ('isGenerating' in (data as Record<string, unknown>)) {
             (data as { isGenerating?: boolean }).isGenerating = false;
           }

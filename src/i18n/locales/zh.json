@@ -921,5 +921,106 @@
       "wrong_password": "当前密码错误",
       "unknown": "操作失败，请稍后重试"
     }
+  },
+  "model3d": {
+    "menu": {
+      "model3dGen": "3D 模型",
+      "model3dResult": "3D 结果",
+      "model3dSplit": "3D 组件拆分"
+    },
+    "view": {
+      "front": "正视",
+      "back": "后视",
+      "left": "左视",
+      "right": "右视",
+      "left_front": "左前",
+      "right_front": "右前",
+      "top": "顶视",
+      "bottom": "底视"
+    },
+    "views": {
+      "title": "视图",
+      "removeBackground": "去除背景",
+      "backgroundRemoved": "背景已去除",
+      "opaqueWarning": "背景会被生成为模型的一部分",
+      "locate": "定位",
+      "remove": "移除",
+      "pickFromCanvas": "从画布选择",
+      "localUpload": "本地上传",
+      "pickCanvasTitle": "选择画布图片",
+      "noCanvasImages": "画布上还没有可用图片"
+    },
+    "prompt": {
+      "label": "提示词",
+      "placeholder": "描述想要生成的 3D 角色、道具或产品外观、材质与比例…"
+    },
+    "style": {
+      "label": "风格",
+      "none": "无",
+      "qinghuaci": "青花瓷",
+      "china_style": "中国风",
+      "sculpture": "雕塑",
+      "cartoon": "卡通",
+      "cyberpunk": "赛博朋克"
+    },
+    "params": {
+      "title": "参数",
+      "generateType": "任务类型",
+      "generateTypeTextured": "几何纹理",
+      "generateTypeGeometry": "白模",
+      "faceCount": "目标面数",
+      "faceCountInput": "目标面数数值",
+      "faceCountUnit": "{{count}} 面",
+      "faceStrict": "严格面数",
+      "faceStrictHint": "严格贴近目标面数输出，关闭时模型会在允许范围内自动优化拓扑。",
+      "pbr": "PBR 贴图",
+      "pbrShort": "PBR",
+      "texResolution": "纹理分辨率",
+      "seamless": "减少接缝",
+      "seamlessHint": "优化 UV 展开与接缝过渡，减少贴图拼接处的可见裂纹。",
+      "keepLighting": "保留原图光照",
+      "keepLightingHint": "将参考图中的光影烘焙进纹理贴图；关闭时输出更均匀的漫反射贴图。",
+      "aoStrength": "环境光遮蔽",
+      "aoStrengthInput": "环境光遮蔽数值",
+      "aoStrengthHint": "控制缝隙与转角处的阴影深度（0.00–1.00），仅在多视图模式下生效。",
+      "texFormat": "贴图格式",
+      "modelFormat": "模型格式"
+    },
+    "selectModel": "选择 3D 模型",
+    "noModel": "暂无可用 3D 模型",
+    "outputCountLabel": "选择生成数量",
+    "outputCountOption_one": "{{count}} 个",
+    "outputCountOption_other": "{{count}} 个",
+    "submitting": "提交中",
+    "result": {
+      "title": "3D 结果",
+      "badge": "3D",
+      "generatingModel": "正在生成 3D 模型…",
+      "generatingParts": "正在拆分组件…",
+      "failed": "生成失败",
+      "readyNoPreview": "3D 模型已就绪",
+      "partsReadyNoPreview_one": "已拆分为 {{count}} 个部件",
+      "partsReadyNoPreview_other": "已拆分为 {{count}} 个部件",
+      "partCount_one": "{{count}} 个部件",
+      "partCount_other": "{{count}} 个部件",
+      "faceCountMeta": "{{count}} 面"
+    },
+    "split": {
+      "title": "3D 组件拆分",
+      "selectModel": "选择拆分模型",
+      "noModel": "暂无拆分模型",
+      "action": "拆分"
+    },
+    "error": {
+      "modelRequired": "暂无可用的 3D 模型，请联系管理员配置。",
+      "textAndImageConflict": "图片与上游文本不能同时使用，请断开图片或清空上游文本。",
+      "frontViewRequired": "多视图模式必须提供正视图，请先补充正视图后再生成。",
+      "viewImageUnavailable": "部分已连线的视角图片尚未就绪，请等待完成或更换图片。",
+      "promptRequired": "请输入 3D 模型描述或连线参考图后再生成。",
+      "textInputUnsupported": "当前模型不支持文生 3D，请连线参考图。",
+      "imageInputUnsupported": "当前模型不支持单图生 3D。",
+      "multiviewUnsupported": "当前模型不支持多视图输入。",
+      "retrySourceMissing": "上游 3D 生成节点已删除或断开，无法重试。"
+    }
   }
 }

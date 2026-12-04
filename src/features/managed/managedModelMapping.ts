@@ -1,10 +1,134 @@
-import type { PublicModel } from '@/commands/managed';
+import type { PublicModel, PublicModel3dOptions, PublicModelOptions } from '@/commands/managed';
 import type { ImageModelDefinition } from '@/features/canvas/models/types';
 
 export const MANAGED_PROVIDER_ID = 'managed';
 
 const FALLBACK_ASPECT_RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'] as const;
 const FALLBACK_RESOLUTIONS = ['1K', '2K', '4K'] as const;
+
+export interface Model3dModelDefinition {
+  id: string;
+  displayName: string;
+  capability: 'model3d';
+  options: Partial<PublicModel3dOptions>;
+}
+
+export interface Model3dSplitModelDefinition {
+  id: string;
+  displayName: string;
+  capability: 'model3d_split';
+}
+
+export interface ImageMattingModelDefinition {
+  id: string;
+  displayName: string;
+  capability: 'image_matting';
+}
+
+function asStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+}
+
+export function extractModel3dOptions(
+  options: PublicModelOptions | null | undefined
+): Partial<PublicModel3dOptions> {
+  if (!options || typeof options !== 'object') {
+    return {};
+  }
+  const raw = options as Record<string, unknown>;
+  const extracted: Partial<PublicModel3dOptions> = {};
+
+  const inputs = asStringArray(raw.inputs)?.filter(
+    (v): v is 'text' | 'image' | 'multiview' => v === 'text' || v === 'image' || v === 'multiview'
+  );
+  if (inputs !== undefined) extracted.inputs = inputs;
+
+  const generateTypes = asStringArray(raw.generate_types)?.filter(
+    (v): v is 'textured' | 'geometry' => v === 'textured' || v === 'geometry'
+  );
+  if (generateTypes !== undefined) extracted.generate_types = generateTypes;
+
+  if (raw.face_count && typeof raw.face_count === 'object') {
+    const fc = raw.face_count as Record<string, unknown>;
+    if (
+      typeof fc.min === 'number' && Number.isFinite(fc.min)
+      && typeof fc.max === 'number' && Number.isFinite(fc.max)
+      && fc.max >= fc.min
+    ) {
+      const defaultVal = typeof fc.default === 'number' && Number.isFinite(fc.default)
+        ? Math.min(fc.max, Math.max(fc.min, fc.default))
+        : fc.min;
+      extracted.face_count = { min: fc.min, max: fc.max, default: defaultVal };
+    }
+  }
+
+  const styles = asStringArray(raw.styles);
+  if (styles !== undefined) extracted.styles = styles;
+
+  const texResolutions = asStringArray(raw.tex_resolutions);
+  if (texResolutions !== undefined) extracted.tex_resolutions = texResolutions;
+
+  const texFormats = asStringArray(raw.tex_formats);
+  if (texFormats !== undefined) extracted.tex_formats = texFormats;
+
+  const modelFormats = asStringArray(raw.model_formats);
+  if (modelFormats !== undefined) extracted.model_formats = modelFormats;
+
+  if (typeof raw.max_outputs === 'number' && Number.isFinite(raw.max_outputs)) {
+    extracted.max_outputs = Math.floor(raw.max_outputs);
+  }
+
+  return extracted;
+}
+
+export function mapManagedModelToModel3dDefinition(model: PublicModel): Model3dModelDefinition {
+  return {
+    id: model.public_model_id,
+    displayName: model.display_name,
+    capability: 'model3d',
+    options: extractModel3dOptions(model.options),
+  };
+}
+
+function listManagedByCapability<T>(
+  models: readonly PublicModel[],
+  capability: PublicModel['capability'],
+  mapItem: (model: PublicModel) => T
+): T[] {
+  const seen = new Set<string>();
+  const list: T[] = [];
+  for (const model of models) {
+    if (model.capability !== capability || seen.has(model.public_model_id)) continue;
+    seen.add(model.public_model_id);
+    list.push(mapItem(model));
+  }
+  return list;
+}
+
+function resolveById<T extends { id: string }>(list: readonly T[], requestedId?: string | null): T | null {
+  if (list.length === 0) return null;
+  return (requestedId ? list.find((item) => item.id === requestedId) : undefined) ?? list[0] ?? null;
+}
+
+export const listManagedModel3dModels = (models: readonly PublicModel[]): Model3dModelDefinition[] =>
+  listManagedByCapability(models, 'model3d', mapManagedModelToModel3dDefinition);
+
+export const listManagedModel3dSplitModels = (models: readonly PublicModel[]): Model3dSplitModelDefinition[] =>
+  listManagedByCapability(models, 'model3d_split', (m) => ({ id: m.public_model_id, displayName: m.display_name, capability: 'model3d_split' }));
+
+export const listManagedImageMattingModels = (models: readonly PublicModel[]): ImageMattingModelDefinition[] =>
+  listManagedByCapability(models, 'image_matting', (m) => ({ id: m.public_model_id, displayName: m.display_name, capability: 'image_matting' }));
+
+export const resolveManagedModel3dModel = (
+  models: readonly PublicModel[],
+  requestedModelId?: string | null
+): Model3dModelDefinition | null => resolveById(listManagedModel3dModels(models), requestedModelId);
+
+export const resolveManagedModel3dSplitModel = (
+  models: readonly PublicModel[],
+  requestedModelId?: string | null
+): Model3dSplitModelDefinition | null => resolveById(listManagedModel3dSplitModels(models), requestedModelId);
 
 export function mapManagedModelToImageDefinition(model: PublicModel): ImageModelDefinition {
   const rawAspectRatios =

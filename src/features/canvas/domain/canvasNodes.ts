@@ -1,5 +1,8 @@
 import type { Edge, Node, XYPosition } from '@xyflow/react';
+import type { View3d } from '@/commands/relay';
 import type { TextReasoningEffort } from '@/features/canvas/models/types';
+
+export type { View3d };
 
 export const CANVAS_NODE_TYPES = {
   upload: 'uploadNode',
@@ -10,6 +13,9 @@ export const CANVAS_NODE_TYPES = {
   group: 'groupNode',
   storyboardSplit: 'storyboardNode',
   storyboardGen: 'storyboardGenNode',
+  model3dGen: 'model3dGenNode',
+  model3dResult: 'model3dResultNode',
+  model3dSplit: 'model3dSplitNode',
   videoFrame: 'videoFrameNode',
   videoSingle: 'videoSingleNode',
   autoVideo: 'autoVideoNode',
@@ -35,6 +41,13 @@ export const VIDEO_RESULT_NODE_DEFAULT_WIDTH = 560;
 export const VIDEO_RESULT_NODE_DEFAULT_HEIGHT = 400;
 export const VIDEO_RESULT_NODE_MIN_WIDTH = 320;
 export const VIDEO_RESULT_NODE_MIN_HEIGHT = 240;
+export const MODEL3D_RESULT_NODE_DEFAULT_WIDTH = 264;
+export const MODEL3D_RESULT_NODE_DEFAULT_HEIGHT = 264;
+export const MODEL3D_RESULT_NODE_MIN_WIDTH = 168;
+export const MODEL3D_RESULT_NODE_MIN_HEIGHT = 168;
+export const MODEL3D_OUTPUT_COUNTS = [1, 2, 3] as const;
+export type Model3dOutputCount = (typeof MODEL3D_OUTPUT_COUNTS)[number];
+export const DEFAULT_MODEL3D_OUTPUT_COUNT: Model3dOutputCount = 1;
 
 export const IMAGE_SIZES = ['0.5K', '1K', '2K', '4K'] as const;
 export const IMAGE_OUTPUT_COUNTS = [1, 2, 4] as const;
@@ -338,6 +351,79 @@ export interface SD2VideoGenNodeData extends NodeDisplayData {
   generationError?: string | null;
 }
 
+export interface Model3dParams {
+  generateType: 'textured' | 'geometry';
+  faceCount: number;
+  faceStrict: boolean;
+  pbr: boolean;
+  texResolution: string;
+  texFormat: string;
+  seamless: boolean;
+  keepLighting: boolean;
+  aoStrength: number;
+  modelFormat: string;
+}
+
+export const DEFAULT_MODEL3D_PARAMS: Model3dParams = {
+  generateType: 'textured',
+  faceCount: 500000,
+  faceStrict: false,
+  pbr: false,
+  texResolution: '4k',
+  texFormat: 'png',
+  seamless: false,
+  keepLighting: false,
+  aoStrength: 0,
+  modelFormat: 'glb',
+};
+
+export interface Model3dGenNodeData extends NodeDisplayData {
+  prompt: string;
+  style: string | null;
+  model: string;
+  params: Model3dParams;
+  outputCount: Model3dOutputCount;
+  paramsCollapsed: boolean;
+}
+
+export interface Model3dExtraFile {
+  format: 'obj_zip' | 'fbx' | 'stl' | 'usdz';
+  path: string;
+}
+
+export interface Model3dPartFile {
+  index: number;
+  path: string;
+}
+
+export interface Model3dResultNodeData extends NodeDisplayData {
+  resultKind: 'model' | 'parts';
+  previewImageUrl: string | null;
+  modelUrl: string | null;
+  extraFiles: Model3dExtraFile[];
+  parts: Model3dPartFile[] | null;
+  requestedModelFormat: string | null;
+  faceCount: number | null;
+  relayJobId: string | null;
+  completedAt: number | null;
+  isGenerating: boolean;
+  generationStartedAt: number | null;
+  generationError: string | null;
+  generationErrorCode: string | null;
+  generationErrorRetryable: boolean | null;
+  generationRecoveryState: GenerationRecoveryState | null;
+  generationRetryCount?: number;
+  generationNextRetryAt?: number | null;
+  generationRetryError?: string | null;
+  generationDurationMs?: number;
+  generationDebugContext?: unknown;
+  generationModelName?: string | null;
+}
+
+export interface Model3dSplitNodeData extends NodeDisplayData {
+  model: string;
+}
+
 export type CanvasNodeData =
   | UploadImageNodeData
   | ExportImageNodeData
@@ -347,6 +433,9 @@ export type CanvasNodeData =
   | ImageEditNodeData
   | StoryboardSplitNodeData
   | StoryboardGenNodeData
+  | Model3dGenNodeData
+  | Model3dResultNodeData
+  | Model3dSplitNodeData
   | VideoGenNodeData
   | ExportVideoNodeData
   | AudioUploadRefNodeData
@@ -359,12 +448,14 @@ export interface CanvasWorkflowNode {
   readonly type: CanvasNodeType;
   readonly data: CanvasNodeData;
 }
-export type CanvasDataType = 'text' | 'image' | 'audio' | 'video';
+export type CanvasDataType = 'text' | 'image' | 'audio' | 'video' | 'model3d';
 
 export interface CanvasEdgeData extends Record<string, unknown> {
   valueType?: CanvasDataType;
   /** Order within the target node's independent value-type list. */
   inputOrder?: number;
+  /** 3D view slot bound to an incoming image edge on a model3dGen node. */
+  view3d?: View3d;
 }
 
 export type CanvasEdge = Edge<CanvasEdgeData>;
@@ -467,6 +558,24 @@ export function isExportVideoNode<TNode extends CanvasWorkflowNode>(
   node: TNode | null | undefined
 ): node is CanvasNodeWithData<TNode, ExportVideoNodeData, typeof CANVAS_NODE_TYPES.exportVideo> {
   return node?.type === CANVAS_NODE_TYPES.exportVideo;
+}
+
+export function isModel3dGenNode<TNode extends CanvasWorkflowNode>(
+  node: TNode | null | undefined
+): node is CanvasNodeWithData<TNode, Model3dGenNodeData, typeof CANVAS_NODE_TYPES.model3dGen> {
+  return node?.type === CANVAS_NODE_TYPES.model3dGen;
+}
+
+export function isModel3dResultNode<TNode extends CanvasWorkflowNode>(
+  node: TNode | null | undefined
+): node is CanvasNodeWithData<TNode, Model3dResultNodeData, typeof CANVAS_NODE_TYPES.model3dResult> {
+  return node?.type === CANVAS_NODE_TYPES.model3dResult;
+}
+
+export function isModel3dSplitNode<TNode extends CanvasWorkflowNode>(
+  node: TNode | null | undefined
+): node is CanvasNodeWithData<TNode, Model3dSplitNodeData, typeof CANVAS_NODE_TYPES.model3dSplit> {
+  return node?.type === CANVAS_NODE_TYPES.model3dSplit;
 }
 
 export function nodeHasImage(node: CanvasNode | null | undefined): boolean {
