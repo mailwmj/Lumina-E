@@ -18,6 +18,7 @@ Lumina-E 企业托管版：基于 React + TypeScript + Zustand + `@xyflow/react`
 | 卡片公共条款 | [docs/agents/card-clauses.md](docs/agents/card-clauses.md) | 每张任务卡末尾必附条款 |
 | Issue 与标签约定 | [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md) | GitHub 仓库 `mailwmj/Lumina-E` 操作约定与 [triage-labels.md](docs/agents/triage-labels.md) |
 | 控制面与 MCP 手册 | [docs/admin-guide.md](docs/admin-guide.md)、[docs/agents/external-agent-mcp.md](docs/agents/external-agent-mcp.md) | 管理后台配置步骤、外部 MCP 桥接协议与安全约束 |
+| 控制面跨仓关联（`tranapi`） | `mailwmj/tranapi`（本地同级 `../tranapi`） | 独立维护的控制面服务仓库；接口契约以 `../tranapi/docs/contract.md` 与 `../tranapi/docs/model-profiles.md` 为准 |
 
 ## 全局红线与通用规范
 

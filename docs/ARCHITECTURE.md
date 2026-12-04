@@ -34,7 +34,7 @@ Lumina-E 采用 **Tauri 2（Rust）+ React/TypeScript（WebView）+ SQLite + 本
 ### 3.1 企业托管认证与白标目录
 - **会话与路由只在 Rust 内存**：`ManagedState` 持有 `access_token`、当前目录与上游路由（`base_url`、`api_key`、`upstream_model_id`、`extra_headers`、`request_profile`、`route.revision`）。
 - **加密持久化**：仅 `refresh_token` 与公开账号信息经 AES-256-GCM 写入 `app_data_dir/session.bin`（密钥由本机机器标识 + 固定盐经 HKDF-SHA256 派生）。`epoch` 与 `refresh_gate` 防止登出后并发刷新引发“幽灵复登”。
-- **白标 DTO 与封闭错误**：前端仅见 `PublicSession`、`PublicModel`、`PublicJob` 与封闭枚举 `ManagedErrorCode`。控制面地址由编译期环境变量 `LUMINA_CONTROL_PLANE_URL` 注入（默认 `https://luminae.wmj.lol`）。
+- **白标 DTO 与封闭错误**：前端仅见 `PublicSession`、`PublicModel`、`PublicJob` 与封闭枚举 `ManagedErrorCode`。控制面地址由编译期环境变量 `LUMINA_CONTROL_PLANE_URL` 注入（默认 `https://luminae.wmj.lol`），HTTP 协议与 `request_profile` 字段以关联控制面仓库 `tranapi`（`../tranapi/docs/contract.md` 与 `../tranapi/docs/model-profiles.md`）为准。
 
 ### 3.2 异步生图、续查与结果脱敏
 - **托管异步任务模式**：生图统一经 `submit_generate_image_job` -> `get_generate_image_job` / `retry_generate_image_job` / `cancel_generate_image_job` 执行，由 Rust `ManagedTaskHandle` 关联上游任务。

@@ -22,3 +22,4 @@
 - Issue tracker 与标签文档统一指向 `mailwmj/Lumina-E`；日常进度与交接事实保留在 `docs/agents/tracker.md`。
 - 派工路由更新：独立规划师用 `codex gpt-6.2-sol`（`xhigh`），文案顾问用 `agy gemini-4-hydrogen`（`high`），测试与常驻文书/杂项任务均用 `pi tb-ds/deepseek-flash`（`high`）；移除卡片提交强制 `Co-Authored-By` 要求；简单卡不强制评审（仅中/复杂卡或触及核心安全敏感区时评审）。
 - 安装包构建统一使用 GitHub Actions。
+- `Lumina-E` 与 `tranapi` 保持独立维护（各自拥有完整的 `docs/` 与 `docs/agents/`），同时在 `AGENTS.md`、`SPEC.md`、`ARCHITECTURE.md`、`DISPATCH.md` 与 `tracker.md` 建立双向契约锚点，以 `../tranapi/docs/contract.md` 与 `../tranapi/docs/model-profiles.md` 保证客户端与控制面同步演进。

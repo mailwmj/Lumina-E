@@ -15,11 +15,7 @@
 
 ## 携带的建议（下一张碰到同区域的卡处理）
 
-### tranapi
-- `username` 先 `.max(64)` 再 `.trim().min(1)`（`client.ts:24`、`adminSchemas.ts:77`），避免空白包裹的短名进入 scrypt（B1.1 评审建议 2）。
-- 补测：`PATCH /providers/:id`、`PATCH /models/:id` 危险键 400；`change-password` 超长 `current_password` 400（B1.1 评审建议 3）。
-- revision 规范化对整数键的顺序与契约描述不一致（仅服务端内部、确定性不受影响）；如需严格一致，手写拼接或在契约注明（B1.1 评审建议 1）。
-- 413 响应加 `Connection: close`；补 `/admin/assets/..%2f..%2fsrc/app.ts` 用例；`.refine` 改 v4 `{error}` 写法；后台批量建号接近 64 KB 时给 `payload_too_large` 中文提示（B1.2 评审建议）。
+> 服务端控制面 `tranapi` 的待办与建议已独立维护于关联仓库 `../tranapi/docs/agents/tracker.md`；涉及接口契约或跨端联调时须双向核对。
 
 ### Lumina-E
 - `pre-existing`：Agent 输出部分内容后遇 `rate_limited`，界面提示正确但 logger 无记录（L5 第二轮探针）。

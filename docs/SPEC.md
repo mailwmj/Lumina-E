@@ -44,7 +44,14 @@
 - **模型能力硬约束**：`supports_edit=false` 时拦截参考图生图与批量 AI 补全；`supports_vision=false` 时隐藏 Agent 看图工具；不支持的 `reasoning_effort` 不发送；比例与分辨率下拉严格使用控制面下发选项。
 - **断网与异常可恢复**：生图任务按单图追踪，重启可续查；遇到上游/网络瞬断保留可控重试；若服务端已切换路由或停用模型，续查以 `route_changed` 安全终止且不重复提交计费请求。
 
-## 5. 未决问题（Open Questions）
+## 5. 与控制面 `tranapi` 的跨仓库契约锚点
+
+- Lumina-E（`mailwmj/Lumina-E`）与服务端控制面 `tranapi`（`mailwmj/tranapi`，本地同级 `../tranapi`）独立维护、独立发版，通过以下稳定契约强关联：
+  - 客户端认证与配置接口：`/api/v1/client/auth/*`、`/api/v1/client/runtime-config`（`ttl_seconds = 60`、`route.revision`）、`/api/v1/client/usage/report`（权威定义见 `../tranapi/docs/contract.md`）。
+  - 适配器与请求画像：`adapter_type` 为 `openai_image` | `openai_image_async` | `gemini_image` | `openai_chat`；`request_profile` 字段语义见 `../tranapi/docs/model-profiles.md`。
+  - 任意一侧变更上述契约、错误码或用量结构时，须同步更新另一侧对应文档与测试。
+
+## 6. 未决问题（Open Questions）
 
 | 问题 | 责任方 | 当前状态 |
 |---|---|---|
