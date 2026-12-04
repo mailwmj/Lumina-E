@@ -265,15 +265,27 @@ pub struct FaceCountOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct EmptyModelOptions {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PublicModelOptions {
     Model3d(PublicModel3dOptions),
+    #[serde(deserialize_with = "deserialize_empty_model_options")]
     Empty(EmptyModelOptions),
     Image(PublicImageModelOptions),
+}
+
+fn deserialize_empty_model_options<'de, D>(deserializer: D) -> Result<EmptyModelOptions, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // Without a capability, a nonempty object must still be tried as image options.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+
+    Empty::deserialize(deserializer).map(|_| EmptyModelOptions {})
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -414,18 +426,31 @@ pub struct UsageReportResponse {
     pub rejected: Vec<UsageReportRejectedItem>,
 }
 
+#[derive(Debug)]
+pub(crate) enum RuntimeConfigModelError {
+    InvalidOptions(ModelCapability),
+    InvalidRoute,
+}
+
 impl RuntimeConfigModelWire {
-    pub(crate) fn into_public_and_route(self) -> Result<(PublicModel, Option<Route>), ManagedError> {
-        let unavailable = || ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable);
-        let options = self.options.map(|value| match self.capability {
-            ModelCapability::Model3d => serde_json::from_value(value).map(PublicModelOptions::Model3d),
-            ModelCapability::Model3dSplit | ModelCapability::ImageMatting => {
-                serde_json::from_value(value).map(PublicModelOptions::Empty)
-            }
-            ModelCapability::Image | ModelCapability::Text => {
-                serde_json::from_value(value).map(PublicModelOptions::Image)
-            }
-        }).transpose().map_err(|_| unavailable())?;
+    pub(crate) fn into_public_and_route(
+        self,
+    ) -> Result<(PublicModel, Option<Route>), RuntimeConfigModelError> {
+        let options = self
+            .options
+            .map(|value| match self.capability {
+                ModelCapability::Model3d => {
+                    serde_json::from_value(value).map(PublicModelOptions::Model3d)
+                }
+                ModelCapability::Model3dSplit | ModelCapability::ImageMatting => {
+                    serde_json::from_value(value).map(PublicModelOptions::Empty)
+                }
+                ModelCapability::Image | ModelCapability::Text => {
+                    serde_json::from_value(value).map(PublicModelOptions::Image)
+                }
+            })
+            .transpose()
+            .map_err(|_| RuntimeConfigModelError::InvalidOptions(self.capability))?;
 
         let public_model = PublicModel {
             public_model_id: self.public_model_id,
@@ -444,10 +469,11 @@ impl RuntimeConfigModelWire {
             return Ok((public_model, None));
         }
 
-        let route = self.route.ok_or_else(unavailable)?;
-        let base_url = Url::parse(&route.base_url).map_err(|_| unavailable())?;
+        let route = self.route.ok_or(RuntimeConfigModelError::InvalidRoute)?;
+        let base_url =
+            Url::parse(&route.base_url).map_err(|_| RuntimeConfigModelError::InvalidRoute)?;
         if !matches!(base_url.scheme(), "http" | "https") {
-            return Err(unavailable());
+            return Err(RuntimeConfigModelError::InvalidRoute);
         }
         let route = Route {
             revision: route.revision,
@@ -495,6 +521,20 @@ pub(crate) fn parse_expires_at(value: Option<&serde_json::Value>) -> Option<Date
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untagged_public_image_options_preserve_aspect_ratios() {
+        let options: PublicModelOptions =
+            serde_json::from_value(serde_json::json!({ "aspect_ratios": ["1:1"] })).unwrap();
+
+        assert_eq!(
+            options,
+            PublicModelOptions::Image(PublicImageModelOptions {
+                aspect_ratios: vec!["1:1".to_string()],
+                ..Default::default()
+            })
+        );
+    }
 
     #[test]
     fn public_dtos_and_route_debug_never_expose_secrets_or_upstream_fields() {
