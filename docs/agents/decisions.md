@@ -32,3 +32,4 @@
 - 用户提供的 TokenHub API Key 只放在 `worktrees/Lumina-E/S0/.env.spike`（0600，gitignore），用于上游实测。
 - 正式实现分工：后端（Rust 与 tranapi）`codex gpt-6.2-sol`；前端 `agy gemini-4-neon`；`pi tb-ds/deepseek-flash` 做独立测试与其余杂项（调研、探针、构建、文书）。评审仍用 `agy gemini-4-carbon`；后端敏感区的独立探针由 deepseek 承担（与 Sol 异族）。
 - （2026-12-05）正式实现优先复用 P3D Demo（`card/P3D-node-demo` 的 `prototypes/model3d/`）的组件与样式，避免重写浪费；质量优先，复用到什么程度由 lead 决定。用户已确认 Demo 交互方向（生成进度在产物节点、拆分节点不重复显示预览、下载沿用图片下载结构加格式选择）。
+- （2026-12-05）用户授权：3D 功能完成后，tranapi 部署到东京 VPS、Lumina-E 发版并由 GitHub Actions 打包，两者都发布，不再逐次询问。计划评审用 `antigravity gemini-4-neon`。任一模型额度不足（agy、codex 等）时由 `pi tb-ds/deepseek-flash` 兜底。

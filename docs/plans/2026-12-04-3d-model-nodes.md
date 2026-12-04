@@ -96,27 +96,67 @@
 
 ## 5. 模块与接口
 
-### 5.1 tranapi（跨仓；按其 DISPATCH 派工；部署先问用户）
+### 5.1 tranapi 中转契约（单向门；定稿后写入 `../tranapi/docs/contract.md` §1.7 与 `model-profiles.md`）
 
-- capability 增 `model3d`、`model3d_split`、`image_matting`（去背景）；服务端适配器（名称不含供应商字样）调用 TokenHub。
-- 客户端接口（草案，契约最终以 `../tranapi/docs/contract.md` 为准）：
-  - `POST /api/v1/client/model3d/jobs`：`{ public_model_id, prompt?, style?, views?: { front, back, left, right, left_front, right_front, top, bottom }（每项为客户端已压缩的 base64 或 asset_id，取决于 S0）, params: { generate_type: "textured"|"geometry", face_count, face_strict, pbr, tex_res, tex_format, seamless, keep_lighting, ao_strength, model_format } }` → `{ job_id, status }`
-  - `POST /api/v1/client/model3d/split-jobs`：`{ public_model_id, source_job_id }` → `{ job_id, status }`
-  - `GET /api/v1/client/model3d/jobs/:id` → `{ status: queued|running|succeeded|failed, error_code?, files?: [{ role: "model"|"preview"|"part", format, index?, download_url }] }`
-  - `POST /api/v1/client/images/matting`：图片 → 透明底 PNG（同步或任务，取决于服务方）
-- 服务端：任务表、按上游 Key 的并发排队、源结果 URL 保留到过期、拆分前按需转 FBX、用量记账、错误码封闭化。
+**目录下发**
+- `models.capability` 增 `model3d`、`model3d_split`、`image_matting`（迁移 `0003` 重建 `models` 表以放宽 CHECK，数据原样保留）。
+- `providers.adapter_type` 增 `tokenhub_relay`（服务端专用，不下发）。`auth_type=bearer`。
+- `GET /runtime-config?adapters=...`：只有当 `adapters` 含 `relay` 时才下发中转模型（旧客户端不传 `relay`，不受影响）。中转模型条目**没有 `route`**，改为 `"delivery": "relay"`；其余字段同现有（`public_model_id`、`display_name`、`capability`、`sort_order`、`options`）。
+- `options`（管理员填写，服务端 zod 校验）：
+  - `model3d`：`{ "inputs": ["text","image","multiview"], "generate_types": ["textured","geometry"], "face_count": {"min":1000,"max":2000000,"default":500000}, "styles": ["qinghuaci","china_style","sculpture","cartoon","cyberpunk"], "tex_resolutions": ["2k","4k","8k"], "tex_formats": ["png","jpeg","webp"], "model_formats": ["glb","fbx","stl","usdz"], "max_outputs": 3 }`
+  - `model3d_split`、`image_matting`：`{}`
+- `request_profile`（服务端自用）：`{ "max_concurrency": 3 }`（拆分 1；抠图 `{ "version": "1.0-flash", "max_concurrency": 10 }`）。
 
-### 5.2 Rust
+**任务接口**（Bearer access token；鉴权、停用、过期规则同现有客户端接口）
+- `POST /api/v1/client/relay-jobs`，body ≤ 48MB（nginx 该 location 同步放宽，部署卡）：
+  ```json
+  { "client_request_id": "<uuid v4>", "public_model_id": "studio-3d", "task": "model3d_generate",
+    "input": { "prompt": "…", "style": "cartoon",
+               "views": { "front": {"mime":"image/png","data":"<base64>"}, "back": {…}, "left": {…}, "right": {…},
+                          "left_front": {…}, "right_front": {…}, "top": {…}, "bottom": {…} } },
+    "params": { "generate_type": "textured", "face_count": 500000, "face_strict": false, "pbr": false,
+                "tex_resolution": "4k", "tex_format": "png", "seamless": false, "keep_lighting": false,
+                "ao_strength": 0, "model_format": "glb" } }
+  ```
+  - `task=model3d_split`：`input: { "source_job_id": "<relay job id>" }`，无 `params`。
+  - `task=image_matting`：`input: { "image": {"mime","data"} }`，无 `params`。
+  - 校验（服务端是唯一闸门，上游不可信，见 §7）：`task` 与模型 capability 一致；`prompt` 与 `views` 二选一；`style` 只配 `prompt`；有 `views` 则必须有 `front`；`views` 除 `front` 外有任意一个即为多视图，此时 `options.inputs` 须含 `multiview`；`ao_strength` 只在多视图且 `textured` 时允许非 0；`geometry` 时纹理参数（pbr/tex_*/seamless/keep_lighting/ao_strength）必须为默认值；所有枚举必须在该模型 `options` 内；`face_count` 在范围内；图片 mime 为 png/jpeg（正视图另可 webp），解码后 ≤ 6MB；`client_request_id` 对同一用户幂等（重复提交返回原任务，不再计费）。不合规返回 `400 invalid_input`（附 `field`）。
+  - 映射：`textured→Normal`、`geometry→Geometry`；`model_format=glb` 不传 `result_format`，其余转大写；`tex_resolution` 原样小写；`views.front→image_base64`，其余视角 → `multi_view_images[{view_type, view_image_base64}]`。
+  - 响应 `202 { "job_id", "status": "queued" }`。
+- `GET /api/v1/client/relay-jobs/:id`（只能查自己的任务，否则 404）→
+  `{ "job_id", "task", "status": "queued"|"running"|"succeeded"|"failed"|"cancelled", "error_code"?, "files"?: [{ "role": "model"|"preview"|"part"|"image", "format": "glb"|"obj_zip"|"fbx"|"stl"|"usdz"|"png", "index"?, "download_url", "expires_at" }] }`；`download_url` 为上游预签名地址（只进 Rust 内存）。
+- `POST /api/v1/client/relay-jobs/:id/cancel` → 排队中的任务直接取消；已提交上游的标记 `cancelled`，不再对客户端返回结果（上游无取消接口，照常计费）。
+- 封闭错误码：`invalid_input`、`input_too_large`、`source_expired`、`source_not_found`、`quota_exhausted`（上游 402 等额度问题，提示联系管理员）、`upstream_rejected`（200+`status:failed`+error）、`upstream_failed`（任务 failed）、`upstream_unavailable`（网络/5xx，可重试）、`model_unavailable`、`job_not_found`。上游原始 code/message 只进服务端日志的脱敏字段，不返回客户端。
 
-- `commands/model3d.rs`：`submit_model3d_job` / `submit_model3d_split_job` / `get_model3d_job` / `cancel_model3d_job` / `remove_image_background`；图片预处理（压缩、格式）；下载落盘（沿用生图的重定向策略与「写前复核任务仍 running、epoch 未变」）；`job_kind` 自愈列；`collect_image_paths_from_nodes` 加 `modelUrl`、`extraFiles[].url`、`parts[].url`。
-- 不新增上游 adapter，走现有 tranapi 客户端（access token、刷新与错误码化）。
+**服务端行为**
+- 表 `relay_jobs`：`id`(uuid)、`enterprise_id`、`user_id`、`model_id`、`key_id`、`task`、`status`、`client_request_id`、`upstream_job_id`、`source_job_id`、`intermediate_upstream_job_id`（转 FBX 用）、`error_code`、`created_at`、`submitted_at`、`finished_at`。**不存图片、不存上游 URL、不存上游响应体**；提交请求体只在内存中保留到提交成功。
+- 排队：按 `key_id` 计并发（`request_profile.max_concurrency`），超出时 `queued`；上游返回 `JobNumExceed` 时视为未提交、留在队列。单进程内的定时器推进队列与状态（轮询上游间隔 ≥5s，查询结果在内存缓存 5s，客户端频繁轮询不放大上游请求）。服务重启时，`queued` 且请求体已丢失的任务置 `failed`/`upstream_unavailable`。
+- 拆分：源任务须属于同一用户、`succeeded`、完成不超过 23h，否则 `source_expired`；重新查询源上游任务取 `fbx` URL；没有 fbx 时先提交 `hy-3d-format`（`format: "FBX"`）作为中间任务，完成后再提交组件拆分。
+- 用量：中转任务终态时写 `usage_events`（`action`=`model3d_generate`/`model3d_split`/`image_matting`，`billable_units`=1，`resolution`=null），不经客户端 Outbox。
+
+### 5.2 Rust（Lumina-E）
+
+- `managed/types.rs`：`Adapter::query_value()` 追加 `relay`；`ModelCapability` 增三值；runtime-config 条目 `delivery: "relay"` 时无 route，进入目录但不进入路由表。
+- `commands/relay.rs`（新）：
+  ```text
+  submit_model3d_job(req: { public_model_id, project_id, prompt?, style?, views?: { <view>: image_path }, params }) -> PublicRelayJob
+  submit_model3d_split_job(req: { public_model_id, project_id, source_job_id }) -> PublicRelayJob
+  submit_image_matting_job(req: { public_model_id, project_id, image_path }) -> PublicRelayJob
+  get_relay_job(job_id) -> PublicRelayJob { job_id, task, status, error_code?, result?: { files: [{ role, format, index?, path }] } }
+  cancel_relay_job(job_id)
+  ```
+  - 图片预处理：读本地图片 → 长边 >4096 或解码后 >5MB 时缩放/重编码（有透明通道用 PNG，否则 JPEG q90），短边 <128 返回 `invalid_input`；多视图非正视图强制 png/jpeg。
+  - 成功后按 `files` 下载到 `projects/<id>/outputs/models/`（模型、部件、obj_zip）与 `outputs/images/`（预览、抠图结果走现有图片落盘函数）；沿用生图下载的重定向策略与「写前复核任务仍 running、会话 epoch 未变」。文件名 `model-<shortid>.<ext>`、`model-<shortid>-part-<n>.glb`。
+  - `ai_generation_jobs` 加 `job_kind`（`image`|`relay`）列自愈；`relay` 行存 relay job id 与 task，不存任何上游信息。续查规则同生图。
+  - `collect_image_paths_from_nodes` 增 `modelUrl`、`extraFiles[].path`、`parts[].path`。
+  - 白标扫描规则加 `tencentmaas`、`tokenhub`、`hy-3d`、`hunyuan`、`myqcloud`、`tencentcos`。
 
 ### 5.3 前端
 
-- 域：`CanvasDataType` 加 `model3d`；`CanvasEdgeData.view3d`；三种节点类型与数据接口；`nodeRegistry.ts` 定义（`agent.creatable=false`，只读字段）；`nodes/index.ts`；`nodeDisplay.ts`。
-- 目录：`managedCatalogStore` 映射 3D 与去背景模型。
-- 应用层：`model3dGenerationRun.ts`、`model3dViewBinding.ts`（视角分配/互换/改接）、`imageMattingRun.ts`；续查复用 `generationJobRecovery`。
-- UI：`Model3DGenNode.tsx`、`Model3DViewStrip.tsx`、`Model3DParamsGrid.tsx`、`Model3DResultNode.tsx`、`Model3DSplitNode.tsx`、`Model3DViewerModal.tsx`；滑杆与开关若 `primitives.tsx` 无对应原语，新增 `UiSlider`、`UiSwitch` 到 primitives（其余地方不另造）；i18n zh/en 同步。
+- 域：`CanvasDataType` 加 `model3d`；`CanvasEdgeData.view3d`；`model3dGen`、`model3dResult`、`model3dSplit` 三种节点类型与数据接口；`nodeRegistry.ts` 定义（`agent.creatable=false`，只读字段）；`nodes/index.ts`；`nodeDisplay.ts`。
+- 目录：`managedCatalogStore` 映射三种 capability。
+- 应用层：`model3dGenerationRun.ts`（点生成即建占位结果节点并连线）、`model3dViewBinding.ts`（视角分配/互换/改接）、`imageMattingRun.ts`；续查复用 `generationJobRecovery`。
+- UI 从 P3D Demo 迁移（见 §8）：`Model3DGenNode.tsx`、`Model3DViewStrip.tsx`、`Model3DParamsGrid.tsx`、`Model3DResultNode.tsx`、`Model3DSplitNode.tsx`、`Model3DViewerModal.tsx`、`Model3DDownloadMenu.tsx`；`UiSlider`、`UiSwitch` 进 `primitives.tsx`；i18n zh/en 同步。
 
 ## 6. 延伸功能（不在本期，排期另定）
 
