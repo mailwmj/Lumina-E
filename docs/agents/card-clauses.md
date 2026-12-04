@@ -6,5 +6,5 @@
 - 白标红线：上游 Key、上游域名、供应商名、真实模型名、上游原始报错不得出现在 WebView、日志、SQLite、项目文件、导出物和提交的测试样例里。测试中用 `test-key-SENTINEL-<随机>`、`upstream.invalid` 这类标记，并断言它们不出现。
 - Rust 构建使用 `CARGO_TARGET_DIR=/home/mir/.cache/lumina-e-target CARGO_BUILD_JOBS=6`；长命令同步运行并给足超时。
 - 不运行 `npm run dev`/`tauri dev`，除非本卡写明。
-- 详细证据写到 `.reports/<卡号>.md`；最后回复首词为 DONE / PARTIAL / NEEDS-INPUT / STUCK，随后结论、提交哈希、每条验收一行、遗留项，≤1200 字。
+- 详细证据写到 `.reports/<卡号>.md`（该目录已 gitignore，不得 `git add -f` 提交）；最后回复首词为 DONE / PARTIAL / NEEDS-INPUT / STUCK，随后结论、提交哈希、每条验收一行、遗留项，≤1200 字。
 - 结束前停止本会话启动的后台进程，只删除本会话创建的临时文件。
