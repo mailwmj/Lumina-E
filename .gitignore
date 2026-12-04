@@ -73,3 +73,6 @@ rustup-init.exe
 # Superpowers skill workflow (local-only progress files)
 .superpowers/
 .reports/
+
+# Spike scratch output (raw responses, downloaded models, signed URLs)
+spike/3d/out/
