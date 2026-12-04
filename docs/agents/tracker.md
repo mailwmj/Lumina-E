@@ -2,6 +2,7 @@
 
 ## 进行中
 
+- **3D 模型与组件拆分节点**（方案 `docs/plans/2026-12-04-3d-model-nodes.md` v2）：S0 上游实测完成（`card/S0-3d-spike` `57869e6`，累计 255 积分）；P3D 高保真节点 Demo 完成（`card/P3D-node-demo` `79808b0`，截图在 `prototypes/model3d/screenshots/`），待用户评审交互 → 计划评审 → 派工（后端 Sol、前端 Neon、测试与杂项 deepseek）。
 - 待用户收尾：
   - Windows / macOS 安装包人工核对（Actions run `46109710345`：F12 禁用、登录与强制改密界面、画布生图、Agent 对话、停用后 60s 缓存到期踢回登录页）。
   - 安全收尾：将 `mailwmj/Lumina-E` 改回 private；离线备份 `/etc/tranapi/env` 主密钥并修改超管密码；决定是否保留/清理 `card/G-e2e` 分支（`c0e9bd8`）。
