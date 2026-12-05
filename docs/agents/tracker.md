@@ -4,7 +4,7 @@
 
 - **3D 模型与组件拆分节点 — 已发布 v0.2.65（GitHub Release：macOS universal dmg + Windows x64 安装包，run 47463939052），tranapi 已部署东京（2026-12-05）**：L3-1/L3-1b/L3-2/L3-3/L3-4/L3-5 全部合入；tranapi B3a/B3b/B3-ui/B3c 已部署（部署前备份 `/srv/tranapi/backups/pre-3d-relay-20261205.db`，nginx 对 `POST /api/v1/client/relay-jobs` 放宽 48m 已生效，公网冒烟：10MB 提交 401、其他接口 413、迁移 0003 生效）。真实上游联调 G3a/G3b 通过（文生、单图纹理、非对称多视图证明视角被使用、两条拆分路径、OBJ、白标 0 命中、计费），合计约 247 积分。
   - 用户已开通多媒体工具后付费与拆分额度；G3c 实测发现抠图查询路径错误（B3d 修复，tranapi `54a7fc4` 已部署），G3d 真实抠图 2 次通过、拆分部件 zip 复验通过；3D 联调累计约 297 积分。
-  - 待用户：在后台用真实 Key 建 `tokenhub_relay` 供应商与 `model3d`（以及额度就绪后的 `model3d_split`、`image_matting`）模型——未配置的模型在客户端不出现；配置后由 lead 从 VPS 做一次真实提交冒烟，并补跑抠图返回结构实测与拆分部件 zip 复验。
+  - 生产配置已完成（用户，2026-12-05：供应商 relay-3d，模型 studio-3d / studio-parts / studio-cutout）；lead 从 VPS 用临时账号 `smoke-3d`（已停用）经公网真实提交文生 3D 白模：202 → succeeded 291s，产物 glb/fbx/preview，用量 1 条 1 单位，近 10 分钟服务日志 6 禁词 0 命中。3D 功能上线完成。
   - 探针分支 `probe/G3-real-upstream`（两仓）保留供补跑。
 - 待用户收尾：
   - Windows / macOS 安装包人工核对（Actions run `46109710345`：F12 禁用、登录与强制改密界面、画布生图、Agent 对话、停用后 60s 缓存到期踢回登录页）。
