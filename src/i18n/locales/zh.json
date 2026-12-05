@@ -1044,7 +1044,8 @@
       },
       "error": {
         "sourceExpired": "源模型已过期（约 24 小时），请重新生成后再拆分",
-        "sourceNotFound": "找不到源模型任务，请重新生成后再拆分"
+        "sourceNotFound": "找不到源模型任务，请重新生成后再拆分",
+        "resultDetached": "拆分结果已改连到其他拆分节点，本次重试已取消"
       }
     },
     "error": {

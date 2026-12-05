@@ -1051,7 +1051,8 @@
       },
       "error": {
         "sourceExpired": "The source model expired (about 24 hours); regenerate it before splitting",
-        "sourceNotFound": "The source job was not found; regenerate the model"
+        "sourceNotFound": "The source job was not found; regenerate the model",
+        "resultDetached": "This split result was reconnected to another split node; the retry was ignored"
       }
     },
     "error": {

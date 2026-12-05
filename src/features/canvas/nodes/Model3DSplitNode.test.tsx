@@ -254,4 +254,46 @@ describe('Model3DSplitNode', () => {
       resultKind: 'parts',
     });
   });
+
+  it('disables the retry action when the retried split source expired synchronously', async () => {
+    const source = makeNode(CANVAS_NODE_TYPES.model3dResult, 'res-1', {
+      resultKind: 'model', relayJobId: 'relay-source-1', completedAt: 1,
+    });
+    const split = makeNode(CANVAS_NODE_TYPES.model3dSplit, 'split-1', { model: SPLIT_MODEL.public_model_id }, { x: 700, y: 0 });
+    const result = makeNode(CANVAS_NODE_TYPES.model3dResult, 'res-parts', {
+      resultKind: 'parts',
+      parts: null,
+      generationError: i18n.t('managed.error.upstream_unavailable'),
+      generationErrorCode: 'upstream_unavailable',
+      generationErrorRetryable: true,
+    });
+    useCanvasStore.getState().setCanvasData([source, split, result], []);
+    connectStore(source.id, split.id);
+    connectStore(split.id, result.id);
+
+    function PartsHarness() {
+      const node = useCanvasStore((state) => state.nodes.find((item) => item.id === 'res-parts')!);
+      return <Model3DResultNode {...({ id: 'res-parts', data: node.data, selected: true } as Parameters<typeof Model3DResultNode>[0])} />;
+    }
+    mocks.invoke.mockRejectedValueOnce({ code: 'source_expired', retryable: false });
+    await act(async () => { root.render(<PartsHarness />); });
+    const retryButton = Array.from(container.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes(i18n.t('node.imageNode.retry')))!;
+    expect(retryButton).toBeTruthy();
+
+    await act(async () => { retryButton.click(); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    const data = useCanvasStore.getState().nodes.find((node) => node.id === 'res-parts')!.data as Model3dResultNodeData;
+    expect(data).toMatchObject({
+      isGenerating: false,
+      relayJobId: null,
+      generationErrorCode: 'source_expired',
+      generationErrorRetryable: false,
+      generationError: i18n.t('model3d.split.error.sourceExpired'),
+    });
+    const retryAfter = Array.from(container.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes(i18n.t('node.imageNode.retry')));
+    expect(retryAfter).toBeUndefined();
+  });
 });

@@ -15,6 +15,7 @@ import {
   findModel3dSplitSourceNodeId,
   formatModel3dSplitError,
   resolveModel3dSplitSourceState,
+  retryModel3dSplitResultNode,
   runModel3dSplitNode,
 } from '@/features/canvas/application/model3dSplitRun';
 import { sanitizeDuplicatedModel3dNodeData } from '@/features/canvas/application/model3dGenerationRun';
@@ -371,5 +372,38 @@ describe('model3d split run', () => {
 
     expect(useCanvasStore.getState().nodes.filter((node) => node.type === CANVAS_NODE_TYPES.model3dResult)).toHaveLength(1);
     expect(useCanvasStore.getState().edges.filter((edge) => edge.source === split.id)).toHaveLength(0);
+  });
+
+  it('drops a retried split response when the result was reconnected to another split node', async () => {
+    const source = readyResult('res-1');
+    const split1 = splitNode('split-1');
+    const split2 = makeNode(CANVAS_NODE_TYPES.model3dSplit, 'split-2', { x: 700, y: 300 }, { model: SPLIT_MODEL.public_model_id });
+    const parts = makeNode(CANVAS_NODE_TYPES.model3dResult, 'res-parts', { x: 1000, y: 0 }, {
+      resultKind: 'parts',
+      generationError: 'upstream unavailable',
+      generationErrorCode: 'upstream_unavailable',
+      generationErrorRetryable: true,
+    });
+    useCanvasStore.getState().setCanvasData([source, split1, split2, parts], []);
+    connect(source.id, split1.id);
+    connect(source.id, split2.id);
+    connect(split1.id, parts.id);
+
+    let resolveSubmit: ((job: PublicRelayJob) => void) | null = null;
+    tauriMocks.invoke.mockImplementationOnce(() => new Promise<PublicRelayJob>((resolve) => { resolveSubmit = resolve; }));
+    const retryPromise = retryModel3dSplitResultNode(parts.id, { t: i18n.t.bind(i18n) });
+    await Promise.resolve();
+
+    // The user moves the result under the other split node while the request is in flight.
+    const oldEdge = useCanvasStore.getState().edges.find((edge) => edge.target === parts.id)!;
+    useCanvasStore.getState().deleteEdge(oldEdge.id);
+    connect(split2.id, parts.id);
+    resolveSubmit!(runningJob('relay-split-rewired'));
+    await expect(retryPromise).rejects.toMatchObject({ code: 'RESULT_DETACHED' });
+
+    const data = useCanvasStore.getState().nodes.find((node) => node.id === parts.id)!.data as Model3dResultNodeData;
+    expect(data.relayJobId).not.toBe('relay-split-rewired');
+    expect(data.isGenerating).toBe(false);
+    expect(data.generationErrorCode).toBe('upstream_unavailable');
   });
 });

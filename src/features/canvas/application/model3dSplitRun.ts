@@ -29,7 +29,8 @@ export interface Model3dSplitSourceState {
 }
 
 export type Model3dSplitRunErrorCode =
-  | 'SOURCE_NOT_READY' | 'MODEL_REQUIRED' | 'SUBMISSION_FAILED' | 'PROJECT_CHANGED' | 'SOURCE_NODE_REMOVED' | 'ALREADY_RUNNING';
+  | 'SOURCE_NOT_READY' | 'MODEL_REQUIRED' | 'SUBMISSION_FAILED' | 'PROJECT_CHANGED'
+  | 'SOURCE_NODE_REMOVED' | 'RESULT_DETACHED' | 'ALREADY_RUNNING';
 
 export class Model3dSplitRunError extends Error {
   constructor(
@@ -95,6 +96,9 @@ export function assertModel3dSplitSubmissionTargets(input: {
   sourceNodeId: string;
   sourceJobId: string;
   projectId: string;
+  /** Retry only: the result node and the edge that connected it to the split node. */
+  resultNodeId?: string;
+  resultEdgeId?: string;
 }): void {
   if (resolveActiveProjectId() !== input.projectId) {
     throw new Model3dSplitRunError('PROJECT_CHANGED', 'The active project changed before the split was submitted.');
@@ -110,6 +114,16 @@ export function assertModel3dSplitSubmissionTargets(input: {
   if (currentState.sourceNodeId !== input.sourceNodeId || currentState.sourceJobId !== input.sourceJobId) {
     // The source was regenerated (new relay job) while this split was in flight.
     throw new Model3dSplitRunError('SOURCE_NODE_REMOVED', 'The source result changed before the split was submitted.');
+  }
+  if (input.resultNodeId) {
+    if (!latest.nodes.some((node) => node.id === input.resultNodeId)) {
+      throw new Model3dSplitRunError('RESULT_DETACHED', 'The split result node was removed.');
+    }
+    const currentProducer = findModel3dSplitProducerNodeId(input.resultNodeId, latest.nodes, latest.edges);
+    const currentEdge = latest.edges.find((edge) => edge.target === input.resultNodeId && edge.source === currentProducer);
+    if (currentProducer !== input.splitNodeId || currentEdge?.id !== input.resultEdgeId) {
+      throw new Model3dSplitRunError('RESULT_DETACHED', 'The split result was reconnected.');
+    }
   }
 }
 
@@ -264,13 +278,37 @@ export async function retryModel3dSplitResultNode(
   const model = resolveSplitModel(splitNode.data);
   if (!model) throw new Model3dSplitRunError('MODEL_REQUIRED', 'No split model is configured', null, 'no-model');
 
+  const producerEdge = canvas.edges.find((edge) => edge.target === resultNodeId && edge.source === splitNodeId);
   const projectId = resolveActiveProjectId();
-  const job = await submitModel3dSplitJob({
-    public_model_id: model.id,
-    project_id: projectId,
-    client_request_id: uuidv4(),
-    source_job_id: sourceState.sourceJobId,
-  });
+  let job;
+  try {
+    job = await submitModel3dSplitJob({
+      public_model_id: model.id,
+      project_id: projectId,
+      client_request_id: uuidv4(),
+      source_job_id: sourceState.sourceJobId,
+    });
+  } catch (error) {
+    const managed = extractManagedError(error);
+    if (managed && SOURCE_EXPIRED_CODES.has(managed.code)) {
+      // A retried split whose source expired is terminal: show it and drop the retry action.
+      const expired = managed.code === 'source_expired';
+      useCanvasStore.getState().updateNodeData(resultNodeId, {
+        isGenerating: false,
+        relayJobId: null,
+        generationStartedAt: null,
+        generationError: options.t(expired ? 'model3d.split.error.sourceExpired' : 'model3d.split.error.sourceNotFound'),
+        generationErrorCode: managed.code,
+        generationErrorRetryable: false,
+        generationRecoveryState: null,
+        generationRetryCount: 0,
+        generationNextRetryAt: null,
+        generationRetryError: null,
+      });
+      return;
+    }
+    throw error;
+  }
   if (job.status === 'failed' || job.status === 'cancelled') {
     throw new Model3dSplitRunError(
       'SUBMISSION_FAILED',
@@ -283,6 +321,8 @@ export async function retryModel3dSplitResultNode(
     sourceNodeId: sourceState.sourceNodeId!,
     sourceJobId: sourceState.sourceJobId,
     projectId,
+    resultNodeId,
+    resultEdgeId: producerEdge?.id,
   });
   useCanvasStore.getState().updateNodeData(resultNodeId, {
     isGenerating: true,
@@ -307,6 +347,7 @@ export function formatModel3dSplitError(t: TFunction, error: unknown): string {
     const code = error.managedError?.code;
     if (code === 'source_expired') return t('model3d.split.error.sourceExpired');
     if (code === 'source_not_found') return t('model3d.split.error.sourceNotFound');
+    if (error.code === 'RESULT_DETACHED') return t('model3d.split.error.resultDetached');
     if (error.managedError) return getManagedErrorMessage(t, error.managedError);
     return error.message || t('managed.error.unknown');
   }
