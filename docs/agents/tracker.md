@@ -12,7 +12,7 @@
 
 ## 最近完成
 
-- **L3-6 去除背景改为原地替换**（用户决定）→ 图片节点与 3D 视图条去背景直接换图、不建节点不改连线、一步撤销；分镜等来源的视角不提供入口；Sol 评审两轮。
+- **L3-6 去除背景改为原地替换**（用户决定，v0.2.66，Actions run 47494537573 手动触发）→ 图片节点与 3D 视图条去背景直接换图、不建节点不改连线、一步撤销；分镜等来源的视角不提供入口；Sol 评审两轮。
 - **文档体系重组** → 删除分叉前历史/过期文档，建立 `docs/SPEC.md`、`docs/ARCHITECTURE.md`、`docs/DEVELOPMENT.md`、`docs/DESIGN.md`，精简 `AGENTS.md` 并对齐 `DISPATCH.md`、`issue-tracker.md`（指向 `mailwmj/Lumina-E`）与 `decisions.md`。
 - **v0.2.64 按密钥图片用量上报** → `ab24747` / `d61576e` 新增本地 `managed_usage_outbox` 队列并发布 `v0.2.64`。
 - **G 联调验收 + 路由 TTL 缩短** → Sol 报告 `worktrees/Lumina-E/G/.reports/G.md`（11 项中 8 PASS / 2 BLOCKED / 1 FAIL）；用户决策将服务端 `ttl_seconds` 由 `900 → 60` 秒（`tranapi` `0c2dde5`），Actions run `46109710345` 构建并通过白标扫描。
