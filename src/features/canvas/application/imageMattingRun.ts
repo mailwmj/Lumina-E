@@ -563,11 +563,16 @@ export async function runModel3dViewMatting(
       throw new ImageMattingRunError('IMAGE_UNAVAILABLE', 'No view image is available for background removal.');
     }
 
-    // Snapshot each view's binding: while the jobs run the user may swap or disconnect a view.
-    const bindingSnapshots = new Map<View3d, { sourceNodeId: string; edgeId: string }>();
+    // Snapshot each view's binding and its picture: while the jobs run the user may swap the slot,
+    // disconnect it, delete the result, or re-upload a different image behind the same node.
+    const bindingSnapshots = new Map<View3d, { sourceNodeId: string; edgeId: string; imageId: string }>();
     for (const view of requested) {
       const slot = viewsState.bindings[view]!;
-      bindingSnapshots.set(view, { sourceNodeId: slot.sourceNodeId, edgeId: slot.edgeId });
+      bindingSnapshots.set(view, {
+        sourceNodeId: slot.sourceNodeId,
+        edgeId: slot.edgeId,
+        imageId: resolveImageCommandSource(slot.imageUrl ?? slot.referenceImageUrl ?? '') ?? '',
+      });
     }
 
     const projectId = resolveActiveProjectId();
@@ -593,12 +598,20 @@ export async function runModel3dViewMatting(
     if (succeeded.length > 0 && resolveActiveProjectId() === projectId) {
       const stale = (item: { view: View3d; resultNodeId: string | null }) => {
         const snapshot = bindingSnapshots.get(item.view);
-        const current = resolveModel3dViewsState(targetNodeId, useCanvasStore.getState().nodes, useCanvasStore.getState().edges)
-          .bindings[item.view];
+        const canvas = useCanvasStore.getState();
+        const current = resolveModel3dViewsState(targetNodeId, canvas.nodes, canvas.edges).bindings[item.view];
+        const currentImageId = current
+          ? resolveImageCommandSource(current.imageUrl ?? current.referenceImageUrl ?? '') ?? ''
+          : '';
+        const resultData = canvas.nodes.find((node) => node.id === item.resultNodeId)?.data as Record<string, unknown> | undefined;
         return !snapshot || !current
           || current.sourceNodeId !== snapshot.sourceNodeId
           || current.edgeId !== snapshot.edgeId
-          || !useCanvasStore.getState().nodes.some((node) => node.id === item.resultNodeId);
+          || currentImageId !== snapshot.imageId
+          // A placeholder (undone completion) has no picture to hand over.
+          || resultData?.isGenerating === true
+          || typeof resultData?.imageUrl !== 'string'
+          || !resultData.imageUrl.trim();
       };
       const eligible = succeeded.filter((item) => !stale(item));
       if (eligible.length > 0) {

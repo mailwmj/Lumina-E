@@ -435,6 +435,85 @@ describe('imageMattingRun', () => {
     expect(useCanvasStore.getState().edges.some((edge) => edge.source === frontResult!.id)).toBe(false);
   });
 
+  it('skips a view whose source image was replaced or whose result is only a placeholder', async () => {
+    const imgFront = makeNode(CANVAS_NODE_TYPES.upload, 'img-front', { x: 0, y: 0 }, { imageUrl: '/projects/p1/uploads/front.png' });
+    const imgBack = makeNode(CANVAS_NODE_TYPES.upload, 'img-back', { x: 0, y: 200 }, { imageUrl: '/projects/p1/uploads/back.png' });
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 700, y: 0 }, { model: 'studio-3d-v1' });
+    useCanvasStore.getState().setCanvasData([imgFront, imgBack, gen], []);
+    connectImageToModel3dView(imgFront.id, gen.id, 'front');
+    connectImageToModel3dView(imgBack.id, gen.id, 'back');
+
+    let releaseBack: (() => void) | null = null;
+    const backGate = new Promise<void>((resolve) => { releaseBack = resolve; });
+    tauriMocks.invoke.mockImplementation(async (command: string, args: { req?: { image_path?: string }; jobId?: string } = {}) => {
+      if (command === 'submit_image_matting_job') {
+        return runningJob(args.req?.image_path?.includes('front') ? 'relay-front' : 'relay-back');
+      }
+      if (command === 'get_relay_job') {
+        if (args.jobId === 'relay-front') return succeededJob('relay-front', '/projects/p1/outputs/images/front-transparent.png');
+        if (args.jobId === 'relay-back') {
+          await backGate;
+          return succeededJob('relay-back', '/projects/p1/outputs/images/back-transparent.png');
+        }
+      }
+      throw new Error(`unexpected invoke ${command}`);
+    });
+
+    const run = runModel3dViewMatting('gen-1', { t: i18n.t.bind(i18n) });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Re-uploading the source keeps the edge but changes the picture behind it.
+    useCanvasStore.getState().updateNodeData('img-front', { imageUrl: '/projects/p1/uploads/front-v2.png' });
+
+    releaseBack!();
+    const result = await run;
+
+    expect(result.rewiredViewCount).toBe(1);
+    const frontEdge = useCanvasStore.getState().edges.find((edge) => edge.target === 'gen-1' && edge.data?.view3d === 'front')!;
+    expect(frontEdge.source).toBe('img-front');
+  });
+
+  it('does not rewire to a placeholder whose completion was undone', async () => {
+    const imgFront = makeNode(CANVAS_NODE_TYPES.upload, 'img-front', { x: 0, y: 0 }, { imageUrl: '/projects/p1/uploads/front.png' });
+    const imgBack = makeNode(CANVAS_NODE_TYPES.upload, 'img-back', { x: 0, y: 200 }, { imageUrl: '/projects/p1/uploads/back.png' });
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 700, y: 0 }, { model: 'studio-3d-v1' });
+    useCanvasStore.getState().setCanvasData([imgFront, imgBack, gen], []);
+    connectImageToModel3dView(imgFront.id, gen.id, 'front');
+    connectImageToModel3dView(imgBack.id, gen.id, 'back');
+
+    let releaseBack: (() => void) | null = null;
+    const backGate = new Promise<void>((resolve) => { releaseBack = resolve; });
+    tauriMocks.invoke.mockImplementation(async (command: string, args: { req?: { image_path?: string }; jobId?: string } = {}) => {
+      if (command === 'submit_image_matting_job') {
+        return runningJob(args.req?.image_path?.includes('front') ? 'relay-front' : 'relay-back');
+      }
+      if (command === 'get_relay_job') {
+        if (args.jobId === 'relay-front') return succeededJob('relay-front', '/projects/p1/outputs/images/front-transparent.png');
+        if (args.jobId === 'relay-back') {
+          await backGate;
+          return succeededJob('relay-back', '/projects/p1/outputs/images/back-transparent.png');
+        }
+      }
+      throw new Error(`unexpected invoke ${command}`);
+    });
+
+    const run = runModel3dViewMatting('gen-1', { t: i18n.t.bind(i18n) });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Undo the first completion: the transparent node is a placeholder again (imageUrl null).
+    useCanvasStore.getState().undo();
+    const frontResult = mattingNodes().find((node) => node.data.displayName?.includes('去除背景') && node.position.y < 200);
+    expect(frontResult).toBeDefined();
+    expect(dataOf(frontResult!.id).imageUrl).toBeNull();
+
+    releaseBack!();
+    const result = await run;
+
+    expect(result.rewiredViewCount).toBe(1);
+    const frontEdge = useCanvasStore.getState().edges.find((edge) => edge.target === 'gen-1' && edge.data?.view3d === 'front')!;
+    expect(frontEdge.source).toBe('img-front');
+  });
+
   it('creates no result node when the source image disappears while the submit is in flight', async () => {
     const source = makeNode(CANVAS_NODE_TYPES.upload, 'img-1', { x: 100, y: 100 }, {
       imageUrl: '/projects/p1/uploads/a.png',

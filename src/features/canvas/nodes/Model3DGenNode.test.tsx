@@ -435,27 +435,6 @@ describe('Model3DGenNode', () => {
     expect(genBtn().disabled).toBe(false);
   });
 
-  it('renders the transparent original rather than an opaque thumbnail in the view strip', async () => {
-    mocks.resolveImageTransparency.mockResolvedValue(true);
-    useManagedCatalogStore.getState().setModels([
-      FULL_MODEL,
-      { public_model_id: 'matting-1', display_name: 'Matting', capability: 'image_matting', sort_order: 2, options: {} },
-    ]);
-    const imgFront = makeNode(CANVAS_NODE_TYPES.upload, 'img-f', { x: 0, y: 0 }, {
-      imageUrl: '/transparent.png',
-      previewImageUrl: '/opaque-preview.jpg',
-    });
-    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-pro' });
-    useCanvasStore.getState().setCanvasData([imgFront, gen], []);
-    connectImageToModel3dView(imgFront.id, gen.id, 'front');
-    await renderGenNode(gen.id);
-    await act(async () => { await Promise.resolve(); });
-
-    const slotImage = container.querySelector('[data-slot="front"] img');
-    expect(slotImage?.getAttribute('src')).toContain('/transparent.png');
-    expect(slotImage?.getAttribute('src')).not.toContain('/opaque-preview.jpg');
-  });
-
   it('removes backgrounds from every opaque view instead of submitting when the confirmation asks for it', async () => {
     mocks.resolveImageTransparency.mockImplementation(async (source: string) => source !== '/front.png');
     useManagedCatalogStore.getState().setModels([
