@@ -12,6 +12,7 @@
 
 ## 最近完成
 
+- **L3-6 去除背景改为原地替换**（用户决定）→ 图片节点与 3D 视图条去背景直接换图、不建节点不改连线、一步撤销；分镜等来源的视角不提供入口；Sol 评审两轮。
 - **文档体系重组** → 删除分叉前历史/过期文档，建立 `docs/SPEC.md`、`docs/ARCHITECTURE.md`、`docs/DEVELOPMENT.md`、`docs/DESIGN.md`，精简 `AGENTS.md` 并对齐 `DISPATCH.md`、`issue-tracker.md`（指向 `mailwmj/Lumina-E`）与 `decisions.md`。
 - **v0.2.64 按密钥图片用量上报** → `ab24747` / `d61576e` 新增本地 `managed_usage_outbox` 队列并发布 `v0.2.64`。
 - **G 联调验收 + 路由 TTL 缩短** → Sol 报告 `worktrees/Lumina-E/G/.reports/G.md`（11 项中 8 PASS / 2 BLOCKED / 1 FAIL）；用户决策将服务端 `ttl_seconds` 由 `900 → 60` 秒（`tranapi` `0c2dde5`），Actions run `46109710345` 构建并通过白标扫描。
@@ -28,6 +29,8 @@
 - L3-2 建议（R-L3-2，6ec8610）：`Model3DGenNode.tsx:88` 缺 `faceCount` 字段的记录挂载时写成固定 25000（目前无发布数据，仅防御）；参数默认值、错误映射、粘贴清理有重复可合并；L3-2 已带入的去背景逻辑（`slotTransparency`/`onRemoveAllBackgrounds` 等）由 L3-4 接上生产调用方或删除。
 - L3-3 建议：截图保存期间在查看器内双击会冒泡换会话、本次不回填（下次打开自愈）；主代码 1241 行略超 1200。
 - L3-4 建议：视图格缩略图只限宽，竖图长边可达 896px；同图解码中改名会重复解码；批量中切项目后回来续查不改接；96px 采样可能漏判稀疏透明；确认框打开时目录模型被移除确认框残留；分镜节点无去背景入口。
+- L3-6 建议（R-L3-6 第二轮，c331aba）：混合批量若可处理视角全部提交失败，漏显示跳过分镜来源的提示（`Model3DGenNode.tsx:234`）；删除 3D 节点会清掉仍存在的失败源图错误（`imageMattingRun.ts:147`）；批量唯一源图被删后 3D 按钮锁到旧请求结束（`:151,628`）；删除再撤销后批量汇总仍显示旧错（`:651`）；节点订阅可先筛跟踪节点减少拖拽开销（`:134`）；A→B→A 回切后旧任务仍写回同节点同图；Alt 拖拽期间完成会并入复制的历史批；仅测试使用的 `rewireModel3dViewEdges` 可清理。
+- 去除背景原地替换后原图文件留盘：`prune_unreferenced_images` 只扫全局 `images/`，项目 `uploads/`、`outputs/images/` 未回收；需另卡扩展回收（同时覆盖 3D 输出）。
 - L3-5 建议：重试等待中结果节点改连后，错误回包仍覆盖结果（`model3dSplitRun.ts:296`）；白模格式回落取 GLB 而非目录首个非 OBJ 格式（`model3dGenerationRun.ts:139`）。
 - L1b 建议：同 epoch 刷新与 `login`/`change_password` 写文件的极端调度用旧快照覆盖（持 `file_lock` 读最新会话或加轮换序号）；Windows 杀软锁文件时 rename 短退避重试；迟到 401 日志准确反映文件是否已删。
 - 登出与刷新竞态：刷新已在服务端轮换、回包未到时登出，服务端旧会话 30 天后过期；可选改进为登出走 `refresh_gate` 等待在途刷新完成后再撤销（L1 第二轮探针）。
