@@ -29,7 +29,7 @@
 2. **客户端只认 tranapi 的公开任务 id**：`ai_generation_jobs` 加 `job_kind`（`image` | `relay`）列自愈，上游 id/URL 不进客户端 SQLite。结果文件由 Rust 下载（tranapi 返回的下载地址只在 Rust 内存）落 `projects/<id>/outputs/models/`，白标命名。
 3. **新依赖只加 `three`**（GLTFLoader + OrbitControls）。画布上只显示静态预览图，查看器弹窗是唯一 WebGL 上下文（Chromium 每页约 16 个上限）。若 S0 证实 glb 用 Draco/meshopt，解码器本地打包。
 4. **新数据类型 `model3d`**，视角绑定存在连线数据 `CanvasEdgeData.view3d`（断线即解绑，不在节点里藏图片）。
-5. **去背景是通用图片能力**：任何图片节点可用，原地替换该节点的图片为透明底图（2026-12-05 用户决定，红线 #2 的唯一例外；可撤销，原图文件随撤销历史滚出后由现有未引用图片清理删除）；3D 节点只是批量调用它。服务方用 TokenHub 多媒体工具 `image-cutout`（同一 Bearer Key，收 data URI base64，异步，输出透明底 PNG，约 0.01–0.16 元/张；1823/141384）。否决：数据万象 CI（要 COS 桶与签名）、本地/自托管开源模型（可商用的 BiRefNet/rembg 体积 170MB–1GB，CPU 慢）。
+5. **去背景是通用图片能力**：任何图片节点可用，原地替换该节点的图片为透明底图（2026-12-05 用户决定，红线 #2 的唯一例外；可撤销；原图文件本期留盘，项目目录回收另立待办）；3D 节点只是批量调用它。服务方用 TokenHub 多媒体工具 `image-cutout`（同一 Bearer Key，收 data URI base64，异步，输出透明底 PNG，约 0.01–0.16 元/张；1823/141384）。否决：数据万象 CI（要 COS 桶与签名）、本地/自托管开源模型（可商用的 BiRefNet/rembg 体积 170MB–1GB，CPU 慢）。
 6. **多视图走 base64，不做图片托管**：实测 `multi_view_images[{view_type, view_image_base64}]`（文档未列此字段）与正视图 `image_base64` 被接受，结果几何与单图基线有系统差异（S0 §10）。文档字段是 URL 形态，同样可用。因字段未写进文档，G3 验收加一次非对称物体对照（约 45 积分）证明各视角确实被使用；若证伪再改为 tranapi 临时托管 + URL。
 
 ## 4. 交互设计
