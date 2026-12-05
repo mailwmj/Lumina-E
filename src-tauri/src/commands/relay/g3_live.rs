@@ -550,6 +550,18 @@ impl Live {
                     let metadata = png_metadata_chunks(&bytes);
                     assert!(metadata.is_empty(), "PNG metadata in {name}: {metadata:?}");
                     entry["png_metadata"] = json!(metadata);
+                    if file.role == RelayFileRole::Image {
+                        // 抠图结果必须真的带 alpha 且确有透明像素（输入用的是不透明底图）。
+                        let decoded = image::load_from_memory(&bytes)
+                            .unwrap_or_else(|error| panic!("decode matting png {name}: {error}"));
+                        assert!(decoded.color().has_alpha(), "matting result has no alpha channel");
+                        let rgba = decoded.to_rgba8();
+                        let transparent = rgba.pixels().filter(|pixel| pixel.0[3] < 255).count();
+                        let opaque = rgba.pixels().filter(|pixel| pixel.0[3] == 255).count();
+                        assert!(transparent > 0, "matting result has no transparent pixel");
+                        assert!(opaque > 0, "matting result is fully transparent");
+                        entry["alpha"] = json!({"transparent_pixels": transparent, "opaque_pixels": opaque});
+                    }
                 }
             }
             checked.push(entry);
@@ -880,7 +892,7 @@ async fn live_asymmetric_multiview_comparison_v2() {
 #[ignore = "live: needs G3_CONTROL_PLANE_URL/G3_USERNAME/G3_PASSWORD plus an earlier source job"]
 async fn live_split_with_fbx_source() {
     let live = Live::new().await;
-    let source_job = live.recall("textured_job");
+    let source_job = env_var("G3_SPLIT_SOURCE").unwrap_or_else(|| live.recall("textured_job"));
     let job_id = job_id_for(
         env_var("G3_REUSE_JOB"),
         live.submit_split(json!({
@@ -956,7 +968,7 @@ async fn live_image_matting() {
             "public_model_id": public_model("G3_PUBLIC_MATTING", "studio-cutout"),
             "project_id": live.project_id.clone(),
             "client_request_id": Uuid::new_v4().to_string(),
-            "image_path": live.asset("subject.png")
+            "image_path": live.asset(&env_var("G3_MATTING_IMAGE").unwrap_or_else(|| "subject_opaque.png".to_string()))
         })),
     )
     .await;

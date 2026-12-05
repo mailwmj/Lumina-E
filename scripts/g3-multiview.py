@@ -106,6 +106,10 @@ def main() -> int:
     out = sys.argv[1] if len(sys.argv) > 1 else "assets"
     os.makedirs(os.path.join(out, "object"), exist_ok=True)
     subject().save(os.path.join(out, "subject.png"))
+    # 不透明背景版本：抠图用例要求输入本身没有 alpha，才能证明输出的透明是抠出来的。
+    opaque = Image.new("RGB", subject().size, (236, 238, 242))
+    opaque.paste(subject(), (0, 0), subject())
+    opaque.save(os.path.join(out, "subject_opaque.png"))
 
     views = {
         # 正视（+Z 看向原点）：u = X，v = Y；锤柄被锤头遮住。
@@ -125,6 +129,7 @@ def main() -> int:
         image = render(planes, flip_u=flip_u, flip_v=flip_v)
         image.save(os.path.join(out, "object", f"{name}.png"))
     print(os.path.join(out, "subject.png"))
+    print(os.path.join(out, "subject_opaque.png"))
     for name in views:
         print(os.path.join(out, "object", f"{name}.png"))
     return 0
