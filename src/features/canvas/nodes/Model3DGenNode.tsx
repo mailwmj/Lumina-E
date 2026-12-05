@@ -58,6 +58,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   const [isProbingViews, setIsProbingViews] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [slotTransparency, setSlotTransparency] = useState<Partial<Record<View3d, boolean>>>({});
+  const [isProbingTransparency, setIsProbingTransparency] = useState(false);
   const [isRemovingBackground, setIsRemovingBackground] = useState(false);
   const [opaqueConfirmOpen, setOpaqueConfirmOpen] = useState(false);
   const submissionInFlightRef = useRef(false);
@@ -137,6 +138,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
     let cancelled = false;
     if (!hasImageMattingModel) {
       setSlotTransparency({});
+      setIsProbingTransparency(false);
       return;
     }
     const entries = MODEL3D_VIEW_ORDER
@@ -145,14 +147,18 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
     const probe = async ([view, source]: readonly [View3d, string]) => [view, await resolveImageTransparency(source)] as const;
     if (entries.length === 0) {
       setSlotTransparency({});
+      setIsProbingTransparency(false);
       return;
     }
+    // Generation waits for the alpha result: otherwise the confirmation could be skipped.
+    setIsProbingTransparency(true);
     void Promise.all(entries.map(probe))
       .then((results) => {
         if (cancelled) return;
         const next: Partial<Record<View3d, boolean>> = {};
         for (const [view, transparent] of results) if (transparent !== null) next[view] = transparent;
         setSlotTransparency(next);
+        setIsProbingTransparency(false);
       });
     return () => { cancelled = true; };
   }, [hasImageMattingModel, viewsState]);
@@ -231,7 +237,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   }, [id, isRemovingBackground, revealGeneratedResults, t]);
 
   const handleGenerate = useCallback(async () => {
-    if (!selectedModel || validationErrorMessage || isProbingViews || submissionInFlightRef.current) return;
+    if (!selectedModel || validationErrorMessage || isProbingViews || isProbingTransparency || submissionInFlightRef.current) return;
     submissionInFlightRef.current = true;
     setIsSubmitting(true);
     setSubmitError(null);
@@ -244,7 +250,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
       submissionInFlightRef.current = false;
       setIsSubmitting(false);
     }
-  }, [id, isProbingViews, revealGeneratedResults, selectedModel, t, validationErrorMessage]);
+  }, [id, isProbingTransparency, isProbingViews, revealGeneratedResults, selectedModel, t, validationErrorMessage]);
 
   // Only a confirmed opaque background triggers the warning; an unreadable alpha stays silent.
   const opaqueViews = useMemo(
@@ -396,7 +402,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
 
         <div className="ml-auto" />
         <UiButton
-          type="button" variant="primary" disabled={!selectedModel || Boolean(validationErrorMessage) || isProbingViews || isSubmitting} aria-busy={isSubmitting}
+          type="button" variant="primary" disabled={!selectedModel || Boolean(validationErrorMessage) || isProbingViews || isProbingTransparency || isSubmitting} aria-busy={isSubmitting}
           className={`nodrag nowheel min-w-[88px] shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
           onClick={(e) => { e.stopPropagation(); requestGenerate(); }}
         >

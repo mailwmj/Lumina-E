@@ -199,28 +199,32 @@ function resolveSourceAspectRatio(node: CanvasNode | undefined): string {
 function createMattingResultNodes(
   submissions: readonly MattingSubmission[],
   t: TFunction
-): string[] {
+): Array<string | null> {
   if (submissions.length === 0) return [];
   const store = useCanvasStore.getState();
   store.beginHistoryBatch();
-  const nodeIds: string[] = [];
+  const nodeIds: Array<string | null> = [];
   try {
     for (const submission of submissions) {
       const state = useCanvasStore.getState();
       const sourceNode = state.nodes.find((node) => node.id === submission.sourceNodeId);
-      const anchorNodeId = sourceNode ? sourceNode.id : state.nodes.length > 0 ? state.nodes[0].id : submission.sourceNodeId;
+      // The source may be deleted while the submit is in flight; the job result is simply dropped.
+      if (!sourceNode) {
+        nodeIds.push(null);
+        continue;
+      }
       const size = resolveFittedImageNodeSize(
         resolveSourceAspectRatio(sourceNode),
         { width: EXPORT_RESULT_NODE_DEFAULT_WIDTH, height: EXPORT_RESULT_NODE_LAYOUT_HEIGHT },
         { minWidth: EXPORT_RESULT_NODE_MIN_WIDTH, minHeight: EXPORT_RESULT_NODE_MIN_HEIGHT });
       const [position] = resolveImageResultBatchPositions({
-        sourceNodeId: anchorNodeId,
+        sourceNodeId: sourceNode.id,
         nodes: state.nodes,
         edges: state.edges,
         resultSize: size,
         resultCount: 1,
       });
-      const title = sourceNode ? `${resolveNodeDisplayName(sourceNode.type, sourceNode.data)} · ${t('nodeToolbar.removeBackground')}` : t('nodeToolbar.removeBackground');
+      const title = `${resolveNodeDisplayName(sourceNode.type, sourceNode.data)} · ${t('nodeToolbar.removeBackground')}`;
       const [nodeId] = state.addNodeBatch([{
         type: CANVAS_NODE_TYPES.exportImage,
         position: position ?? { x: 0, y: 0 },
@@ -241,7 +245,10 @@ function createMattingResultNodes(
           ...CLEARED_ERROR_FIELDS,
         } satisfies Partial<ExportImageNodeData>,
       }]);
-      if (!nodeId) continue;
+      if (!nodeId) {
+        nodeIds.push(null);
+        continue;
+      }
       // The history batch snapshot covers node and edge together; the source keeps its own edge.
       useCanvasStore.getState().addEdge(submission.sourceNodeId, nodeId);
       nodeIds.push(nodeId);
@@ -498,7 +505,15 @@ export async function runImageMattingForNode(
     assertSubmittable(projectId, submissions, errors, options.t);
 
     const [resultNodeId] = createMattingResultNodes(submissions, options.t);
-    if (!resultNodeId) throw new ImageMattingRunError('SUBMISSION_FAILED', 'The background removal node could not be created.');
+    if (!resultNodeId) {
+      const sourceStillExists = useCanvasStore.getState().nodes.some((node) => node.id === sourceNodeId);
+      throw new ImageMattingRunError(
+        sourceStillExists ? 'SUBMISSION_FAILED' : 'NODE_NOT_FOUND',
+        sourceStillExists
+          ? 'The background removal node could not be created.'
+          : 'The source image was removed before background removal finished.'
+      );
+    }
     options.onResultNodesCreated?.([resultNodeId]);
 
     const submission = submissions[0];
@@ -548,12 +563,19 @@ export async function runModel3dViewMatting(
       throw new ImageMattingRunError('IMAGE_UNAVAILABLE', 'No view image is available for background removal.');
     }
 
+    // Snapshot each view's binding: while the jobs run the user may swap or disconnect a view.
+    const bindingSnapshots = new Map<View3d, { sourceNodeId: string; edgeId: string }>();
+    for (const view of requested) {
+      const slot = viewsState.bindings[view]!;
+      bindingSnapshots.set(view, { sourceNodeId: slot.sourceNodeId, edgeId: slot.edgeId });
+    }
+
     const projectId = resolveActiveProjectId();
     const { submissions, errors } = await submitMattingSources(sources, projectId, options.t);
     assertSubmittable(projectId, submissions, errors, options.t);
 
     const resultNodeIds = createMattingResultNodes(submissions, options.t);
-    options.onResultNodesCreated?.(resultNodeIds);
+    options.onResultNodesCreated?.(resultNodeIds.flatMap((nodeId) => (nodeId ? [nodeId] : [])));
 
     const polled = await Promise.all(submissions.map(async (submission, index) => {
       const resultNodeId = resultNodeIds[index] ?? null;
@@ -567,22 +589,52 @@ export async function runModel3dViewMatting(
     }));
 
     const succeeded = polled.filter((item) => item.status === 'succeeded' && item.resultNodeId);
+    let rewiredViewCount = 0;
     if (succeeded.length > 0 && resolveActiveProjectId() === projectId) {
-      // One history batch for every rewired view: a single undo restores all original edges.
-      rewireModel3dViewEdges(targetNodeId, succeeded.map((item) => ({
-        view: item.view,
-        newSourceNodeId: item.resultNodeId!,
-      })));
+      const stale = (item: { view: View3d; resultNodeId: string | null }) => {
+        const snapshot = bindingSnapshots.get(item.view);
+        const current = resolveModel3dViewsState(targetNodeId, useCanvasStore.getState().nodes, useCanvasStore.getState().edges)
+          .bindings[item.view];
+        return !snapshot || !current
+          || current.sourceNodeId !== snapshot.sourceNodeId
+          || current.edgeId !== snapshot.edgeId
+          || !useCanvasStore.getState().nodes.some((node) => node.id === item.resultNodeId);
+      };
+      const eligible = succeeded.filter((item) => !stale(item));
+      if (eligible.length > 0) {
+        // One history batch for every rewired view: a single undo restores all original edges.
+        rewireModel3dViewEdges(targetNodeId, eligible.map((item) => ({
+          view: item.view,
+          newSourceNodeId: item.resultNodeId!,
+        })));
+        const after = resolveModel3dViewsState(targetNodeId, useCanvasStore.getState().nodes, useCanvasStore.getState().edges);
+        rewiredViewCount = eligible
+          .filter((item) => after.bindings[item.view]?.sourceNodeId === item.resultNodeId)
+          .length;
+      }
     }
 
-    const failedCount = polled.filter((item) => item.status === 'failed').length + errors.length;
+    const failures = [
+      ...polled.filter((item) => item.status === 'failed').map((item) => ({
+        code: (useCanvasStore.getState().nodes.find((node) => node.id === item.resultNodeId)?.data as Record<string, unknown> | undefined)
+          ?.generationErrorCode as string | null ?? null,
+      })),
+      ...errors.map((error) => ({ code: extractManagedError(error)?.code ?? null })),
+    ];
+    const quotaFailures = failures.filter((failure) => failure.code === 'quota_exceeded').length;
+    const partialErrorMessage = failures.length === 0
+      ? undefined
+      : quotaFailures === failures.length
+        ? options.t('nodeToolbar.removeBackgroundQuotaExceeded')
+        : [
+          options.t('model3d.matting.partialFailure', { count: failures.length }),
+          ...(quotaFailures > 0 ? [options.t('nodeToolbar.removeBackgroundQuotaExceeded')] : []),
+        ].join(' ');
     return {
       targetNodeId,
       results: polled,
-      rewiredViewCount: succeeded.length,
-      ...(failedCount > 0
-        ? { partialErrorMessage: options.t('model3d.matting.partialFailure', { count: failedCount }) }
-        : {}),
+      rewiredViewCount,
+      ...(partialErrorMessage ? { partialErrorMessage } : {}),
     };
   } finally {
     inFlightKeys.delete(flightKey);

@@ -111,10 +111,14 @@ export function Model3DViewStrip({
             );
           }
 
-          const previewSource = item.previewImageUrl ?? item.imageUrl;
           const isTooSmall = invalidViewSet.has(key);
           const isTransparent = slotTransparency?.[key] === true;
           const isOpaque = slotTransparency?.[key] === false;
+          // Thumbnails are usually opaque JPEGs, which would hide the checkerboard: transparent
+          // views render the original (PNG/WebP) so the alpha stays visible.
+          const previewSource = isTransparent
+            ? item.imageUrl ?? item.referenceImageUrl ?? item.previewImageUrl
+            : item.previewImageUrl ?? item.imageUrl;
 
           return (
             <div
