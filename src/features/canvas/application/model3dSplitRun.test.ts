@@ -339,4 +339,37 @@ describe('model3d split run', () => {
     expect(getBatchConnectMenuNodeTypes([image.id], [image])).not.toContain(CANVAS_NODE_TYPES.model3dSplit);
     expect(getBatchConnectMenuNodeTypes([image.id], [image])).toContain(CANVAS_NODE_TYPES.model3dGen);
   });
+
+  it('undoes the toolbar split node and its edge in one history step', () => {
+    const source = readyResult('res-1');
+    useCanvasStore.getState().setCanvasData([source], []);
+    const splitNodeId = createModel3dSplitNodeForResult(source.id)!;
+    expect(useCanvasStore.getState().nodes).toHaveLength(2);
+    expect(useCanvasStore.getState().edges).toHaveLength(1);
+
+    expect(useCanvasStore.getState().undo()).toBe(true);
+    expect(useCanvasStore.getState().nodes).toHaveLength(1);
+    expect(useCanvasStore.getState().edges).toHaveLength(0);
+    expect(useCanvasStore.getState().nodes.find((node) => node.id === splitNodeId)).toBeUndefined();
+  });
+
+  it('does not create a placeholder when the source relay job changed while submitting', async () => {
+    const source = readyResult('res-1');
+    const split = splitNode('split-1');
+    useCanvasStore.getState().setCanvasData([source, split], []);
+    connect(source.id, split.id);
+
+    let resolveSubmit: ((job: PublicRelayJob) => void) | null = null;
+    tauriMocks.invoke.mockImplementationOnce(() => new Promise<PublicRelayJob>((resolve) => { resolveSubmit = resolve; }));
+    const runPromise = runModel3dSplitNode(split.id, { t: i18n.t.bind(i18n) });
+    await Promise.resolve();
+
+    // The source is regenerated while the split request is in flight.
+    useCanvasStore.getState().updateNodeData(source.id, { relayJobId: 'source-new' });
+    resolveSubmit!(runningJob('relay-split-stale'));
+    await expect(runPromise).rejects.toMatchObject({ code: 'SOURCE_NODE_REMOVED' });
+
+    expect(useCanvasStore.getState().nodes.filter((node) => node.type === CANVAS_NODE_TYPES.model3dResult)).toHaveLength(1);
+    expect(useCanvasStore.getState().edges.filter((edge) => edge.source === split.id)).toHaveLength(0);
+  });
 });

@@ -89,6 +89,30 @@ export function resolveModel3dSplitSourceState(
   return { ready: true, reason: null, sourceNodeId, sourceJobId: jobId };
 }
 
+/** Everything that must still hold after the submit await before placeholder nodes appear. */
+export function assertModel3dSplitSubmissionTargets(input: {
+  splitNodeId: string;
+  sourceNodeId: string;
+  sourceJobId: string;
+  projectId: string;
+}): void {
+  if (resolveActiveProjectId() !== input.projectId) {
+    throw new Model3dSplitRunError('PROJECT_CHANGED', 'The active project changed before the split was submitted.');
+  }
+  const latest = useCanvasStore.getState();
+  if (!latest.nodes.some((node) => node.id === input.splitNodeId)) {
+    throw new Model3dSplitRunError('SOURCE_NODE_REMOVED', 'The split node was removed.');
+  }
+  if (!latest.nodes.some((node) => node.id === input.sourceNodeId)) {
+    throw new Model3dSplitRunError('SOURCE_NODE_REMOVED', 'The source result node was removed.');
+  }
+  const currentState = resolveModel3dSplitSourceState(input.splitNodeId, latest.nodes, latest.edges);
+  if (currentState.sourceNodeId !== input.sourceNodeId || currentState.sourceJobId !== input.sourceJobId) {
+    // The source was regenerated (new relay job) while this split was in flight.
+    throw new Model3dSplitRunError('SOURCE_NODE_REMOVED', 'The source result changed before the split was submitted.');
+  }
+}
+
 function resolveActiveProjectId(): string {
   const projectState = useProjectStore.getState();
   return projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
@@ -150,17 +174,14 @@ export async function runModel3dSplitNode(
       );
     }
 
-    // Re-check the canvas after the await: project switches and deletions must not create nodes.
-    if (resolveActiveProjectId() !== projectId) {
-      throw new Model3dSplitRunError('PROJECT_CHANGED', 'The active project changed before the split was submitted.');
-    }
+    // Re-check after the await: project switches, deletions and regenerated sources must not create nodes.
+    assertModel3dSplitSubmissionTargets({
+      splitNodeId,
+      sourceNodeId,
+      sourceJobId: sourceState.sourceJobId,
+      projectId,
+    });
     const latest = useCanvasStore.getState();
-    if (!latest.nodes.some((node) => node.id === splitNodeId)) {
-      throw new Model3dSplitRunError('SOURCE_NODE_REMOVED', 'The split node was removed.');
-    }
-    if (!latest.nodes.some((node) => node.id === sourceNodeId)) {
-      throw new Model3dSplitRunError('SOURCE_NODE_REMOVED', 'The source result node was removed.');
-    }
 
     const placements = resolveImageResultBatchPositions({
       sourceNodeId: splitNodeId,
@@ -202,6 +223,84 @@ export async function runModel3dSplitNode(
   }
 }
 
+const NON_RETRYABLE_SPLIT_CODES = new Set(['source_expired', 'source_not_found']);
+
+export function canRetryModel3dSplitResult(data: Model3dResultNodeData): boolean {
+  if (data.generationErrorRetryable !== true) return false;
+  const code = typeof data.generationErrorCode === 'string' ? data.generationErrorCode : '';
+  return !NON_RETRYABLE_SPLIT_CODES.has(code);
+}
+
+/** Split node that produced this parts result (via its outgoing edge). */
+export function findModel3dSplitProducerNodeId(
+  resultNodeId: string,
+  nodes: readonly CanvasNode[],
+  edges: readonly CanvasEdge[]
+): string | null {
+  for (const edge of edges) {
+    if (edge.target !== resultNodeId) continue;
+    const source = nodes.find((node) => node.id === edge.source);
+    if (source && isModel3dSplitNode(source)) return source.id;
+  }
+  return null;
+}
+
+/** Retries a failed split result by re-submitting the original split source job. */
+export async function retryModel3dSplitResultNode(
+  resultNodeId: string,
+  options: { t: TFunction }
+): Promise<void> {
+  const canvas = useCanvasStore.getState();
+  const splitNodeId = findModel3dSplitProducerNodeId(resultNodeId, canvas.nodes, canvas.edges);
+  if (!splitNodeId) throw new Model3dSplitRunError('SOURCE_NOT_READY', 'The split node was removed', null, 'no-source');
+  const splitNode = canvas.nodes.find((node) => node.id === splitNodeId);
+  if (!splitNode || !isModel3dSplitNode(splitNode)) {
+    throw new Model3dSplitRunError('SOURCE_NOT_READY', 'The split node was removed', null, 'no-source');
+  }
+  const sourceState = resolveModel3dSplitSourceState(splitNodeId, canvas.nodes, canvas.edges);
+  if (!sourceState.ready || !sourceState.sourceJobId) {
+    throw new Model3dSplitRunError('SOURCE_NOT_READY', 'The source result cannot be split', null, sourceState.reason ?? 'no-source');
+  }
+  const model = resolveSplitModel(splitNode.data);
+  if (!model) throw new Model3dSplitRunError('MODEL_REQUIRED', 'No split model is configured', null, 'no-model');
+
+  const projectId = resolveActiveProjectId();
+  const job = await submitModel3dSplitJob({
+    public_model_id: model.id,
+    project_id: projectId,
+    client_request_id: uuidv4(),
+    source_job_id: sourceState.sourceJobId,
+  });
+  if (job.status === 'failed' || job.status === 'cancelled') {
+    throw new Model3dSplitRunError(
+      'SUBMISSION_FAILED',
+      formatModel3dRunErrorMessage(options.t, job.error),
+      job.error ? extractManagedError(job.error) : null
+    );
+  }
+  assertModel3dSplitSubmissionTargets({
+    splitNodeId,
+    sourceNodeId: sourceState.sourceNodeId!,
+    sourceJobId: sourceState.sourceJobId,
+    projectId,
+  });
+  useCanvasStore.getState().updateNodeData(resultNodeId, {
+    isGenerating: true,
+    relayJobId: job.job_id,
+    generationStartedAt: Date.now(),
+    generationDurationMs: MODEL3D_SPLIT_EXPECTED_DURATION_MS,
+    completedAt: null,
+    generationError: null,
+    generationErrorCode: null,
+    generationErrorRetryable: null,
+    generationRecoveryState: null,
+    generationRetryCount: 0,
+    generationNextRetryAt: null,
+    generationRetryError: null,
+  });
+  if (job.status === 'succeeded') applyModel3dJobResult(resultNodeId, job);
+}
+
 export function formatModel3dSplitError(t: TFunction, error: unknown): string {
   if (error instanceof Model3dSplitRunError) {
     if (error.blockedReason) return t(MODEL3D_SPLIT_BLOCKED_I18N[error.blockedReason]);
@@ -233,12 +332,14 @@ export function createModel3dSplitNodeForResult(resultNodeId: string): string | 
     resultSize: { width: MODEL3D_SPLIT_NODE_WIDTH, height: MODEL3D_SPLIT_NODE_HEIGHT },
     resultCount: 1,
   });
-  const splitNodeId = canvas.addNode(
-    CANVAS_NODE_TYPES.model3dSplit,
-    placements[0] ?? { x: resultNode.position.x + MODEL3D_RESULT_NODE_DEFAULT_WIDTH + 72, y: resultNode.position.y }
-  );
+  // One history step for node + edge (a batch suppresses the per-action snapshots).
   canvas.beginHistoryBatch();
+  let splitNodeId: string;
   try {
+    splitNodeId = useCanvasStore.getState().addNode(
+      CANVAS_NODE_TYPES.model3dSplit,
+      placements[0] ?? { x: resultNode.position.x + MODEL3D_RESULT_NODE_DEFAULT_WIDTH + 72, y: resultNode.position.y }
+    );
     useCanvasStore.getState().addEdge(resultNodeId, splitNodeId);
   } finally {
     useCanvasStore.getState().endHistoryBatch();

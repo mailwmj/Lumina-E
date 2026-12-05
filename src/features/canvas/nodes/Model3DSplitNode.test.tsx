@@ -45,6 +45,10 @@ const SPLIT_MODEL: PublicModel = {
   sort_order: 1,
 };
 
+function connectStore(sourceId: string, targetId: string): void {
+  useCanvasStore.getState().onConnect({ source: sourceId, target: targetId, sourceHandle: 'source', targetHandle: 'target' });
+}
+
 function makeNode(type: CanvasNode['type'], id: string, data = {}, position = { x: 0, y: 0 }): CanvasNode {
   return { ...canvasNodeFactory.createNode(type, position, data), id };
 }
@@ -206,5 +210,48 @@ describe('Model3DSplitNode', () => {
     const retryButton = Array.from(container.querySelectorAll('button'))
       .find((button) => button.textContent?.includes(i18n.t('node.imageNode.retry')));
     expect(retryButton).toBeUndefined();
+  });
+
+  it('retries a failed split result with the original split source job', async () => {
+    const source = makeNode(CANVAS_NODE_TYPES.model3dResult, 'res-1', {
+      resultKind: 'model', relayJobId: 'relay-source-1', completedAt: 1,
+    });
+    const split = makeNode(CANVAS_NODE_TYPES.model3dSplit, 'split-1', { model: SPLIT_MODEL.public_model_id }, { x: 700, y: 0 });
+    const result = makeNode(CANVAS_NODE_TYPES.model3dResult, 'res-parts', {
+      resultKind: 'parts',
+      parts: null,
+      generationError: i18n.t('managed.error.upstream_unavailable'),
+      generationErrorCode: 'upstream_unavailable',
+      generationErrorRetryable: true,
+    });
+    useCanvasStore.getState().setCanvasData([source, split, result], []);
+    connectStore(source.id, split.id);
+    connectStore(split.id, result.id);
+
+    mocks.invoke.mockResolvedValueOnce({
+      job_id: 'relay-split-retried', task: 'model3d_split', status: 'running', error: null, recovery: null, result: null,
+    } satisfies PublicRelayJob);
+    await act(async () => {
+      root.render(<Model3DResultNode {...({ id: 'res-parts', data: result.data, selected: true } as Parameters<typeof Model3DResultNode>[0])} />);
+    });
+
+    const retryButton = Array.from(container.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes(i18n.t('node.imageNode.retry')))!;
+    expect(retryButton).toBeTruthy();
+    expect(retryButton.disabled).toBe(false);
+
+    await act(async () => { retryButton.click(); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(mocks.invoke).toHaveBeenCalledWith('submit_model3d_split_job', {
+      req: expect.objectContaining({ source_job_id: 'relay-source-1', project_id: 'p1' }),
+    });
+    const retried = useCanvasStore.getState().nodes.find((node) => node.id === 'res-parts')!.data as Model3dResultNodeData;
+    expect(retried).toMatchObject({
+      isGenerating: true,
+      relayJobId: 'relay-split-retried',
+      generationError: null,
+      resultKind: 'parts',
+    });
   });
 });
