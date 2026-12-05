@@ -426,6 +426,27 @@ fn parse_glb_positions(bytes: &[u8]) -> Result<Vec<[f32; 3]>, String> {
     Ok(positions)
 }
 
+
+/// 只读 ZIP 中央目录里的条目名（上游 obj zip 使用 DEFLATE，不能用 STORE 假设）。
+fn zip_names(bytes: &[u8]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut at = 0usize;
+    while at + 46 <= bytes.len() {
+        if &bytes[at..at + 4] != b"PK\x01\x02" {
+            at += 1;
+            continue;
+        }
+        let name_len = u16::from_le_bytes(bytes[at + 28..at + 30].try_into().unwrap()) as usize;
+        let start = at + 46;
+        if start + name_len > bytes.len() {
+            break;
+        }
+        names.push(String::from_utf8_lossy(&bytes[start..start + name_len]).to_string());
+        at = start + name_len;
+    }
+    names
+}
+
 fn compare_meshes(baseline: &Mesh, multiview: &Mesh) -> Value {
     let base_sorted = baseline.normalized_extents_sorted();
     let multi_sorted = multiview.normalized_extents_sorted();
@@ -960,6 +981,121 @@ async fn live_image_matting() {
     if pending_activation {
         println!("G3A_MATTING_PENDING_ACTIVATION {}", job.job_id);
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// G3b (a)：`model_format=obj` 的 geometry 生成（B3c 起 obj 映射为上游 FBX）
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "live: needs G3_CONTROL_PLANE_URL/G3_USERNAME/G3_PASSWORD/G3_ASSET_DIR/G3_WORK_DIR"]
+async fn live_obj_format_generation() {
+    let live = Live::new().await;
+    let job_id = job_id_for(
+        env_var("G3_REUSE_JOB"),
+        live.submit_model(json!({
+            "public_model_id": public_model("G3_PUBLIC_MODEL3D", "studio-3d"),
+            "project_id": live.project_id.clone(),
+            "client_request_id": Uuid::new_v4().to_string(),
+            "views": {"front": live.asset("subject.png")},
+            "params": params("textured", 100000, "2k", "obj")
+        })),
+    )
+    .await;
+    let (job, elapsed) = live.wait_job(&job_id).await;
+    live.remember("obj_job", &job.job_id);
+    let report = live.report("obj_format_generation", &job, elapsed, json!({
+        "model_format": "obj",
+        "note": "geometry 的 obj 请求不含 obj_zip（见 G3b 报告），因此用带纹理任务验证 obj_zip"
+    }))
+    .await;
+    live.write_report("obj_format_generation", &report);
+    assert_eq!(job.status, RelayStatus::Succeeded, "{report}");
+
+    let files = report["files"].as_array().unwrap();
+    let formats: Vec<String> = files
+        .iter()
+        .map(|file| file["format"].as_str().unwrap().to_string())
+        .collect();
+    assert!(formats.contains(&"obj_zip".to_string()), "missing obj_zip: {formats:?}");
+    assert!(formats.contains(&"fbx".to_string()), "missing fbx: {formats:?}");
+    let zip_path = files
+        .iter()
+        .find(|file| file["format"] == json!("obj_zip"))
+        .map(|file| file["path"].as_str().unwrap().to_string())
+        .expect("obj_zip path");
+    assert!(zip_path.ends_with(".zip"), "obj zip must be delivered as .zip: {zip_path}");
+    let names = zip_names(&fs::read(&zip_path).unwrap());
+    let has = |extension: &str| names.iter().any(|name| name.to_ascii_lowercase().ends_with(extension));
+    assert!(has(".obj"), "obj zip has no .obj entry: {names:?}");
+    assert!(has(".mtl"), "obj zip has no .mtl entry: {names:?}");
+    live.write_report("obj_format_generation_zip_entries", &json!({
+        "case": "obj_format_generation_zip_entries", "job_id": job.job_id,
+        "formats": formats, "zip_entries": names
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// G3b (b)：以 obj 格式任务为源直接拆分
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "live: needs G3_CONTROL_PLANE_URL/G3_USERNAME/G3_PASSWORD and the obj-format source job"]
+async fn live_split_from_obj_source() {
+    let live = Live::new().await;
+    let source_job = live.recall("obj_job");
+    let job_id = job_id_for(
+        env_var("G3_REUSE_JOB"),
+        live.submit_split(json!({
+            "public_model_id": public_model("G3_PUBLIC_SPLIT", "studio-parts"),
+            "project_id": live.project_id.clone(),
+            "client_request_id": Uuid::new_v4().to_string(),
+            "source_job_id": source_job
+        })),
+    )
+    .await;
+    let (job, elapsed) = live.wait_job(&job_id).await;
+    let report = live.report("split_from_obj_source", &job, elapsed, json!({"source_job_id": source_job})).await;
+    live.write_report("split_from_obj_source", &report);
+    assert_eq!(job.status, RelayStatus::Succeeded, "{report}");
+}
+
+// ---------------------------------------------------------------------------
+// G3b (3)：提交被上游拒绝 → 不得计费（billable_units=0）
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "live: needs G3_CONTROL_PLANE_URL/G3_USERNAME/G3_PASSWORD and a model whose upstream id cannot be served"]
+async fn live_upstream_rejected_billing() {
+    let live = Live::new().await;
+    let job_id = job_id_for(
+        env_var("G3_REUSE_JOB"),
+        live.submit_model(json!({
+            "public_model_id": public_model("G3_PUBLIC_REJECT", "studio-3d-reject"),
+            "project_id": live.project_id.clone(),
+            "client_request_id": Uuid::new_v4().to_string(),
+            "prompt": "a rejected submission",
+            "params": params("geometry", 20000, "4k", "glb")
+        })),
+    )
+    .await;
+    let (job, elapsed) = live.wait_job(&job_id).await;
+    let report = json!({
+        "case": "upstream_rejected_billing",
+        "job_id": job.job_id,
+        "status": job.status,
+        "error": job.error,
+        "elapsed_s": (elapsed * 10.0).round() / 10.0,
+        "files": if job.status == RelayStatus::Succeeded { live.check_outputs(&job) } else { Vec::new() }
+    });
+    live.write_report("upstream_rejected_billing", &report);
+    assert_eq!(job.status, RelayStatus::Failed, "{report}");
+    assert_eq!(
+        job.error.as_ref().map(|error| error.code.as_str()),
+        Some("upstream_rejected"),
+        "{report}"
+    );
 }
 
 // ---------------------------------------------------------------------------
