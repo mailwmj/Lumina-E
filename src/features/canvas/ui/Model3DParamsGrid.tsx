@@ -43,7 +43,11 @@ export function Model3DParamsGrid({
   const generateTypes = options.generate_types ?? [];
   const texResolutions = options.tex_resolutions ?? [];
   const texFormats = options.tex_formats ?? [];
-  const modelFormats = options.model_formats ?? [];
+  const allModelFormats = options.model_formats ?? [];
+  // Geometry results have no OBJ output.
+  const modelFormats = params.generateType === 'geometry'
+    ? allModelFormats.filter((format) => format !== 'obj')
+    : allModelFormats;
   // Every control is driven by catalog options: a model that declares no texture
   // generation must not render PBR/seamless/lighting switches at all.
   const supportsTextured = generateTypes.includes('textured');
@@ -85,7 +89,7 @@ export function Model3DParamsGrid({
     ...(isTextured && params.pbr ? [t('model3d.params.pbrShort')] : []),
     ...(isTextured && texResolutions.length > 0 ? [params.texResolution.toUpperCase()] : []),
     ...(isTextured && texFormats.length > 0 ? [params.texFormat.toUpperCase()] : []),
-    ...(modelFormats.length > 0 ? [params.modelFormat.toUpperCase()] : []),
+    ...(modelFormats.length > 0 ? [(modelFormats.includes(params.modelFormat) ? params.modelFormat : modelFormats[0]).toUpperCase()] : []),
   ];
 
   const hasControls = generateTypes.length > 0

@@ -661,4 +661,35 @@ describe('Model3DGenNode', () => {
     expect(Date.now() - startedAt).toBeLessThan(1000);
     expect(useCanvasStore.getState().nodes.filter((n) => n.type === CANVAS_NODE_TYPES.model3dResult)).toHaveLength(4);
   });
+
+  it('drops obj from the model format options in geometry mode and restores it for textured', async () => {
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, {
+      model: 'studio-3d-pro',
+      params: { ...DEFAULT_MODEL3D_PARAMS, generateType: 'textured', modelFormat: 'obj' },
+    });
+    useCanvasStore.getState().setCanvasData([gen], []);
+    await renderGenNode(gen.id);
+
+    const modelFormatSelect = () => Array.from(container.querySelectorAll<HTMLSelectElement>('select'))
+      .find((select) => Array.from(select.options).some((option) => ['glb', 'obj', 'fbx'].includes(option.value)))!;
+    const optionValues = () => Array.from(modelFormatSelect().options).map((option) => option.value);
+    expect(optionValues()).toContain('obj');
+    expect(modelFormatSelect().value).toBe('obj');
+
+    const geometryRadio = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+      .find((button) => button.textContent === i18n.t('model3d.params.generateTypeGeometry'))!;
+    await act(async () => { geometryRadio.click(); });
+
+    expect(optionValues()).not.toContain('obj');
+    expect(optionValues()).toContain('glb');
+    const switched = useCanvasStore.getState().nodes[0].data as Model3dGenNodeData;
+    expect(switched.params.generateType).toBe('geometry');
+    expect(switched.params.modelFormat).toBe('glb');
+    expect(modelFormatSelect().value).toBe('glb');
+
+    const texturedRadio = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+      .find((button) => button.textContent === i18n.t('model3d.params.generateTypeTextured'))!;
+    await act(async () => { texturedRadio.click(); });
+    expect(optionValues()).toContain('obj');
+  });
 });

@@ -526,4 +526,21 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
     expect(serialized).not.toContain(sentinelKey);
     expect(serialized).not.toContain('upstream.invalid');
   });
+
+  it('never submits the obj format for a geometry (white model) job', async () => {
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 0, y: 0 }, {
+      model: 'studio-3d-v1',
+      prompt: 'clay figure',
+      params: { ...DEFAULT_MODEL3D_PARAMS, generateType: 'geometry', modelFormat: 'obj' },
+    });
+    useCanvasStore.getState().setCanvasData([gen], []);
+
+    tauriMocks.invoke.mockResolvedValueOnce({
+      job_id: 'relay-geometry', task: 'model3d_generate', status: 'running', error: null, recovery: null, result: null,
+    } satisfies PublicRelayJob);
+    await runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n) });
+    const [, args] = tauriMocks.invoke.mock.calls[0] as [string, { req: SubmitModel3dJobRequest }];
+    expect(args.req.params.generate_type).toBe('geometry');
+    expect(args.req.params.model_format).toBe('glb');
+  });
 });
