@@ -2,7 +2,9 @@
 
 ## 进行中
 
-- **3D 模型与组件拆分节点**（方案 `docs/plans/2026-12-04-3d-model-nodes.md`、卡片 `docs/plans/2026-12-05-3d-cards.md`）：S0 实测（累计 290 积分）、P3D Demo、PR3 两轮计划评审完成；已合入 main：L3-1 Rust 中转命令（56581d9）、L3-1b runtime-config 3D options 按模型容错（c425667）、L3-2 3D 模型/结果节点（bd708f9，Sol 三轮评审）、L3-3 查看器与下载（0c44f47）、L3-4 去除背景（7bc63d4；目录无 image_matting 模型时全部入口隐藏）；tranapi B3a/B3b/B3-ui 已合入 tranapi main（未部署）。进行中：L3-5 组件拆分；G3a 真实上游后端链路已通过（d943224 探针分支），G3 全链路待 L3-5。2026-12-05 agy 额度用尽，评审与前端按用户规则改由 deepseek 兜底。待用户：TokenHub 控制台开通「多媒体工具」后付费（抠图 402 `401007`），G3 前完成。
+- **3D 模型与组件拆分节点 — 已发布 v0.2.65，tranapi 已部署东京（2026-12-05）**：L3-1/L3-1b/L3-2/L3-3/L3-4/L3-5 全部合入；tranapi B3a/B3b/B3-ui/B3c 已部署（部署前备份 `/srv/tranapi/backups/pre-3d-relay-20261205.db`，nginx 对 `POST /api/v1/client/relay-jobs` 放宽 48m 已生效，公网冒烟：10MB 提交 401、其他接口 413、迁移 0003 生效）。真实上游联调 G3a/G3b 通过（文生、单图纹理、非对称多视图证明视角被使用、两条拆分路径、OBJ、白标 0 命中、计费），合计约 247 积分。
+  - 待用户：① TokenHub 开通「多媒体工具」后付费（抠图 402 `401007`）；② 组件拆分额度已耗尽（G3b 拆分 `quota_exceeded`），需开通/充值；③ 在后台用真实 Key 建 `tokenhub_relay` 供应商与 `model3d`（以及额度就绪后的 `model3d_split`、`image_matting`）模型——未配置的模型在客户端不出现；配置后由 lead 从 VPS 做一次真实提交冒烟，并补跑抠图返回结构实测与拆分部件 zip 复验。
+  - 探针分支 `probe/G3-real-upstream`（两仓）保留供补跑。
 - 待用户收尾：
   - Windows / macOS 安装包人工核对（Actions run `46109710345`：F12 禁用、登录与强制改密界面、画布生图、Agent 对话、停用后 60s 缓存到期踢回登录页）。
   - 安全收尾：将 `mailwmj/Lumina-E` 改回 private；离线备份 `/etc/tranapi/env` 主密钥并修改超管密码；决定是否保留/清理 `card/G-e2e` 分支（`c0e9bd8`）。
@@ -25,6 +27,7 @@
 - L3-2 建议（R-L3-2，6ec8610）：`Model3DGenNode.tsx:88` 缺 `faceCount` 字段的记录挂载时写成固定 25000（目前无发布数据，仅防御）；参数默认值、错误映射、粘贴清理有重复可合并；L3-2 已带入的去背景逻辑（`slotTransparency`/`onRemoveAllBackgrounds` 等）由 L3-4 接上生产调用方或删除。
 - L3-3 建议：截图保存期间在查看器内双击会冒泡换会话、本次不回填（下次打开自愈）；主代码 1241 行略超 1200。
 - L3-4 建议：视图格缩略图只限宽，竖图长边可达 896px；同图解码中改名会重复解码；批量中切项目后回来续查不改接；96px 采样可能漏判稀疏透明；确认框打开时目录模型被移除确认框残留；分镜节点无去背景入口。
+- L3-5 建议：重试等待中结果节点改连后，错误回包仍覆盖结果（`model3dSplitRun.ts:296`）；白模格式回落取 GLB 而非目录首个非 OBJ 格式（`model3dGenerationRun.ts:139`）。
 - L1b 建议：同 epoch 刷新与 `login`/`change_password` 写文件的极端调度用旧快照覆盖（持 `file_lock` 读最新会话或加轮换序号）；Windows 杀软锁文件时 rename 短退避重试；迟到 401 日志准确反映文件是否已删。
 - 登出与刷新竞态：刷新已在服务端轮换、回包未到时登出，服务端旧会话 30 天后过期；可选改进为登出走 `refresh_gate` 等待在途刷新完成后再撤销（L1 第二轮探针）。
 - 遗留命名检查：`en.json` 中 `autoVideo`/`sd2VideoGen` 仅用于二期预留节点，暂不影响一期；待建立一键 `verify` 桌面端冒烟脚本与 `npm run lint`（见 `docs/DEVELOPMENT.md`）。
