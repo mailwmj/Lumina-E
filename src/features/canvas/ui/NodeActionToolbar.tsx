@@ -12,6 +12,7 @@ import { NodeToolbar as ReactFlowNodeToolbar } from '@xyflow/react';
 import { createPortal } from 'react-dom';
 import { usePopoverDismiss } from '@/components/ui/usePopoverDismiss';
 import {
+  Blocks,
   Copy,
   Crop,
   Download,
@@ -66,6 +67,7 @@ import { Model3DDownloadMenu } from './Model3DDownloadMenu';
 import { NodeInlineError } from './NodeInlineError';
 import { formatImageMattingErrorMessage, runImageMattingForNode } from '@/features/canvas/application/imageMattingRun';
 import { listManagedImageMattingModels, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { createModel3dSplitNodeForResult } from '@/features/canvas/application/model3dSplitRun';
 
 import { logger } from '@/lib/logger';
 import {
@@ -390,6 +392,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
   );
   const model3dPartPaths = isModel3dResultReady && node.data.parts ? node.data.parts.map((part) => part.path) : null;
   const canViewModel3d = isModel3dResultReady && (Boolean(node.data.modelUrl) || Boolean(node.data.parts?.length));
+  const canSplitModel3d = isModel3dResultReady;
   // Split results download as one parts zip even when no merged GLB exists.
   const canDownloadModel3d = isModel3dResultReady
     && (model3dDownloadOptions.length > 0 || Boolean(model3dPartPaths?.length));
@@ -447,6 +450,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
   const hasVisibleActions = Boolean(
     canRemoveBackground
     || canViewModel3d
+    || canSplitModel3d
     || canDownloadModel3d
     || canShowGenerationRecord
     || canCopyImage
@@ -496,6 +500,16 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
           >
             <Eye className="h-3.5 w-3.5" />
             {t('model3d.toolbar.view')}
+          </UiChipButton>
+        )}
+        {canSplitModel3d && (
+          <UiChipButton
+            key="model3d-split"
+            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
+            onClick={() => createModel3dSplitNodeForResult(node.id)}
+          >
+            <Blocks className="h-3.5 w-3.5" />
+            {t('model3d.toolbar.split')}
           </UiChipButton>
         )}
         {canDownloadModel3d && (

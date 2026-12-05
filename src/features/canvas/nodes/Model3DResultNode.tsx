@@ -12,6 +12,12 @@ import {
 import { resolveNodeDisplayName } from '@/features/canvas/domain/nodeDisplay';
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
 import { findModel3dGenerationSource, formatModel3dRunErrorMessage, retryModel3dResultNode } from '@/features/canvas/application/model3dGenerationRun';
+import {
+  canRetryModel3dSplitResult,
+  findModel3dSplitProducerNodeId,
+  formatModel3dSplitError,
+  retryModel3dSplitResultNode,
+} from '@/features/canvas/application/model3dSplitRun';
 import { ImageGenerationFailureActions } from '@/features/canvas/ui/ImageGenerationFailureActions';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
 import { NodeProgressOverlay } from '@/features/canvas/ui/NodeProgressOverlay';
@@ -110,11 +116,19 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
     return parts.length > 0 ? parts.join(' · ') : null;
   }, [data.faceCount, data.parts, data.requestedModelFormat, isReady, isSplitResult, t]);
 
-  const canRetry = data.resultKind === 'model' && data.generationErrorRetryable === true;
+  const splitProducerNodeId = useCanvasStore((state) => findModel3dSplitProducerNodeId(id, state.nodes, state.edges));
+  const canRetrySplitResult = isSplitResult
+    && splitProducerNodeId !== null
+    && canRetryModel3dSplitResult(data);
+  const canRetry = canRetrySplitResult || (data.resultKind === 'model' && data.generationErrorRetryable === true);
   const handleRetry = useCallback(async () => {
-    try { await retryModel3dResultNode(id, { t }); }
-    catch (error) { throw new Error(formatModel3dRunErrorMessage(t, error)); }
-  }, [id, t]);
+    try {
+      if (isSplitResult) await retryModel3dSplitResultNode(id, { t });
+      else await retryModel3dResultNode(id, { t });
+    } catch (error) {
+      throw new Error(isSplitResult ? formatModel3dSplitError(t, error) : formatModel3dRunErrorMessage(t, error));
+    }
+  }, [id, isSplitResult, t]);
 
   const badges = (
     <>
@@ -160,8 +174,11 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
               <AlertTriangle className="h-6 w-6 opacity-90" />
               <span className="text-center text-xs font-medium leading-5 text-danger">{t('model3d.result.failed')}</span>
               <ImageGenerationFailureActions
-                id={id} data={data} canRetry={canRetry} retryDisabled={!sourceNodeId}
-                retryTooltip={!sourceNodeId ? t('model3d.error.retrySourceMissing') : t('node.imageNode.retry')}
+                id={id} data={data} canRetry={canRetry}
+                retryDisabled={isSplitResult ? splitProducerNodeId === null : !sourceNodeId}
+                retryTooltip={(isSplitResult ? splitProducerNodeId === null : !sourceNodeId)
+                  ? t('model3d.error.retrySourceMissing')
+                  : t('node.imageNode.retry')}
                 onRetry={handleRetry}
               />
             </div>

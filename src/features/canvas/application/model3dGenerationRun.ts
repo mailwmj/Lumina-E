@@ -121,6 +121,11 @@ export function normalizeModel3dParamsForOptions(
       : Math.min(options.face_count.max, Math.max(options.face_count.min, requestedFaceCount)))
     : requestedFaceCount;
 
+  // Geometry (white model) results carry no OBJ, so that format is not offered there.
+  const modelFormats = options.model_formats?.length
+    ? options.model_formats.filter((format) => generateType !== 'geometry' || format !== 'obj')
+    : options.model_formats;
+
   return {
     generateType,
     faceCount,
@@ -131,7 +136,7 @@ export function normalizeModel3dParamsForOptions(
     seamless: Boolean(base.seamless),
     keepLighting: Boolean(base.keepLighting),
     aoStrength: Number.isFinite(base.aoStrength) ? Math.round(Math.min(1, Math.max(0, base.aoStrength)) * 100) / 100 : 0,
-    modelFormat: pickOption(options.model_formats, base.modelFormat, 'glb'),
+    modelFormat: pickOption(modelFormats, base.modelFormat, 'glb'),
   };
 }
 
