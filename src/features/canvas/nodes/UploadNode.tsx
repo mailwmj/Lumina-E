@@ -33,7 +33,15 @@ import {
 } from '@/features/canvas/domain/nodeDisplay';
 import { canvasEventBus } from '@/features/canvas/application/canvasServices';
 import { NodeResizeHandle } from '@/features/canvas/ui/NodeResizeHandle';
-import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
+import {
+  resolveNodeStatusSurfaceClass,
+  resolveNodeSurfaceStateClass,
+} from '@/features/canvas/ui/nodeSurfaceStyles';
+import { NodeMattingStatusOverlay } from '@/features/canvas/ui/NodeMattingStatusOverlay';
+import {
+  clearImageMattingNodeError,
+  useImageMattingNodeState,
+} from '@/features/canvas/application/imageMattingRun';
 import {
   CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
   prepareNodeImageFromFile,
@@ -91,6 +99,12 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
     stableLoaded: boolean;
   } | null>(null);
   const [transientPreviewUrl, setTransientPreviewUrl] = useState<string | null>(null);
+  const mattingState = useImageMattingNodeState(id, data.imageUrl ?? data.referenceImageUrl);
+  const isMattingRunning = mattingState?.status === 'running';
+  const hasMattingError = mattingState?.status === 'error' && Boolean(mattingState.errorMessage);
+  const handleDismissMattingError = useCallback(() => {
+    clearImageMattingNodeError(id);
+  }, [id]);
   const resolvedAspectRatio = data.aspectRatio || '1:1';
   const compactSize = resolveMinEdgeFittedSize(resolvedAspectRatio, {
     minWidth: EXPORT_RESULT_NODE_MIN_WIDTH,
@@ -126,6 +140,7 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
       const sequence = uploadSequenceRef.current + 1;
       uploadSequenceRef.current = sequence;
       const started = performance.now();
+      clearImageMattingNodeError(id);
       clearTransientPreview();
       const optimisticPreviewUrl = URL.createObjectURL(file);
       setTransientPreviewUrl(optimisticPreviewUrl);
@@ -308,16 +323,19 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
     <div
       className={`
         group relative overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/85 p-0 transition-colors duration-150
-        ${resolveNodeSurfaceStateClass(selected)}
+        ${hasMattingError
+          ? resolveNodeStatusSurfaceClass('danger', selected)
+          : resolveNodeSurfaceStateClass(selected)}
       `}
       style={{ width: resolvedWidth, height: resolvedHeight }}
+      aria-busy={isMattingRunning || undefined}
       onClick={handleNodeClick}
       onDrop={handleDrop}
       onDragOver={handleDragOver}
     >
       {data.imageUrl || transientPreviewUrl ? (
         <div
-          className="block h-full w-full overflow-hidden rounded-[var(--node-radius)] bg-bg-dark"
+          className="relative h-full w-full overflow-hidden rounded-[var(--node-radius)] bg-bg-dark"
         >
           <CanvasNodeImage
                 viewerNodeId={id}
@@ -327,6 +345,10 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
             className="h-full w-full object-contain"
             onLoad={handleImageLoad}
             showResolutionPreview={false}
+          />
+          <NodeMattingStatusOverlay
+            state={mattingState}
+            onDismissError={handleDismissMattingError}
           />
         </div>
       ) : (

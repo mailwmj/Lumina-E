@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { UiButton, UiPanel, UiTooltip } from '@/components/ui';
-import { AlertTriangle, CenterFocus, Eraser, Image as ImageIcon, Upload, X } from '@/components/ui/icons';
+import { AlertTriangle, CenterFocus, Eraser, Image as ImageIcon, Loader2, Upload, X } from '@/components/ui/icons';
 import type { View3d } from '@/features/canvas/domain/canvasNodes';
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
 import { MODEL3D_VIEW_ORDER, type CanvasImagePickerCandidate, type Model3dViewBindingsMap } from '@/features/canvas/application/model3dViewBinding';
@@ -58,6 +58,7 @@ export interface Model3DViewStripProps {
   canvasImageCandidates: readonly CanvasImagePickerCandidate[];
   slotTransparency?: Partial<Record<View3d, boolean>>;
   disabled?: boolean;
+  isRemovingBackground?: boolean;
   onRemoveAllBackgrounds?: () => void;
   onRemoveSlotBackground?: (slot: View3d) => void;
   onLocateSource: (sourceNodeId: string) => void;
@@ -69,6 +70,7 @@ export interface Model3DViewStripProps {
 
 export function Model3DViewStrip({
   bindings, frontMissingError, invalidViews, canvasImageCandidates, slotTransparency, disabled = false,
+  isRemovingBackground = false,
   onRemoveAllBackgrounds, onRemoveSlotBackground, onLocateSource, onRemoveSlot, onSwapSlots,
   onPickFromCanvas, onLocalUpload,
 }: Model3DViewStripProps) {
@@ -150,11 +152,12 @@ export function Model3DViewStrip({
         <span className="text-[10px] font-medium text-text-muted">{t('model3d.views.title')}</span>
         {onRemoveAllBackgrounds && (
           <UiButton
-            type="button" variant="muted" size="sm" disabled={disabled || !hasNonTransparent}
+            type="button" variant="muted" size="sm" disabled={disabled || isRemovingBackground || !hasNonTransparent}
             className="nodrag nowheel !h-5 !rounded-md !px-2 !text-[10px] gap-1"
             onClick={(e) => { e.stopPropagation(); onRemoveAllBackgrounds(); }}
           >
-            <Eraser className="h-3 w-3" />{t('model3d.views.removeBackground')}
+            {isRemovingBackground ? <Loader2 className="h-3 w-3 animate-spin" /> : <Eraser className="h-3 w-3" />}
+            {t(isRemovingBackground ? 'nodeToolbar.removeBackgroundRunning' : 'model3d.views.removeBackground')}
           </UiButton>
         )}
       </div>
@@ -247,7 +250,7 @@ export function Model3DViewStrip({
                 <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-0.5 rounded-md border border-[var(--ui-border-strong)] bg-[var(--ui-surface-elevated)] p-0.5 opacity-0 shadow-[var(--ui-shadow-toolbar)] transition-opacity duration-150 group-hover/slot:pointer-events-auto group-hover/slot:opacity-100 group-focus-within/slot:pointer-events-auto group-focus-within/slot:opacity-100">
                   {onRemoveSlotBackground && (
                     <UiTooltip content={isTransparent ? t('model3d.views.backgroundRemoved') : t('model3d.views.removeBackground')} delay={120}>
-                      <button type="button" aria-label={t('model3d.views.removeBackground')} disabled={isTransparent} onClick={(e) => { e.stopPropagation(); onRemoveSlotBackground(key); }} className="nodrag nowheel inline-flex h-5 w-5 items-center justify-center rounded text-text-dark transition-colors hover:bg-[var(--ui-hover)] disabled:cursor-not-allowed disabled:opacity-35">
+                      <button type="button" aria-label={t('model3d.views.removeBackground')} disabled={isTransparent || isRemovingBackground} onClick={(e) => { e.stopPropagation(); onRemoveSlotBackground(key); }} className="nodrag nowheel inline-flex h-5 w-5 items-center justify-center rounded text-text-dark transition-colors hover:bg-[var(--ui-hover)] disabled:cursor-not-allowed disabled:opacity-35">
                         <Eraser className="h-3 w-3" />
                       </button>
                     </UiTooltip>

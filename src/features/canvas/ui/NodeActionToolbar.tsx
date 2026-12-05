@@ -19,6 +19,7 @@ import {
   Eraser,
   Eye,
   FolderOpen,
+  Loader2,
   PenLine,
   RefreshCw,
   Scissors,
@@ -64,8 +65,11 @@ import {
   resolveModel3dDefaultFormat,
 } from '@/features/canvas/application/model3dDownload';
 import { Model3DDownloadMenu } from './Model3DDownloadMenu';
-import { NodeInlineError } from './NodeInlineError';
-import { formatImageMattingErrorMessage, runImageMattingForNode } from '@/features/canvas/application/imageMattingRun';
+import {
+  ImageMattingRunError,
+  runImageMattingForNode,
+  useImageMattingNodeState,
+} from '@/features/canvas/application/imageMattingRun';
 import { listManagedImageMattingModels, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { createModel3dSplitNodeForResult } from '@/features/canvas/application/model3dSplitRun';
 
@@ -437,15 +441,18 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     && Boolean(node.data.imageUrl)
     && !node.data.isGenerating
     && !node.data.generationError;
-  const [isRemovingBackground, setIsRemovingBackground] = useState(false);
-  const [mattingError, setMattingError] = useState<string | null>(null);
+  const mattingState = useImageMattingNodeState(node.id);
+  const isRemovingBackground = mattingState?.status === 'running';
   const handleRemoveBackground = useCallback(async () => {
     if (isRemovingBackground) return;
-    setIsRemovingBackground(true);
-    setMattingError(null);
-    try { await runImageMattingForNode(node.id, { t }); }
-    catch (error) { setMattingError(formatImageMattingErrorMessage(t, error)); }
-    finally { setIsRemovingBackground(false); }
+    try {
+      await runImageMattingForNode(node.id, { t });
+    } catch (error) {
+      if (error instanceof ImageMattingRunError && (error.code === 'ALREADY_RUNNING' || error.code === 'PROJECT_CHANGED')) {
+        return;
+      }
+      logger.warn('[NodeActionToolbar] background removal failed', { nodeId: node.id, error });
+    }
   }, [isRemovingBackground, node.id, t]);
   const hasVisibleActions = Boolean(
     canRemoveBackground
@@ -637,7 +644,11 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
               void handleRemoveBackground();
             }}
           >
-            <Eraser className="h-3.5 w-3.5" />
+            {isRemovingBackground ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Eraser className="h-3.5 w-3.5" />
+            )}
             {t(isRemovingBackground ? 'nodeToolbar.removeBackgroundRunning' : 'nodeToolbar.removeBackground')}
           </UiChipButton>
         )}
@@ -698,12 +709,6 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
           </UiChipButton>
         )}
       </UiPanel>
-
-      {mattingError && (
-        <div className="absolute left-1/2 top-full z-[120] mt-1 w-[280px] -translate-x-1/2">
-          <NodeInlineError message={mattingError} className="text-left" />
-        </div>
-      )}
 
       {model3dDownloadAnchor && isModel3dResultNode(node) && typeof document !== 'undefined' && createPortal(
         <div

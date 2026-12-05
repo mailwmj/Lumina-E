@@ -1,42 +1,25 @@
 import type { TFunction } from 'i18next';
 import { v4 as uuidv4 } from 'uuid';
+import { create } from 'zustand';
 import { extractManagedError, type ManagedError, type PublicModel } from '@/commands/managed';
-import {
-  getRelayJob, submitImageMattingJob,
-  type PublicRelayJob,
-} from '@/commands/relay';
-import {
-  CANVAS_NODE_TYPES, DEFAULT_ASPECT_RATIO, EXPORT_RESULT_NODE_DEFAULT_WIDTH,
-  EXPORT_RESULT_NODE_LAYOUT_HEIGHT, EXPORT_RESULT_NODE_MIN_HEIGHT, EXPORT_RESULT_NODE_MIN_WIDTH,
-  isExportImageNode, isUploadNode,
-  type CanvasNode, type ExportImageNodeData, type View3d,
-} from '@/features/canvas/domain/canvasNodes';
-import { resolveNodeDisplayName } from '@/features/canvas/domain/nodeDisplay';
+import { getRelayJob, submitImageMattingJob, type PublicRelayJob } from '@/commands/relay';
+import { isExportImageNode, isUploadNode, type CanvasNode, type View3d } from '@/features/canvas/domain/canvasNodes';
 import { resolveGenerationPollDelay, resolveImageGenerationRecoveryState } from '@/features/canvas/application/generationJobRecovery';
-import { resolveFittedImageNodeSize } from '@/features/canvas/application/imageNodeSizing';
 import { resolveImageCommandSource } from '@/features/canvas/application/imageCommandSource';
-import { resolveImageResultBatchPositions } from '@/features/canvas/application/imageResultPlacement';
 import {
   CANVAS_IMAGE_PREVIEW_MAX_DIMENSION, createNodeImagePreview, loadImageElement,
+  type PreparedNodeImagePreview,
 } from '@/features/canvas/application/imageData';
-import {
-  MODEL3D_VIEW_ORDER, resolveModel3dViewsState, rewireModel3dViewEdges,
-} from '@/features/canvas/application/model3dViewBinding';
-import {
-  listManagedImageMattingModels, useManagedCatalogStore, type ImageMattingModelDefinition,
-} from '@/features/managed/managedCatalogStore';
+import { MODEL3D_VIEW_ORDER, resolveModel3dViewsState } from '@/features/canvas/application/model3dViewBinding';
+import { listManagedImageMattingModels, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { logger } from '@/lib/logger';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useProjectStore } from '@/stores/projectStore';
 
 export type ImageMattingRunErrorCode =
-  | 'NODE_NOT_FOUND'
-  | 'IMAGE_UNAVAILABLE'
-  | 'MODEL_REQUIRED'
-  | 'SUBMISSION_FAILED'
-  | 'PROJECT_CHANGED'
-  | 'ALREADY_RUNNING';
+  | 'NODE_NOT_FOUND' | 'IMAGE_UNAVAILABLE' | 'MODEL_REQUIRED'
+  | 'SUBMISSION_FAILED' | 'PROJECT_CHANGED' | 'ALREADY_RUNNING';
 
 export class ImageMattingRunError extends Error {
   constructor(
@@ -49,29 +32,44 @@ export class ImageMattingRunError extends Error {
   }
 }
 
+export interface ImageMattingNodeState {
+  status: 'running' | 'error';
+  startedAt: number | null;
+  errorMessage: string | null;
+  projectId: string;
+  sourceImageKey?: string;
+  runToken?: symbol;
+}
+
+/** Memory-only busy and error states for in-place background removal (never persisted to node data). */
+export const useImageMattingStore = create<{
+  nodes: Record<string, ImageMattingNodeState>;
+  runningModel3dIds: Record<string, symbol>;
+}>(() => ({ nodes: {}, runningModel3dIds: {} }));
+
 export interface ImageMattingNodeRunResult {
   sourceNodeId: string;
-  resultNodeId: string;
   jobId: string;
   status: 'succeeded' | 'failed' | 'stopped';
+  imagePath?: string;
+  errorMessage?: string;
 }
 
 export interface Model3dMattingViewResult {
   view: View3d;
-  resultNodeId: string | null;
+  sourceNodeId: string;
   status: 'succeeded' | 'failed';
 }
 
 export interface Model3dMattingRunResult {
   targetNodeId: string;
   results: Model3dMattingViewResult[];
-  rewiredViewCount: number;
+  replacedNodeCount: number;
   partialErrorMessage?: string;
 }
 
 export interface RunImageMattingNodeOptions {
   t: TFunction;
-  onResultNodesCreated?: (resultNodeIds: readonly string[]) => void;
 }
 
 export interface RunModel3dViewMattingOptions extends RunImageMattingNodeOptions {
@@ -79,43 +77,124 @@ export interface RunModel3dViewMattingOptions extends RunImageMattingNodeOptions
   views?: readonly View3d[];
 }
 
+export const MATTING_EXPECTED_DURATION_MS = 45_000;
 const MATTING_POLL_INTERVAL_MS = 1400;
-const MATTING_EXPECTED_DURATION_MS = 45_000;
-/** Transient relay/control-plane failures keep the job id and are retried with backoff. */
 const MAX_TRANSIENT_POLL_BACKOFF_MS = 30_000;
 /** Downscaled alpha scan: enough to see a single transparent pixel without decoding 4K images. */
 const TRANSPARENCY_SCAN_MAX_EDGE = 96;
 const MAX_CACHED_TRANSPARENCY = 256;
-const inFlightKeys = new Set<string>();
 
-const CLEARED_ERROR_FIELDS = {
-  generationError: null,
-  generationErrorCode: null,
-  generationErrorRetryable: null,
-  generationErrorDetails: null,
-  generationDebugContext: undefined,
-  generationRecoveryState: null,
-  generationRetryCount: 0,
-  generationNextRetryAt: null,
-  generationRetryError: null,
+const inFlightNodeTokens = new Map<string, symbol>();
+const inFlightModel3dTokens = new Map<string, symbol>();
+const activeLegacyPollNodeIds = new Set<string>();
+
+const CLEARED_LEGACY_ERROR_FIELDS = {
+  generationError: null, generationErrorCode: null, generationErrorRetryable: null,
+  generationErrorDetails: null, generationDebugContext: undefined, generationRecoveryState: null,
+  generationRetryCount: 0, generationNextRetryAt: null, generationRetryError: null,
 } as const;
 
-interface MattingSubmission {
-  key: string;
-  sourceNodeId: string;
-  imagePath: string;
-  job: PublicRelayJob;
-}
-
-function resolveActiveProjectId(): string {
+const resolveActiveProjectId = (): string => {
   const projectState = useProjectStore.getState();
   return projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
+};
+
+let lastObservedProjectId = resolveActiveProjectId();
+useProjectStore.subscribe(() => {
+  const nextProjectId = resolveActiveProjectId();
+  if (nextProjectId === lastObservedProjectId) return;
+  lastObservedProjectId = nextProjectId;
+  useImageMattingStore.setState({ nodes: {}, runningModel3dIds: {} });
+});
+
+const resolveImageMattingModel = (models: readonly PublicModel[]) => listManagedImageMattingModels(models)[0] ?? null;
+const isInPlaceMattableNode = (node: CanvasNode | undefined): boolean => Boolean(node && (isUploadNode(node) || isExportImageNode(node)));
+
+function resolveNodeImageSnapshot(node: CanvasNode | undefined): string | null {
+  if (!node || !isInPlaceMattableNode(node)) return null;
+  const data = node.data as { imageUrl?: string | null; referenceImageUrl?: string | null };
+  const raw = data.imageUrl ?? data.referenceImageUrl ?? '';
+  return raw ? resolveImageCommandSource(raw) : null;
 }
 
-function resolveImageMattingModel(
-  models: readonly PublicModel[]
-): ImageMattingModelDefinition | null {
-  return listManagedImageMattingModels(models)[0] ?? null;
+const isSourceNodeStillValid = (sourceNodeId: string, expectedImagePath: string): boolean =>
+  resolveNodeImageSnapshot(useCanvasStore.getState().nodes.find((item) => item.id === sourceNodeId)) === expectedImagePath;
+
+const buildReplacedImagePatch = (imagePath: string, preview: PreparedNodeImagePreview | null) => ({
+  imageUrl: imagePath,
+  previewImageUrl: preview?.previewImageUrl ?? imagePath,
+  referenceImageUrl: preview?.referenceImageUrl ?? imagePath,
+  ...(preview?.aspectRatio ? { aspectRatio: preview.aspectRatio } : {}),
+});
+
+function patchNodeMattingState(nodeId: string, runToken: symbol, nextState: ImageMattingNodeState | null): void {
+  if (nextState && resolveActiveProjectId() !== nextState.projectId) return;
+  useImageMattingStore.setState((state) => {
+    const current = state.nodes[nodeId];
+    if (nextState === null) {
+      if (!current || current.runToken !== runToken) return state;
+      const next = { ...state.nodes };
+      delete next[nodeId];
+      return { nodes: next };
+    }
+    if (nextState.status === 'error' && current && current.runToken !== runToken) return state;
+    return { nodes: { ...state.nodes, [nodeId]: nextState } };
+  });
+}
+
+function recordNodeMattingError(
+  nodeId: string,
+  projectId: string,
+  runToken: symbol,
+  expectedImagePath: string,
+  errorMessage: string
+): boolean {
+  if (resolveActiveProjectId() !== projectId || !isSourceNodeStillValid(nodeId, expectedImagePath)) {
+    patchNodeMattingState(nodeId, runToken, null);
+    return false;
+  }
+  patchNodeMattingState(nodeId, runToken, {
+    status: 'error', startedAt: null, errorMessage, projectId, sourceImageKey: expectedImagePath, runToken,
+  });
+  return true;
+}
+
+function setModel3dMattingRunning(targetNodeId: string, runToken: symbol, active: boolean): void {
+  useImageMattingStore.setState((state) => {
+    if (active) return { runningModel3dIds: { ...state.runningModel3dIds, [targetNodeId]: runToken } };
+    if (state.runningModel3dIds[targetNodeId] !== runToken) return state;
+    const next = { ...state.runningModel3dIds };
+    delete next[targetNodeId];
+    return { runningModel3dIds: next };
+  });
+}
+
+/** Reads memory-only matting state for one image node; hides errors once the image changes or project switches. */
+export function useImageMattingNodeState(
+  nodeId: string,
+  currentImageSource?: string | null
+): ImageMattingNodeState | null {
+  const entry = useImageMattingStore((state) => state.nodes[nodeId] ?? null);
+  const activeProjectId = useProjectStore((state) => state.currentProject?.id ?? state.currentProjectId ?? '');
+  if (!entry || entry.projectId !== activeProjectId) return null;
+  if (entry.status === 'error' && currentImageSource !== undefined && entry.sourceImageKey !== undefined) {
+    const currentKey = currentImageSource ? resolveImageCommandSource(currentImageSource) ?? '' : '';
+    if (currentKey !== entry.sourceImageKey) return null;
+  }
+  return entry;
+}
+
+export const useIsModel3dMattingRunning = (nodeId: string): boolean =>
+  useImageMattingStore((state) => Boolean(state.runningModel3dIds[nodeId]));
+
+export function clearImageMattingNodeError(nodeId: string): void {
+  useImageMattingStore.setState((state) => {
+    const current = state.nodes[nodeId];
+    if (!current || current.status !== 'error') return state;
+    const next = { ...state.nodes };
+    delete next[nodeId];
+    return { nodes: next };
+  });
 }
 
 /** Quota failures need an explicit remedy because background removal is billed per image. */
@@ -128,13 +207,9 @@ export function formatImageMattingErrorMessage(t: TFunction, error: unknown): st
   }
   if (error instanceof ImageMattingRunError) {
     if (error.code === 'MODEL_REQUIRED') return t('nodeToolbar.removeBackgroundNoModel');
-    return error.code === 'SUBMISSION_FAILED' && error.message
-      ? error.message
-      : t('nodeToolbar.removeBackgroundFailed');
+    return error.code === 'SUBMISSION_FAILED' && error.message ? error.message : t('nodeToolbar.removeBackgroundFailed');
   }
-  return error instanceof Error && error.message.trim()
-    ? error.message
-    : t('nodeToolbar.removeBackgroundFailed');
+  return t('nodeToolbar.removeBackgroundFailed');
 }
 
 const transparencyCache = new Map<string, Promise<boolean | null>>();
@@ -157,13 +232,10 @@ function scanImageAlpha(image: HTMLImageElement): boolean | null {
   try {
     data = context.getImageData(0, 0, width, height).data;
   } catch (error) {
-    // A tainted canvas cannot be sampled; fall back to "unknown" instead of guessing.
     logger.warn('[ImageMatting] alpha scan blocked', { error });
     return null;
   }
-  for (let index = 3; index < data.length; index += 4) {
-    if (data[index] < 255) return true;
-  }
+  for (let index = 3; index < data.length; index += 4) if (data[index] < 255) return true;
   return false;
 }
 
@@ -182,224 +254,349 @@ export function resolveImageTransparency(source: string): Promise<boolean | null
 const waitForPoll = (delayMs: number): Promise<void> =>
   new Promise<void>((resolve) => { globalThis.setTimeout(resolve, Math.max(0, delayMs)); });
 
-function isMattingJobCurrent(nodeId: string, jobId: string): boolean {
-  const data = useCanvasStore.getState().nodes.find((node) => node.id === nodeId)?.data as Record<string, unknown> | undefined;
-  return data?.relayJobId === jobId && data.isGenerating === true;
-}
+type TerminalPollOutcome =
+  | { status: 'succeeded'; imagePath: string }
+  | { status: 'failed'; errorCode: string; errorMessage: string; retryable: boolean }
+  | { status: 'stopped' };
 
-function resolveSourceAspectRatio(node: CanvasNode | undefined): string {
-  const raw = node?.data?.aspectRatio;
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : DEFAULT_ASPECT_RATIO;
-}
-
-/**
- * Creates one transparent-background placeholder per submitted job, next to its source image,
- * inside a single history entry so the batch is one undo step.
- */
-function createMattingResultNodes(
-  submissions: readonly MattingSubmission[],
-  t: TFunction
-): Array<string | null> {
-  if (submissions.length === 0) return [];
-  const store = useCanvasStore.getState();
-  store.beginHistoryBatch();
-  const nodeIds: Array<string | null> = [];
-  try {
-    for (const submission of submissions) {
-      const state = useCanvasStore.getState();
-      const sourceNode = state.nodes.find((node) => node.id === submission.sourceNodeId);
-      // The source may be deleted while the submit is in flight; the job result is simply dropped.
-      if (!sourceNode) {
-        nodeIds.push(null);
-        continue;
-      }
-      const size = resolveFittedImageNodeSize(
-        resolveSourceAspectRatio(sourceNode),
-        { width: EXPORT_RESULT_NODE_DEFAULT_WIDTH, height: EXPORT_RESULT_NODE_LAYOUT_HEIGHT },
-        { minWidth: EXPORT_RESULT_NODE_MIN_WIDTH, minHeight: EXPORT_RESULT_NODE_MIN_HEIGHT });
-      const [position] = resolveImageResultBatchPositions({
-        sourceNodeId: sourceNode.id,
-        nodes: state.nodes,
-        edges: state.edges,
-        resultSize: size,
-        resultCount: 1,
-      });
-      const title = `${resolveNodeDisplayName(sourceNode.type, sourceNode.data)} · ${t('nodeToolbar.removeBackground')}`;
-      const [nodeId] = state.addNodeBatch([{
-        type: CANVAS_NODE_TYPES.exportImage,
-        position: position ?? { x: 0, y: 0 },
-        width: size.width,
-        height: size.height,
-        data: {
-          displayName: title,
-          imageUrl: null,
-          previewImageUrl: null,
-          referenceImageUrl: null,
-          aspectRatio: resolveSourceAspectRatio(sourceNode),
-          resultKind: 'generic',
-          isGenerating: true,
-          generationStartedAt: Date.now(),
-          generationDurationMs: MATTING_EXPECTED_DURATION_MS,
-          generationJobId: null,
-          relayJobId: submission.job.job_id,
-          ...CLEARED_ERROR_FIELDS,
-        } satisfies Partial<ExportImageNodeData>,
-      }]);
-      if (!nodeId) {
-        nodeIds.push(null);
-        continue;
-      }
-      // The history batch snapshot covers node and edge together; the source keeps its own edge.
-      useCanvasStore.getState().addEdge(submission.sourceNodeId, nodeId);
-      nodeIds.push(nodeId);
-    }
-  } finally {
-    useCanvasStore.getState().endHistoryBatch();
-  }
-  return nodeIds;
-}
-
-function failMattingNode(nodeId: string, message: string, code: string | null, retryable: boolean): void {
-  useCanvasStore.getState().updateNodeData(nodeId, {
-    ...CLEARED_ERROR_FIELDS,
-    isGenerating: false,
-    generationStartedAt: null,
-    generationJobId: null,
-    relayJobId: null,
-    generationError: message,
-    generationErrorCode: code,
-    generationErrorRetryable: retryable,
-    generationErrorDetails: code,
-  });
-}
-
-async function completeMattingNode(nodeId: string, jobId: string, imagePath: string, projectId: string): Promise<void> {
-  const preview = await createNodeImagePreview(imagePath, CANVAS_IMAGE_PREVIEW_MAX_DIMENSION, projectId)
-    .catch((error) => {
-      logger.warn('[ImageMatting] preview failed', { nodeId, error });
-      return null;
-    });
-  if (!isMattingJobCurrent(nodeId, jobId)) return;
-  useCanvasStore.getState().updateNodeData(nodeId, {
-    imageUrl: imagePath,
-    previewImageUrl: preview?.previewImageUrl ?? imagePath,
-    referenceImageUrl: preview?.referenceImageUrl ?? imagePath,
-    ...(preview?.aspectRatio ? { aspectRatio: preview.aspectRatio } : {}),
-    isGenerating: false,
-    generationStartedAt: null,
-    generationJobId: null,
-    relayJobId: null,
-    ...CLEARED_ERROR_FIELDS,
-  });
-}
-
-interface PollMattingOptions {
+async function pollRelayMattingToTerminal(options: {
+  jobId: string;
   nodeId: string;
-  projectId: string;
+  initialJob?: PublicRelayJob;
   t: TFunction;
   isActive: () => boolean;
-}
+  onTransientRetry?: (nextRetryAt: number, errorMessage: string) => void;
+  onRunning?: (job: PublicRelayJob) => 'continue' | 'stop' | { failCode: string; failMessage: string };
+}): Promise<TerminalPollOutcome> {
+  const { jobId, nodeId, t, isActive, onTransientRetry, onRunning } = options;
+  let transientFailures = 0;
+  let pendingInitial = options.initialJob && options.initialJob.status !== 'running' ? options.initialJob : null;
 
-const activePollNodeIds = new Set<string>();
-
-/** True while the running app already polls this node, so the resume effect does not double-poll. */
-export function isImageMattingPollActive(nodeId: string): boolean {
-  return activePollNodeIds.has(nodeId);
-}
-
-async function pollMattingJob(options: PollMattingOptions): Promise<'succeeded' | 'failed' | 'stopped'> {
-  activePollNodeIds.add(options.nodeId);
-  try {
-    return await runMattingPollLoop(options);
-  } finally {
-    activePollNodeIds.delete(options.nodeId);
-  }
-}
-
-async function runMattingPollLoop({ nodeId, projectId, t, isActive }: PollMattingOptions): Promise<'succeeded' | 'failed' | 'stopped'> {
   while (isActive()) {
-    const data = useCanvasStore.getState().nodes.find((node) => node.id === nodeId)?.data as Record<string, unknown> | undefined;
-    const jobId = typeof data?.relayJobId === 'string' ? data.relayJobId.trim() : '';
-    if (!jobId || data?.isGenerating !== true) return 'stopped';
-
     let job: PublicRelayJob;
-    try {
-      job = await getRelayJob(jobId);
-    } catch (error) {
-      if (!isActive()) return 'stopped';
-      const managed = extractManagedError(error);
-      logger.warn('[ImageMatting] poll failed', { nodeId, jobId, errorCode: managed?.code ?? 'unknown' });
-      if (managed?.retryable && isMattingJobCurrent(nodeId, jobId)) {
-        // Keep `relayJobId` so the same job can be queried again after the transient outage.
-        const failures = Number(data.generationRetryCount ?? 0) + 1;
-        const nextRetryAt = Date.now() + Math.min(
-          MAX_TRANSIENT_POLL_BACKOFF_MS,
-          MATTING_POLL_INTERVAL_MS * 2 ** Math.min(failures, 4)
-        );
-        useCanvasStore.getState().updateNodeDataWithoutHistory(nodeId, {
-          generationRecoveryState: 'retrying',
-          generationRetryCount: failures,
-          generationNextRetryAt: nextRetryAt,
-          generationRetryError: formatImageMattingErrorMessage(t, error),
-        });
-        await waitForPoll(nextRetryAt - Date.now());
+    if (pendingInitial) {
+      job = pendingInitial;
+      pendingInitial = null;
+    } else {
+      try {
+        job = await getRelayJob(jobId);
+      } catch (error) {
+        if (!isActive()) return { status: 'stopped' };
+        const managed = extractManagedError(error);
+        logger.warn('[ImageMatting] poll failed', { nodeId, jobId, errorCode: managed?.code ?? 'unknown' });
+        if (managed?.retryable) {
+          transientFailures += 1;
+          const nextRetryAt = Date.now() + Math.min(MAX_TRANSIENT_POLL_BACKOFF_MS, MATTING_POLL_INTERVAL_MS * 2 ** Math.min(transientFailures, 4));
+          onTransientRetry?.(nextRetryAt, formatImageMattingErrorMessage(t, error));
+          await waitForPoll(nextRetryAt - Date.now());
+          continue;
+        }
+        if (managed) {
+          return { status: 'failed', errorCode: managed.code, errorMessage: formatImageMattingErrorMessage(t, managed), retryable: managed.retryable };
+        }
+        await waitForPoll(MATTING_POLL_INTERVAL_MS);
         continue;
       }
-      if (managed) {
-        if (isMattingJobCurrent(nodeId, jobId)) {
-          failMattingNode(nodeId, formatImageMattingErrorMessage(t, error), managed.code, managed.retryable);
-        }
-        return 'failed';
-      }
-      await waitForPoll(MATTING_POLL_INTERVAL_MS);
-      continue;
     }
 
-    if (!isActive()) return 'stopped';
+    if (!isActive()) return { status: 'stopped' };
     if (job.status === 'running') {
-      const recoveryState = resolveImageGenerationRecoveryState(job.recovery);
-      const retryCount = job.recovery?.retry_count ?? 0;
-      const nextRetryAt = job.recovery?.next_retry_at ?? null;
-      const rawLast = job.recovery?.last_error;
-      const managedLast = rawLast ? extractManagedError(rawLast) : null;
-      const retryError = managedLast
-        ? formatImageMattingErrorMessage(t, managedLast)
-        : (typeof rawLast === 'string' ? rawLast : null);
-      if (data.generationRecoveryState !== recoveryState || data.generationRetryCount !== retryCount
-        || data.generationNextRetryAt !== nextRetryAt || data.generationRetryError !== retryError) {
-        useCanvasStore.getState().updateNodeDataWithoutHistory(nodeId, {
-          generationRecoveryState: recoveryState, generationRetryCount: retryCount,
-          generationNextRetryAt: nextRetryAt, generationRetryError: retryError,
-        });
+      const action = onRunning?.(job) ?? 'continue';
+      if (action === 'stop') return { status: 'stopped' };
+      if (typeof action === 'object') {
+        return { status: 'failed', errorCode: action.failCode, errorMessage: action.failMessage, retryable: false };
       }
-      if (recoveryState === 'attention_required') return 'stopped';
       await waitForPoll(resolveGenerationPollDelay(job.recovery, Date.now(), MATTING_POLL_INTERVAL_MS));
       continue;
     }
 
-    if (!isMattingJobCurrent(nodeId, jobId)) return 'stopped';
     if (job.status === 'succeeded') {
-      const imagePath = job.result?.files.find((file) => file.role === 'image' && file.path.trim())?.path.trim() ?? '';
-      if (!imagePath) {
-        failMattingNode(nodeId, t('nodeToolbar.removeBackgroundFailed'), 'invalid_input', false);
-        return 'failed';
-      }
-      await completeMattingNode(nodeId, jobId, imagePath, projectId);
-      return 'succeeded';
+      const resultPath = job.result?.files.find((file) => file.role === 'image' && file.path.trim())?.path.trim() ?? '';
+      return resultPath
+        ? { status: 'succeeded', imagePath: resultPath }
+        : { status: 'failed', errorCode: 'invalid_input', errorMessage: t('nodeToolbar.removeBackgroundFailed'), retryable: false };
     }
 
     const managed = job.error ? extractManagedError(job.error) : null;
-    if (managed) {
-      failMattingNode(nodeId, formatImageMattingErrorMessage(t, managed), managed.code, managed.retryable);
-    } else if (job.status === 'cancelled') {
-      failMattingNode(nodeId, t('managed.error.cancelled'), 'cancelled', false);
-    } else {
-      failMattingNode(nodeId, t('managed.error.unknown'), 'unknown', false);
-    }
-    return 'failed';
+    return managed
+      ? { status: 'failed', errorCode: managed.code, errorMessage: formatImageMattingErrorMessage(t, managed), retryable: managed.retryable }
+      : {
+        status: 'failed',
+        errorCode: job.status === 'cancelled' ? 'cancelled' : 'unknown',
+        errorMessage: t(job.status === 'cancelled' ? 'managed.error.cancelled' : 'managed.error.unknown'),
+        retryable: false,
+      };
   }
-  return 'stopped';
+  return { status: 'stopped' };
 }
+
+type InPlacePollOutcome =
+  | { status: 'succeeded'; imagePath: string; preview: PreparedNodeImagePreview | null }
+  | { status: 'failed'; errorCode: string | null; errorMessage: string }
+  | { status: 'stopped' };
+
+async function settleInPlaceMattingJob(
+  initialJob: PublicRelayJob,
+  context: { sourceNodeId: string; expectedImagePath: string; projectId: string; t: TFunction }
+): Promise<InPlacePollOutcome> {
+  const { sourceNodeId, expectedImagePath, projectId, t } = context;
+  const isActive = () => resolveActiveProjectId() === projectId && isSourceNodeStillValid(sourceNodeId, expectedImagePath);
+  const terminal = await pollRelayMattingToTerminal({
+    jobId: initialJob.job_id, nodeId: sourceNodeId, initialJob, t, isActive,
+    onRunning: (job) => {
+      if (resolveImageGenerationRecoveryState(job.recovery) !== 'attention_required') return 'continue';
+      const lastManaged = job.recovery?.last_error ? extractManagedError(job.recovery.last_error) : null;
+      return {
+        failCode: lastManaged?.code ?? 'unknown',
+        failMessage: lastManaged ? formatImageMattingErrorMessage(t, lastManaged) : t('nodeToolbar.removeBackgroundFailed'),
+      };
+    },
+  });
+  if (terminal.status !== 'succeeded') return terminal;
+  const preview = await createNodeImagePreview(terminal.imagePath, CANVAS_IMAGE_PREVIEW_MAX_DIMENSION, projectId)
+    .catch((error) => { logger.warn('[ImageMatting] preview failed', { nodeId: sourceNodeId, error }); return null; });
+  return isActive() ? { status: 'succeeded', imagePath: terminal.imagePath, preview } : { status: 'stopped' };
+}
+
+async function submitSingleMattingJob(modelId: string, projectId: string, imagePath: string, t: TFunction): Promise<PublicRelayJob> {
+  const job = await submitImageMattingJob({
+    public_model_id: modelId, project_id: projectId, client_request_id: uuidv4(), image_path: imagePath,
+  });
+  if (job.status === 'failed' || job.status === 'cancelled') {
+    throw job.error ?? new ImageMattingRunError('SUBMISSION_FAILED', t('nodeToolbar.removeBackgroundFailed'));
+  }
+  return job;
+}
+
+/** Runs background removal for one image node and replaces its image in place (one undo step). */
+export async function runImageMattingForNode(
+  sourceNodeId: string,
+  options: RunImageMattingNodeOptions
+): Promise<ImageMattingNodeRunResult> {
+  const projectId = resolveActiveProjectId();
+  const flightKey = `${projectId}:${sourceNodeId}`;
+  if (inFlightNodeTokens.has(flightKey)) {
+    throw new ImageMattingRunError('ALREADY_RUNNING', `Image node ${sourceNodeId} is already removing its background.`);
+  }
+  const sourceNode = useCanvasStore.getState().nodes.find((node) => node.id === sourceNodeId);
+  if (!isInPlaceMattableNode(sourceNode)) throw new ImageMattingRunError('NODE_NOT_FOUND', `Image node not found: ${sourceNodeId}`);
+  const imagePath = resolveNodeImageSnapshot(sourceNode);
+  if (!imagePath) throw new ImageMattingRunError('IMAGE_UNAVAILABLE', 'The source image is unavailable.');
+  const model = resolveImageMattingModel(useManagedCatalogStore.getState().models);
+  if (!model) throw new ImageMattingRunError('MODEL_REQUIRED', 'No image matting model is configured.');
+
+  const token = Symbol('matting-node');
+  inFlightNodeTokens.set(flightKey, token);
+  patchNodeMattingState(sourceNodeId, token, { status: 'running', startedAt: Date.now(), errorMessage: null, projectId, runToken: token });
+  let preserveError = false;
+
+  try {
+    let job: PublicRelayJob;
+    try {
+      job = await submitSingleMattingJob(model.id, projectId, imagePath, options.t);
+    } catch (error) {
+      if (resolveActiveProjectId() !== projectId) {
+        throw new ImageMattingRunError('PROJECT_CHANGED', 'The active project changed before background removal was submitted.');
+      }
+      const message = formatImageMattingErrorMessage(options.t, error);
+      preserveError = recordNodeMattingError(sourceNodeId, projectId, token, imagePath, message);
+      throw new ImageMattingRunError('SUBMISSION_FAILED', message, extractManagedError(error));
+    }
+
+    if (resolveActiveProjectId() !== projectId || !isSourceNodeStillValid(sourceNodeId, imagePath)) {
+      return { sourceNodeId, jobId: job.job_id, status: 'stopped' };
+    }
+    const outcome = await settleInPlaceMattingJob(job, { sourceNodeId, expectedImagePath: imagePath, projectId, t: options.t });
+    if (outcome.status === 'stopped') return { sourceNodeId, jobId: job.job_id, status: 'stopped' };
+    if (outcome.status === 'failed') {
+      preserveError = recordNodeMattingError(sourceNodeId, projectId, token, imagePath, outcome.errorMessage);
+      return { sourceNodeId, jobId: job.job_id, status: 'failed', errorMessage: outcome.errorMessage };
+    }
+    if (resolveActiveProjectId() !== projectId || !isSourceNodeStillValid(sourceNodeId, imagePath)) {
+      return { sourceNodeId, jobId: job.job_id, status: 'stopped' };
+    }
+    patchNodeMattingState(sourceNodeId, token, null);
+    useCanvasStore.getState().updateNodeData(sourceNodeId, buildReplacedImagePatch(outcome.imagePath, outcome.preview), { preserveSize: true });
+    return { sourceNodeId, jobId: job.job_id, status: 'succeeded', imagePath: outcome.imagePath };
+  } finally {
+    if (inFlightNodeTokens.get(flightKey) === token) inFlightNodeTokens.delete(flightKey);
+    if (!preserveError) patchNodeMattingState(sourceNodeId, token, null);
+  }
+}
+
+interface DeduplicatedMattingTask {
+  sourceNodeId: string;
+  imagePath: string;
+  views: View3d[];
+  flightKey: string;
+  token: symbol;
+}
+
+/**
+ * Removes the background of every requested 3D view (deduplicated by source node), then replaces
+ * all still-valid source nodes in one history batch after every job settles (never across an await).
+ */
+export async function runModel3dViewMatting(
+  targetNodeId: string,
+  options: RunModel3dViewMattingOptions
+): Promise<Model3dMattingRunResult> {
+  const projectId = resolveActiveProjectId();
+  const model3dFlightKey = `${projectId}:${targetNodeId}`;
+  if (inFlightModel3dTokens.has(model3dFlightKey)) {
+    throw new ImageMattingRunError('ALREADY_RUNNING', `3D node ${targetNodeId} is already removing backgrounds.`);
+  }
+  const state = useCanvasStore.getState();
+  if (!state.nodes.some((node) => node.id === targetNodeId)) {
+    throw new ImageMattingRunError('NODE_NOT_FOUND', `3D node not found: ${targetNodeId}`);
+  }
+  const model = resolveImageMattingModel(useManagedCatalogStore.getState().models);
+  if (!model) throw new ImageMattingRunError('MODEL_REQUIRED', 'No image matting model is configured.');
+
+  const viewsState = resolveModel3dViewsState(targetNodeId, state.nodes, state.edges);
+  const requestedViews = (options.views?.length ? options.views : MODEL3D_VIEW_ORDER).filter((view) => Boolean(viewsState.bindings[view]));
+  const tasksBySourceId = new Map<string, DeduplicatedMattingTask>();
+  let skippedInFlight = 0;
+
+  for (const view of requestedViews) {
+    const slot = viewsState.bindings[view]!;
+    const imagePath = resolveNodeImageSnapshot(state.nodes.find((node) => node.id === slot.sourceNodeId));
+    if (!imagePath) continue;
+    const existing = tasksBySourceId.get(slot.sourceNodeId);
+    if (existing) { existing.views.push(view); continue; }
+    const flightKey = `${projectId}:${slot.sourceNodeId}`;
+    if (inFlightNodeTokens.has(flightKey)) { skippedInFlight += 1; continue; }
+    tasksBySourceId.set(slot.sourceNodeId, {
+      sourceNodeId: slot.sourceNodeId, imagePath, views: [view], flightKey, token: Symbol(`matting-view:${slot.sourceNodeId}`),
+    });
+  }
+
+  const tasks = Array.from(tasksBySourceId.values());
+  if (tasks.length === 0) {
+    throw new ImageMattingRunError(
+      skippedInFlight > 0 ? 'ALREADY_RUNNING' : 'IMAGE_UNAVAILABLE',
+      skippedInFlight > 0 ? `3D node ${targetNodeId} views are already removing backgrounds.` : 'No view image is available for background removal.'
+    );
+  }
+
+  const model3dToken = Symbol('matting-model3d');
+  inFlightModel3dTokens.set(model3dFlightKey, model3dToken);
+  setModel3dMattingRunning(targetNodeId, model3dToken, true);
+  for (const task of tasks) {
+    inFlightNodeTokens.set(task.flightKey, task.token);
+    patchNodeMattingState(task.sourceNodeId, task.token, { status: 'running', startedAt: Date.now(), errorMessage: null, projectId, runToken: task.token });
+  }
+  const errorNodeIds = new Set<string>();
+
+  try {
+    const submitSettled = await Promise.allSettled(
+      tasks.map(async (task) => ({ task, job: await submitSingleMattingJob(model.id, projectId, task.imagePath, options.t) }))
+    );
+    if (resolveActiveProjectId() !== projectId) {
+      throw new ImageMattingRunError('PROJECT_CHANGED', 'The active project changed before background removal was submitted.');
+    }
+
+    const submitted: Array<{ task: DeduplicatedMattingTask; job: PublicRelayJob }> = [];
+    const submitFailures: Array<{ task: DeduplicatedMattingTask; error: unknown; code: string | null }> = [];
+    submitSettled.forEach((entry, index) => {
+      const task = tasks[index];
+      if (entry.status === 'fulfilled') { submitted.push(entry.value); return; }
+      if (inFlightNodeTokens.get(task.flightKey) === task.token) inFlightNodeTokens.delete(task.flightKey);
+      if (recordNodeMattingError(task.sourceNodeId, projectId, task.token, task.imagePath, formatImageMattingErrorMessage(options.t, entry.reason))) {
+        errorNodeIds.add(task.sourceNodeId);
+      }
+      submitFailures.push({ task, error: entry.reason, code: extractManagedError(entry.reason)?.code ?? null });
+    });
+
+    if (submitted.length === 0) {
+      const firstError = submitFailures[0]?.error;
+      throw new ImageMattingRunError(
+        'SUBMISSION_FAILED',
+        firstError ? formatImageMattingErrorMessage(options.t, firstError) : options.t('nodeToolbar.removeBackgroundFailed'),
+        extractManagedError(firstError)
+      );
+    }
+
+    const settled = await Promise.all(submitted.map(async ({ task, job }) => ({
+      task,
+      outcome: await settleInPlaceMattingJob(job, {
+        sourceNodeId: task.sourceNodeId, expectedImagePath: task.imagePath, projectId, t: options.t,
+      }),
+    })));
+
+    const sameProject = resolveActiveProjectId() === projectId;
+    const validReplacements: Array<{ task: DeduplicatedMattingTask; outcome: Extract<InPlacePollOutcome, { status: 'succeeded' }> }> = [];
+    const viewStatusBySourceId = new Map<string, 'succeeded' | 'failed'>();
+    const failedViewCodes: Array<string | null> = [];
+
+    for (const failure of submitFailures) {
+      viewStatusBySourceId.set(failure.task.sourceNodeId, 'failed');
+      failedViewCodes.push(...failure.task.views.map(() => failure.code));
+    }
+    for (const { task, outcome } of settled) {
+      if (outcome.status === 'failed') {
+        viewStatusBySourceId.set(task.sourceNodeId, 'failed');
+        failedViewCodes.push(...task.views.map(() => outcome.errorCode));
+        if (sameProject && recordNodeMattingError(task.sourceNodeId, projectId, task.token, task.imagePath, outcome.errorMessage)) {
+          errorNodeIds.add(task.sourceNodeId);
+        }
+      } else {
+        viewStatusBySourceId.set(task.sourceNodeId, 'succeeded');
+        if (outcome.status === 'succeeded' && sameProject && isSourceNodeStillValid(task.sourceNodeId, task.imagePath)) {
+          validReplacements.push({ task, outcome });
+        }
+      }
+    }
+
+    if (validReplacements.length > 0 && resolveActiveProjectId() === projectId) {
+      const store = useCanvasStore.getState();
+      // One history batch after every await has settled: a single undo restores all replaced nodes.
+      store.beginHistoryBatch();
+      try {
+        for (const { task, outcome } of validReplacements) {
+          patchNodeMattingState(task.sourceNodeId, task.token, null);
+          useCanvasStore.getState().updateNodeData(task.sourceNodeId, buildReplacedImagePatch(outcome.imagePath, outcome.preview), { preserveSize: true });
+        }
+      } finally {
+        useCanvasStore.getState().endHistoryBatch();
+      }
+    }
+
+    const results: Model3dMattingViewResult[] = requestedViews.flatMap((view) => {
+      const sourceNodeId = viewsState.bindings[view]?.sourceNodeId;
+      return sourceNodeId && viewStatusBySourceId.has(sourceNodeId)
+        ? [{ view, sourceNodeId, status: viewStatusBySourceId.get(sourceNodeId)! }]
+        : [];
+    });
+    const quotaFailures = failedViewCodes.filter((code) => code === 'quota_exceeded').length;
+    const partialErrorMessage = failedViewCodes.length === 0
+      ? undefined
+      : quotaFailures === failedViewCodes.length
+        ? options.t('nodeToolbar.removeBackgroundQuotaExceeded')
+        : [
+          options.t('model3d.matting.partialFailure', { count: failedViewCodes.length }),
+          ...(quotaFailures > 0 ? [options.t('nodeToolbar.removeBackgroundQuotaExceeded')] : []),
+        ].join(' ');
+
+    return { targetNodeId, results, replacedNodeCount: validReplacements.length, ...(partialErrorMessage ? { partialErrorMessage } : {}) };
+  } finally {
+    if (inFlightModel3dTokens.get(model3dFlightKey) === model3dToken) inFlightModel3dTokens.delete(model3dFlightKey);
+    setModel3dMattingRunning(targetNodeId, model3dToken, false);
+    for (const task of tasks) {
+      if (inFlightNodeTokens.get(task.flightKey) === task.token) inFlightNodeTokens.delete(task.flightKey);
+      if (!errorNodeIds.has(task.sourceNodeId)) patchNodeMattingState(task.sourceNodeId, task.token, null);
+    }
+  }
+}
+
+// --- Legacy v0.2.65 placeholder compatibility (no new placeholders are created) ---
+
+const isLegacyMattingJobCurrent = (nodeId: string, jobId: string): boolean => {
+  const data = useCanvasStore.getState().nodes.find((node) => node.id === nodeId)?.data as Record<string, unknown> | undefined;
+  return data?.relayJobId === jobId && data.isGenerating === true;
+};
+
+/** True while a legacy v0.2.65 placeholder node is already being polled. */
+export const isImageMattingPollActive = (nodeId: string): boolean => activeLegacyPollNodeIds.has(nodeId);
 
 export interface PollImageMattingJobOptions {
   nodeId: string;
@@ -407,16 +604,66 @@ export interface PollImageMattingJobOptions {
   isMounted: () => boolean;
 }
 
-/** Resumes an in-flight transparent-background placeholder (restart / project reopen). */
+/** Resumes a legacy v0.2.65 transparent-background placeholder saved in older projects. */
 export async function pollImageMattingJob({ nodeId, t, isMounted }: PollImageMattingJobOptions): Promise<void> {
   const projectId = resolveActiveProjectId();
-  await pollMattingJob({
-    nodeId, projectId, t,
-    isActive: () => isMounted() && resolveActiveProjectId() === projectId,
-  });
+  const initialData = useCanvasStore.getState().nodes.find((node) => node.id === nodeId)?.data as Record<string, unknown> | undefined;
+  const jobId = typeof initialData?.relayJobId === 'string' ? initialData.relayJobId.trim() : '';
+  if (!jobId || initialData?.isGenerating !== true) return;
+
+  const isActive = () => isMounted() && resolveActiveProjectId() === projectId && isLegacyMattingJobCurrent(nodeId, jobId);
+  activeLegacyPollNodeIds.add(nodeId);
+  try {
+    const outcome = await pollRelayMattingToTerminal({
+      jobId, nodeId, t, isActive,
+      onTransientRetry: (nextRetryAt, errorMessage) => {
+        const cur = useCanvasStore.getState().nodes.find((node) => node.id === nodeId)?.data as Record<string, unknown> | undefined;
+        useCanvasStore.getState().updateNodeDataWithoutHistory(nodeId, {
+          generationRecoveryState: 'retrying', generationRetryCount: Number(cur?.generationRetryCount ?? 0) + 1,
+          generationNextRetryAt: nextRetryAt, generationRetryError: errorMessage,
+        });
+      },
+      onRunning: (job) => {
+        const recoveryState = resolveImageGenerationRecoveryState(job.recovery);
+        const retryCount = job.recovery?.retry_count ?? 0;
+        const nextRetryAt = job.recovery?.next_retry_at ?? null;
+        const managedLast = job.recovery?.last_error ? extractManagedError(job.recovery.last_error) : null;
+        const retryError = managedLast ? formatImageMattingErrorMessage(t, managedLast) : null;
+        const cur = useCanvasStore.getState().nodes.find((node) => node.id === nodeId)?.data as Record<string, unknown> | undefined;
+        if (cur?.generationRecoveryState !== recoveryState || cur?.generationRetryCount !== retryCount
+          || cur?.generationNextRetryAt !== nextRetryAt || cur?.generationRetryError !== retryError) {
+          useCanvasStore.getState().updateNodeDataWithoutHistory(nodeId, {
+            generationRecoveryState: recoveryState, generationRetryCount: retryCount,
+            generationNextRetryAt: nextRetryAt, generationRetryError: retryError,
+          });
+        }
+        return recoveryState === 'attention_required' ? 'stop' : 'continue';
+      },
+    });
+    if (!isActive()) return;
+    if (outcome.status === 'succeeded') {
+      const preview = await createNodeImagePreview(outcome.imagePath, CANVAS_IMAGE_PREVIEW_MAX_DIMENSION, projectId)
+        .catch((error) => { logger.warn('[ImageMatting] legacy preview failed', { nodeId, error }); return null; });
+      if (!isActive()) return;
+      useCanvasStore.getState().updateNodeData(nodeId, {
+        ...buildReplacedImagePatch(outcome.imagePath, preview),
+        isGenerating: false, generationStartedAt: null, generationJobId: null, relayJobId: null,
+        ...CLEARED_LEGACY_ERROR_FIELDS,
+      });
+    } else if (outcome.status === 'failed') {
+      useCanvasStore.getState().updateNodeData(nodeId, {
+        ...CLEARED_LEGACY_ERROR_FIELDS,
+        isGenerating: false, generationStartedAt: null, generationJobId: null, relayJobId: null,
+        generationError: outcome.errorMessage, generationErrorCode: outcome.errorCode,
+        generationErrorRetryable: outcome.retryable, generationErrorDetails: outcome.errorCode,
+      });
+    }
+  } finally {
+    activeLegacyPollNodeIds.delete(nodeId);
+  }
 }
 
-/** Strips in-flight matting state when duplicating/pasting a placeholder. */
+/** Strips legacy in-flight matting state when duplicating/pasting an older placeholder. */
 export function sanitizeDuplicatedMattingNodeData<T extends Record<string, unknown>>(sourceData: T): T {
   return {
     ...sourceData,
@@ -424,232 +671,4 @@ export function sanitizeDuplicatedMattingNodeData<T extends Record<string, unkno
     generationStartedAt: null,
     ...(sourceData.relayJobId ? { relayJobId: null } : {}),
   };
-}
-
-interface MattingSource {
-  key: string;
-  sourceNodeId: string;
-  imagePath: string;
-}
-
-async function submitMattingSources(
-  sources: readonly MattingSource[],
-  projectId: string,
-  t: TFunction
-): Promise<{ submissions: MattingSubmission[]; errors: unknown[] }> {
-  const model = resolveImageMattingModel(useManagedCatalogStore.getState().models);
-  if (!model) throw new ImageMattingRunError('MODEL_REQUIRED', 'No image matting model is configured.');
-  const settled = await Promise.allSettled(sources.map(async (source) => {
-    const job = await submitImageMattingJob({
-      public_model_id: model.id,
-      project_id: projectId,
-      client_request_id: uuidv4(),
-      image_path: source.imagePath,
-    });
-    if (job.status === 'failed' || job.status === 'cancelled') {
-      throw job.error ?? new ImageMattingRunError('SUBMISSION_FAILED', t('nodeToolbar.removeBackgroundFailed'));
-    }
-    return { ...source, job } satisfies MattingSubmission;
-  }));
-
-  const submissions: MattingSubmission[] = [];
-  const errors: unknown[] = [];
-  for (const outcome of settled) {
-    if (outcome.status === 'fulfilled') submissions.push(outcome.value);
-    else errors.push(outcome.reason);
-  }
-  return { submissions, errors };
-}
-
-function assertSubmittable(
-  projectId: string,
-  submissions: readonly MattingSubmission[],
-  errors: readonly unknown[],
-  t: TFunction
-): void {
-  // The canvas is swapped on project switch, so results must never land in the new project.
-  if (resolveActiveProjectId() !== projectId) {
-    throw new ImageMattingRunError('PROJECT_CHANGED', 'The active project changed before background removal was submitted.');
-  }
-  if (submissions.length === 0) {
-    throw new ImageMattingRunError(
-      'SUBMISSION_FAILED',
-      errors.length > 0 ? formatImageMattingErrorMessage(t, errors[0]) : t('nodeToolbar.removeBackgroundFailed'),
-      extractManagedError(errors[0])
-    );
-  }
-}
-
-/** Runs background removal for one image node and returns the new transparent-background node. */
-export async function runImageMattingForNode(
-  sourceNodeId: string,
-  options: RunImageMattingNodeOptions
-): Promise<ImageMattingNodeRunResult> {
-  const flightKey = `node:${sourceNodeId}`;
-  if (inFlightKeys.has(flightKey)) {
-    throw new ImageMattingRunError('ALREADY_RUNNING', `Image node ${sourceNodeId} is already removing its background.`);
-  }
-  inFlightKeys.add(flightKey);
-  try {
-    const state = useCanvasStore.getState();
-    const sourceNode = state.nodes.find((node) => node.id === sourceNodeId);
-    if (!sourceNode || !(isUploadNode(sourceNode) || isExportImageNode(sourceNode))) {
-      throw new ImageMattingRunError('NODE_NOT_FOUND', `Image node not found: ${sourceNodeId}`);
-    }
-    const rawImage = sourceNode.data.imageUrl ?? sourceNode.data.referenceImageUrl ?? '';
-    const imagePath = rawImage ? resolveImageCommandSource(rawImage) : null;
-    if (!imagePath) throw new ImageMattingRunError('IMAGE_UNAVAILABLE', 'The source image is unavailable.');
-
-    const projectId = resolveActiveProjectId();
-    const { submissions, errors } = await submitMattingSources([{ key: sourceNodeId, sourceNodeId, imagePath }], projectId, options.t);
-    assertSubmittable(projectId, submissions, errors, options.t);
-
-    const [resultNodeId] = createMattingResultNodes(submissions, options.t);
-    if (!resultNodeId) {
-      const sourceStillExists = useCanvasStore.getState().nodes.some((node) => node.id === sourceNodeId);
-      throw new ImageMattingRunError(
-        sourceStillExists ? 'SUBMISSION_FAILED' : 'NODE_NOT_FOUND',
-        sourceStillExists
-          ? 'The background removal node could not be created.'
-          : 'The source image was removed before background removal finished.'
-      );
-    }
-    options.onResultNodesCreated?.([resultNodeId]);
-
-    const submission = submissions[0];
-    const status = await pollMattingJob({
-      nodeId: resultNodeId,
-      projectId,
-      t: options.t,
-      isActive: () => resolveActiveProjectId() === projectId,
-    });
-    // Async failures stay on the produced node; only synchronous submit failures surface at the source.
-    return { sourceNodeId, resultNodeId, jobId: submission.job.job_id, status };
-  } finally {
-    inFlightKeys.delete(flightKey);
-  }
-}
-
-/**
- * Removes the background of every requested 3D view, then rewires all successful views to their
- * new transparent nodes in one history batch after the last job settles (never across an await).
- */
-export async function runModel3dViewMatting(
-  targetNodeId: string,
-  options: RunModel3dViewMattingOptions
-): Promise<Model3dMattingRunResult> {
-  const flightKey = `model3d:${targetNodeId}`;
-  if (inFlightKeys.has(flightKey)) {
-    throw new ImageMattingRunError('ALREADY_RUNNING', `3D node ${targetNodeId} is already removing backgrounds.`);
-  }
-  inFlightKeys.add(flightKey);
-  try {
-    const state = useCanvasStore.getState();
-    if (!state.nodes.some((node) => node.id === targetNodeId)) {
-      throw new ImageMattingRunError('NODE_NOT_FOUND', `3D node not found: ${targetNodeId}`);
-    }
-    const viewsState = resolveModel3dViewsState(targetNodeId, state.nodes, state.edges);
-    const requested = (options.views?.length ? options.views : MODEL3D_VIEW_ORDER)
-      .filter((view) => Boolean(viewsState.bindings[view]));
-    const sources: MattingSource[] = [];
-    for (const view of requested) {
-      const slot = viewsState.bindings[view]!;
-      const rawImage = slot.imageUrl ?? slot.referenceImageUrl ?? '';
-      const imagePath = rawImage ? resolveImageCommandSource(rawImage) : null;
-      if (!imagePath) continue;
-      sources.push({ key: view, sourceNodeId: slot.sourceNodeId, imagePath });
-    }
-    if (sources.length === 0) {
-      throw new ImageMattingRunError('IMAGE_UNAVAILABLE', 'No view image is available for background removal.');
-    }
-
-    // Snapshot each view's binding and its picture: while the jobs run the user may swap the slot,
-    // disconnect it, delete the result, or re-upload a different image behind the same node.
-    const bindingSnapshots = new Map<View3d, { sourceNodeId: string; edgeId: string; imageId: string }>();
-    for (const view of requested) {
-      const slot = viewsState.bindings[view]!;
-      bindingSnapshots.set(view, {
-        sourceNodeId: slot.sourceNodeId,
-        edgeId: slot.edgeId,
-        imageId: resolveImageCommandSource(slot.imageUrl ?? slot.referenceImageUrl ?? '') ?? '',
-      });
-    }
-
-    const projectId = resolveActiveProjectId();
-    const { submissions, errors } = await submitMattingSources(sources, projectId, options.t);
-    assertSubmittable(projectId, submissions, errors, options.t);
-
-    const resultNodeIds = createMattingResultNodes(submissions, options.t);
-    options.onResultNodesCreated?.(resultNodeIds.flatMap((nodeId) => (nodeId ? [nodeId] : [])));
-
-    const polled = await Promise.all(submissions.map(async (submission, index) => {
-      const resultNodeId = resultNodeIds[index] ?? null;
-      const status = resultNodeId
-        ? await pollMattingJob({
-          nodeId: resultNodeId, projectId, t: options.t,
-          isActive: () => resolveActiveProjectId() === projectId,
-        })
-        : 'stopped';
-      return { view: submission.key as View3d, resultNodeId, status: status === 'succeeded' ? 'succeeded' as const : 'failed' as const };
-    }));
-
-    const succeeded = polled.filter((item) => item.status === 'succeeded' && item.resultNodeId);
-    let rewiredViewCount = 0;
-    if (succeeded.length > 0 && resolveActiveProjectId() === projectId) {
-      const stale = (item: { view: View3d; resultNodeId: string | null }) => {
-        const snapshot = bindingSnapshots.get(item.view);
-        const canvas = useCanvasStore.getState();
-        const current = resolveModel3dViewsState(targetNodeId, canvas.nodes, canvas.edges).bindings[item.view];
-        const currentImageId = current
-          ? resolveImageCommandSource(current.imageUrl ?? current.referenceImageUrl ?? '') ?? ''
-          : '';
-        const resultData = canvas.nodes.find((node) => node.id === item.resultNodeId)?.data as Record<string, unknown> | undefined;
-        return !snapshot || !current
-          || current.sourceNodeId !== snapshot.sourceNodeId
-          || current.edgeId !== snapshot.edgeId
-          || currentImageId !== snapshot.imageId
-          // A placeholder (undone completion) has no picture to hand over.
-          || resultData?.isGenerating === true
-          || typeof resultData?.imageUrl !== 'string'
-          || !resultData.imageUrl.trim();
-      };
-      const eligible = succeeded.filter((item) => !stale(item));
-      if (eligible.length > 0) {
-        // One history batch for every rewired view: a single undo restores all original edges.
-        rewireModel3dViewEdges(targetNodeId, eligible.map((item) => ({
-          view: item.view,
-          newSourceNodeId: item.resultNodeId!,
-        })));
-        const after = resolveModel3dViewsState(targetNodeId, useCanvasStore.getState().nodes, useCanvasStore.getState().edges);
-        rewiredViewCount = eligible
-          .filter((item) => after.bindings[item.view]?.sourceNodeId === item.resultNodeId)
-          .length;
-      }
-    }
-
-    const failures = [
-      ...polled.filter((item) => item.status === 'failed').map((item) => ({
-        code: (useCanvasStore.getState().nodes.find((node) => node.id === item.resultNodeId)?.data as Record<string, unknown> | undefined)
-          ?.generationErrorCode as string | null ?? null,
-      })),
-      ...errors.map((error) => ({ code: extractManagedError(error)?.code ?? null })),
-    ];
-    const quotaFailures = failures.filter((failure) => failure.code === 'quota_exceeded').length;
-    const partialErrorMessage = failures.length === 0
-      ? undefined
-      : quotaFailures === failures.length
-        ? options.t('nodeToolbar.removeBackgroundQuotaExceeded')
-        : [
-          options.t('model3d.matting.partialFailure', { count: failures.length }),
-          ...(quotaFailures > 0 ? [options.t('nodeToolbar.removeBackgroundQuotaExceeded')] : []),
-        ].join(' ');
-    return {
-      targetNodeId,
-      results: polled,
-      rewiredViewCount,
-      ...(partialErrorMessage ? { partialErrorMessage } : {}),
-    };
-  } finally {
-    inFlightKeys.delete(flightKey);
-  }
 }

@@ -964,8 +964,8 @@
       "confirmBody_other": "{{count}} view images still have a background, which would be generated as part of the 3D mesh. Remove the backgrounds first for a cleaner result.",
       "confirmGenerate": "Generate anyway",
       "confirmRemoveBackground": "Remove backgrounds first",
-      "partialFailure_one": "Background removal failed for {{count}} view; its original connection was kept.",
-      "partialFailure_other": "Background removal failed for {{count}} views; their original connections were kept."
+      "partialFailure_one": "Background removal failed for {{count}} view; its original image was kept.",
+      "partialFailure_other": "Background removal failed for {{count}} views; their original images were kept."
     },
     "views": {
       "title": "Views",

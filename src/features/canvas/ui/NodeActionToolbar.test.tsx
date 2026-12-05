@@ -8,7 +8,10 @@ import { canvasEventBus, canvasNodeFactory } from '../application/canvasServices
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
-import { CANVAS_NODE_TYPES, type CanvasNodeData, type CanvasNodeType } from '../domain/canvasNodes';
+import { useImageMattingStore } from '../application/imageMattingRun';
+import { CANVAS_NODE_TYPES, type CanvasNodeData, type CanvasNodeType, type ExportImageNodeData, type UploadImageNodeData } from '../domain/canvasNodes';
+import { UploadNode } from '../nodes/UploadNode';
+import { ImageNode } from '../nodes/ImageNode';
 import { NodeActionToolbar } from './NodeActionToolbar';
 const copy = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true }));
 const matting = vi.hoisted(() => ({
@@ -28,8 +31,13 @@ vi.mock('../application/imageClipboard', async (original) => ({
   ...await original<typeof import('../application/imageClipboard')>(), copyImageToSystemClipboard: copy,
 }));
 vi.mock('@xyflow/react', async (original) => ({
-  ...await original<typeof import('@xyflow/react')>(), NodeToolbar: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  ...await original<typeof import('@xyflow/react')>(),
+  Handle: () => null,
+  NodeToolbar: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  useUpdateNodeInternals: () => () => undefined,
 }));
+vi.mock('./CanvasHandle', () => ({ CanvasHandle: () => null }));
+vi.mock('./NodeResizeHandle', () => ({ NodeResizeHandle: () => null }));
 
 describe('NodeActionToolbar', () => {
   let container: HTMLDivElement; let root: Root;
@@ -44,6 +52,7 @@ describe('NodeActionToolbar', () => {
     container.remove();
     useCanvasStore.getState().setCanvasData([], []);
     useManagedCatalogStore.getState().clear();
+    useImageMattingStore.setState({ nodes: {}, runningModel3dIds: {} });
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -212,20 +221,21 @@ describe('NodeActionToolbar', () => {
     expect(findButton('nodeToolbar.removeBackground')).toBeUndefined();
   });
 
-  it('submits background removal for the image node and produces a new transparent node', async () => {
-    useManagedCatalogStore.getState().setModels([
-      { public_model_id: 'matting-1', display_name: 'Matting', capability: 'image_matting', sort_order: 1, options: {} },
-    ]);
+  it('submits background removal, disables repeat clicks while busy, and replaces the image in place without new nodes or edges', async () => {
+    useMattingCatalog();
     matting.createNodeImagePreview.mockResolvedValue({
       previewImageUrl: '/projects/p1/images/preview.png',
       referenceImageUrl: '/projects/p1/images/reference.png',
       aspectRatio: '1:1',
     });
+    let releasePoll: (() => void) | null = null;
+    const pollGate = new Promise<void>((resolve) => { releasePoll = resolve; });
     matting.invoke.mockImplementation(async (command: string) => {
       if (command === 'submit_image_matting_job') {
         return { job_id: 'relay-m1', task: 'image_matting', status: 'running', error: null, recovery: null, result: null };
       }
       if (command === 'get_relay_job') {
+        await pollGate;
         return {
           job_id: 'relay-m1', task: 'image_matting', status: 'succeeded', error: null, recovery: null,
           result: { files: [{ role: 'image', format: 'png', index: null, path: '/projects/p1/outputs/images/m1.png' }] },
@@ -238,39 +248,99 @@ describe('NodeActionToolbar', () => {
       aspectRatio: '1:1',
     });
     useCanvasStore.getState().setCanvasData([node], []);
-    await act(async () => root.render(<NodeActionToolbar node={node} />));
+    const keysBefore = Object.keys(node.data).sort();
+
+    function Harness() {
+      const current = useCanvasStore((state) => state.nodes.find((item) => item.id === node.id)!);
+      return (
+        <>
+          <NodeActionToolbar node={current} />
+          <UploadNode {...({ id: current.id, data: current.data as UploadImageNodeData, selected: true } as Parameters<typeof UploadNode>[0])} />
+        </>
+      );
+    }
+    await act(async () => root.render(<Harness />));
 
     const button = findButton('nodeToolbar.removeBackground')!;
     await act(async () => { button.click(); await Promise.resolve(); });
 
+    // Busy state: button disabled, source node shows running status, repeat click does not re-submit.
+    const runningBtn = findButton('nodeToolbar.removeBackgroundRunning')!;
+    expect(runningBtn).toBeTruthy();
+    expect(runningBtn.disabled).toBe(true);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(i18n.t('nodeToolbar.removeBackgroundRunning'));
+    await act(async () => { runningBtn.click(); await Promise.resolve(); });
+    expect(matting.invoke.mock.calls.filter(([cmd]) => cmd === 'submit_image_matting_job')).toHaveLength(1);
+
+    // Remounting the toolbar while still in flight keeps the button disabled.
+    await act(async () => root.render(<div />));
+    await act(async () => root.render(<Harness />));
+    expect(findButton('nodeToolbar.removeBackgroundRunning')?.disabled).toBe(true);
+
+    await act(async () => { releasePoll!(); await Promise.resolve(); await Promise.resolve(); });
+
     expect(matting.invoke).toHaveBeenCalledWith('submit_image_matting_job', {
       req: expect.objectContaining({ public_model_id: 'matting-1', project_id: expect.any(String), image_path: '/projects/p1/uploads/a.png' }),
     });
-    const produced = useCanvasStore.getState().nodes.filter((item) => item.type === CANVAS_NODE_TYPES.exportImage);
-    expect(produced).toHaveLength(1);
-    expect(produced[0].data.imageUrl).toBe('/projects/p1/outputs/images/m1.png');
-    expect(useCanvasStore.getState().edges).toEqual([
-      expect.objectContaining({ source: node.id, target: produced[0].id }),
-    ]);
+    expect(useCanvasStore.getState().nodes).toHaveLength(1);
+    expect(useCanvasStore.getState().edges).toHaveLength(0);
+    const updated = useCanvasStore.getState().nodes[0];
+    expect(updated.id).toBe(node.id);
+    expect(updated.data.imageUrl).toBe('/projects/p1/outputs/images/m1.png');
+    expect(Object.keys(updated.data).sort()).toEqual(keysBefore);
   });
 
-  it('shows the background-removal failure next to the node without creating one', async () => {
-    useManagedCatalogStore.getState().setModels([
-      { public_model_id: 'matting-1', display_name: 'Matting', capability: 'image_matting', sort_order: 1, options: {} },
-    ]);
-    matting.invoke.mockRejectedValue({ code: 'quota_exceeded', retryable: false });
-    const node = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.upload, { x: 0, y: 0 }, {
+  it('shows async background-removal failure on the source node even after the toolbar unmounts, dismisses on close, and adds no persistent fields', async () => {
+    useMattingCatalog();
+    let releasePoll: (() => void) | null = null;
+    const pollGate = new Promise<void>((resolve) => { releasePoll = resolve; });
+    matting.invoke.mockImplementation(async (command: string) => {
+      if (command === 'submit_image_matting_job') {
+        return { job_id: 'relay-fail', task: 'image_matting', status: 'running', error: null, recovery: null, result: null };
+      }
+      if (command === 'get_relay_job') {
+        await pollGate;
+        return {
+          job_id: 'relay-fail', task: 'image_matting', status: 'failed',
+          error: { code: 'quota_exceeded', retryable: false },
+          recovery: null, result: null,
+        };
+      }
+      throw new Error(`unexpected invoke ${command}`);
+    });
+    const node = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.exportImage, { x: 0, y: 0 }, {
       imageUrl: '/projects/p1/uploads/a.png',
       aspectRatio: '1:1',
     });
     useCanvasStore.getState().setCanvasData([node], []);
-    await act(async () => root.render(<NodeActionToolbar node={node} />));
+    const serializedBefore = JSON.stringify(useCanvasStore.getState().nodes);
+
+    function Harness({ showToolbar }: { showToolbar: boolean }) {
+      const current = useCanvasStore((state) => state.nodes.find((item) => item.id === node.id)!);
+      return (
+        <>
+          {showToolbar && <NodeActionToolbar node={current} />}
+          <ImageNode {...({ id: current.id, type: current.type, data: current.data as ExportImageNodeData, selected: showToolbar } as Parameters<typeof ImageNode>[0])} />
+        </>
+      );
+    }
+    await act(async () => root.render(<Harness showToolbar />));
 
     await act(async () => { findButton('nodeToolbar.removeBackground')!.click(); await Promise.resolve(); });
 
+    // Unmount toolbar (simulating deselection) before the async job fails.
+    await act(async () => root.render(<Harness showToolbar={false} />));
+    await act(async () => { releasePoll!(); await Promise.resolve(); await Promise.resolve(); });
+
     expect(container.querySelector('[role="alert"]')?.textContent)
       .toBe(i18n.t('nodeToolbar.removeBackgroundQuotaExceeded'));
-    expect(useCanvasStore.getState().nodes).toHaveLength(1);
+    expect(JSON.stringify(useCanvasStore.getState().nodes)).toBe(serializedBefore);
+
+    // Clicking close dismisses the in-memory error.
+    const closeBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('common.close')}"]`)!;
+    expect(closeBtn).toBeTruthy();
+    await act(async () => { closeBtn.click(); });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('opens the format menu only when several formats or preset directories exist', async () => {
