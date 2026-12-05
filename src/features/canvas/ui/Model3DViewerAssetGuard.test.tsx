@@ -58,6 +58,32 @@ function toDataUrl(bytes: Uint8Array): string {
   return `data:image/png;base64,${toBase64(bytes)}`;
 }
 
+interface GlbChunk { type: number; bytes: Uint8Array }
+
+function buildGlbChunks(chunks: GlbChunk[], options: { version?: number; declaredLength?: number } = {}): Uint8Array {
+  const padded = chunks.map((chunk) => {
+    const length = Math.ceil(chunk.bytes.length / 4) * 4;
+    const bytes = new Uint8Array(length);
+    bytes.set(chunk.bytes);
+    return { type: chunk.type, bytes };
+  });
+  const total = 12 + padded.reduce((sum, chunk) => sum + 8 + chunk.bytes.length, 0);
+  const buffer = new ArrayBuffer(total);
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  view.setUint32(0, 0x46546c67, true);
+  view.setUint32(4, options.version ?? 2, true);
+  view.setUint32(8, options.declaredLength ?? total, true);
+  let offset = 12;
+  for (const chunk of padded) {
+    view.setUint32(offset, chunk.bytes.length, true);
+    view.setUint32(offset + 4, chunk.type, true);
+    bytes.set(chunk.bytes, offset + 8);
+    offset += 8 + chunk.bytes.length;
+  }
+  return bytes;
+}
+
 function buildGlb(json: Record<string, unknown>, bin?: Uint8Array): Uint8Array {
   const encoder = new TextEncoder();
   const jsonBytes = encoder.encode(JSON.stringify(json));
@@ -145,13 +171,52 @@ describe('model asset guard', () => {
     expect(() => assertEmbeddedModel3dAssets(gltf)).toThrow(Model3dExternalAssetError);
   });
 
-  it('reads model bytes from the local file command', async () => {
-    const bytes = buildGlb(EMBEDDED_JSON, new Uint8Array(36));
-    tauriMocks.invoke.mockResolvedValueOnce(toDataUrl(bytes));
-    const result = await readModel3dBytes('/projects/p1/outputs/models/model.glb');
-    expect(tauriMocks.invoke).toHaveBeenCalledWith('load_image', { filePath: '/projects/p1/outputs/models/model.glb' });
-    expect(new Uint8Array(result).byteLength).toBe(bytes.byteLength);
+  it('rejects malformed glb structure: extra chunks, duplicate json and bad length', () => {
+    const encoder = new TextEncoder();
+    const jsonChunk = { type: 0x4e4f534a, bytes: encoder.encode(JSON.stringify(EMBEDDED_JSON)) };
+    const binChunk = { type: 0x004e4942, bytes: new Uint8Array(36) };
+    const unknownChunk = { type: 0x12345678, bytes: new Uint8Array(8) };
+
+    // Double JSON chunk (second one would be read by three.js instead of ours).
+    expect(() => assertEmbeddedModel3dAssets(buildGlbChunks([jsonChunk, jsonChunk]))).toThrow(Model3dExternalAssetError);
+    // JSON followed by an unknown chunk.
+    expect(() => assertEmbeddedModel3dAssets(buildGlbChunks([jsonChunk, unknownChunk]))).toThrow(Model3dExternalAssetError);
+    // Chunk after the BIN chunk.
+    expect(() => assertEmbeddedModel3dAssets(buildGlbChunks([jsonChunk, binChunk, unknownChunk]))).toThrow(Model3dExternalAssetError);
+    // Wrong declared total length / wrong version.
+    const valid = buildGlbChunks([jsonChunk, binChunk]);
+    const badLength = buildGlbChunks([jsonChunk, binChunk], { declaredLength: valid.byteLength + 4 });
+    expect(() => assertEmbeddedModel3dAssets(badLength)).toThrow(Model3dExternalAssetError);
+    const badVersion = buildGlbChunks([jsonChunk, binChunk], { version: 1 });
+    expect(() => assertEmbeddedModel3dAssets(badVersion)).toThrow(Model3dExternalAssetError);
+    // Exactly JSON [+ BIN] is accepted.
+    expect(() => assertEmbeddedModel3dAssets(valid)).not.toThrow();
+    expect(() => assertEmbeddedModel3dAssets(buildGlbChunks([jsonChunk]))).not.toThrow();
   });
+
+  it('reads model bytes through the local asset protocol only', async () => {
+    const bytes = buildGlb(EMBEDDED_JSON, new Uint8Array(36));
+    const fetchSpy = vi.fn(async () => ({ ok: true, arrayBuffer: async () => bytes.buffer }));
+    const previousFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const result = await readModel3dBytes('/projects/p1/outputs/models/model.glb');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const requested = String((fetchSpy.mock.calls[0] as unknown[])[0]);
+      expect(requested.startsWith('asset://localhost/')).toBe(true);
+      expect(requested).toContain('/projects/p1/outputs/models/model.glb');
+      expect(new Uint8Array(result).byteLength).toBe(bytes.byteLength);
+      // The base64-returning local command is no longer used for model bytes.
+      expect(tauriMocks.invoke).not.toHaveBeenCalledWith('load_image', expect.anything());
+
+      // An external URL is never fetched.
+      await expect(readModel3dBytes('https://upstream.invalid/model.glb')).rejects.toBeInstanceOf(Model3dExternalAssetError);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.stubGlobal('fetch', previousFetch);
+    }
+  });
+
 });
 
 describe('Model3DViewerModal external asset guard (real three loader)', () => {
@@ -211,13 +276,19 @@ describe('Model3DViewerModal external asset guard (real three loader)', () => {
       vi.spyOn(console, level as 'error').mockImplementation(() => undefined)
     ));
     const bytes = buildGlb({ ...EMBEDDED_JSON, images: [{ uri }] }, new Uint8Array(36));
-    tauriMocks.invoke.mockResolvedValue(toDataUrl(bytes));
+    fetchSpy.mockResolvedValue({ ok: true, arrayBuffer: async () => bytes.buffer });
 
     await renderViewer('/projects/p1/outputs/models/external.glb');
 
-    expect(fetchSpy).not.toHaveBeenCalled();
+    // Only the local asset-protocol read of the model itself is allowed.
+    const requestedUrls = fetchSpy.mock.calls.map((call) => String((call as unknown[])[0]));
+    expect(requestedUrls).toHaveLength(1);
+    expect(requestedUrls[0].startsWith('asset://localhost/')).toBe(true);
+    expect(requestedUrls[0]).not.toContain('upstream.invalid');
+    expect(requestedUrls[0]).not.toContain('evil.invalid');
     expect(xhrSpy).not.toHaveBeenCalled();
     expect(imageSpy).not.toHaveBeenCalled();
+    expect(tauriMocks.invoke).not.toHaveBeenCalledWith('load_image', expect.anything());
     const consoleText = consoleSpies.flatMap((spy) => spy.mock.calls.flat()).join(' ');
     expect(consoleText).not.toContain('upstream.invalid');
     expect(consoleText).not.toContain('evil.invalid');
@@ -225,15 +296,33 @@ describe('Model3DViewerModal external asset guard (real three loader)', () => {
     consoleSpies.forEach((spy) => spy.mockRestore());
   });
 
+  it('rejects a double-json glb before the loader parses it', async () => {
+    const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+    const parseSpy = vi.spyOn(GLTFLoader.prototype, 'parse');
+    const encoder = new TextEncoder();
+    const jsonChunk = { type: 0x4e4f534a, bytes: encoder.encode(JSON.stringify(EMBEDDED_JSON)) };
+    const bytes = buildGlbChunks([jsonChunk, jsonChunk]);
+    tauriMocks.invoke.mockResolvedValue(toDataUrl(bytes));
+    fetchSpy.mockResolvedValue({ ok: true, arrayBuffer: async () => bytes.buffer });
+
+    await renderViewer('/projects/p1/outputs/models/double-json.glb');
+
+    expect(parseSpy).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(i18n.t('model3d.viewer.loadFailed'));
+    parseSpy.mockRestore();
+  });
+
   it('parses a fully embedded glb through the real loader', async () => {
     const bin = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
     const bytes = buildGlb(EMBEDDED_JSON, new Uint8Array(bin.buffer));
-    tauriMocks.invoke.mockResolvedValue(toDataUrl(bytes));
+    fetchSpy.mockResolvedValue({ ok: true, arrayBuffer: async () => bytes.buffer });
 
     await renderViewer('/projects/p1/outputs/models/embedded.glb');
 
     expect(container.textContent).not.toContain(i18n.t('model3d.viewer.loadFailed'));
-    expect(fetchSpy).not.toHaveBeenCalled();
+    const requestedUrls = fetchSpy.mock.calls.map((call) => String((call as unknown[])[0]));
+    expect(requestedUrls).toHaveLength(1);
+    expect(requestedUrls[0].startsWith('asset://localhost/')).toBe(true);
     expect(container.querySelector('canvas')).not.toBeNull();
   });
 });

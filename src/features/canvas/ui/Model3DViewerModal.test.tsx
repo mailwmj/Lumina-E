@@ -695,4 +695,28 @@ describe('Model3DViewerModal', () => {
     expect(sceneMocks.createdContexts).toBe(1);
     setActiveProject(null);
   });
+
+  it('captures the preview exactly once when the viewer is opened by double click', async () => {
+    setActiveProject('p1');
+    setResultNodes(['node-dbl'], {
+      resultKind: 'parts',
+      previewImageUrl: null,
+      modelUrl: null,
+      parts: [{ index: 0, path: '/projects/p1/outputs/models/part-1.glb' }],
+    });
+    tauriMocks.invoke.mockResolvedValue('/projects/p1/outputs/images/dbl-preview.png');
+
+    await act(async () => root.render(<ResultNodeHarness />));
+    await act(async () => {
+      container.querySelector<HTMLElement>('[aria-busy]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+    const captureCalls = tauriMocks.invoke.mock.calls.filter(([cmd]) => cmd === 'auto_save_image_to_project');
+    expect(captureCalls).toHaveLength(1);
+    expect(captureCalls[0][1]).toEqual(expect.objectContaining({ projectId: 'p1' }));
+    const data = useCanvasStore.getState().nodes.find((node) => node.id === 'node-dbl')!.data as Model3dResultNodeData;
+    expect(data.previewImageUrl).toBe('/projects/p1/outputs/images/dbl-preview.png');
+    setActiveProject(null);
+  });
 });

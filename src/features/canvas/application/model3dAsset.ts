@@ -1,7 +1,12 @@
-import { loadImage } from '@/commands/image';
+import { convertFileSrc } from '@tauri-apps/api/core';
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
+const GLB_VERSION = 2;
 const JSON_CHUNK_TYPE = 0x4e4f534a; // "JSON"
+const BIN_CHUNK_TYPE = 0x004e4942; // "BIN\0"
+/** Local asset protocol the app already uses for files (see `resolveImageDisplayUrl`). */
+const LOCAL_ASSET_URL_PREFIXES = ['asset://localhost/', 'http://asset.localhost/', 'https://asset.localhost/'];
+const REMOTE_MODEL_PATH_PATTERN = /^(?:https?|data|blob|tauri|file):/i;
 /** Thrown when a model references a resource that is not embedded in the file. */
 export class Model3dExternalAssetError extends Error {
   constructor() {
@@ -19,18 +24,36 @@ function decodeUtf8(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes);
 }
 
+/**
+ * Strict GLB layout: magic, version 2, declared total length, then exactly one JSON
+ * chunk followed by at most one BIN chunk. Anything else could hide a second JSON
+ * chunk that the loader would read instead of the one validated here.
+ */
 function parseGlbJson(bytes: Uint8Array): GltfJson {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (bytes.byteLength < 20 || view.getUint32(0, true) !== GLB_MAGIC) {
     throw new Model3dExternalAssetError();
   }
-  const chunkLength = view.getUint32(12, true);
-  const chunkType = view.getUint32(16, true);
-  if (chunkType !== JSON_CHUNK_TYPE || chunkLength === 0 || 20 + chunkLength > bytes.byteLength) {
+  if (view.getUint32(4, true) !== GLB_VERSION) throw new Model3dExternalAssetError();
+  if (view.getUint32(8, true) !== bytes.byteLength) throw new Model3dExternalAssetError();
+
+  const jsonChunkLength = view.getUint32(12, true);
+  const jsonChunkType = view.getUint32(16, true);
+  if (jsonChunkType !== JSON_CHUNK_TYPE || jsonChunkLength === 0 || jsonChunkLength % 4 !== 0) {
     throw new Model3dExternalAssetError();
   }
-  const jsonBytes = bytes.subarray(20, 20 + chunkLength);
-  return JSON.parse(decodeUtf8(jsonBytes)) as GltfJson;
+  const jsonEnd = 20 + jsonChunkLength;
+  if (jsonEnd > bytes.byteLength) throw new Model3dExternalAssetError();
+  const json = JSON.parse(decodeUtf8(bytes.subarray(20, jsonEnd))) as GltfJson;
+  if (jsonEnd === bytes.byteLength) return json;
+
+  // Only an optional BIN chunk may follow, and it must end the file.
+  if (bytes.byteLength - jsonEnd < 8) throw new Model3dExternalAssetError();
+  const binChunkLength = view.getUint32(jsonEnd, true);
+  const binChunkType = view.getUint32(jsonEnd + 4, true);
+  if (binChunkType !== BIN_CHUNK_TYPE || binChunkLength % 4 !== 0) throw new Model3dExternalAssetError();
+  if (jsonEnd + 8 + binChunkLength !== bytes.byteLength) throw new Model3dExternalAssetError();
+  return json;
 }
 
 function parseGltfJson(bytes: Uint8Array): GltfJson {
@@ -65,22 +88,27 @@ export function assertEmbeddedModel3dAssets(bytes: Uint8Array): void {
   if (external) throw new Model3dExternalAssetError();
 }
 
-function decodeBase64(value: string): Uint8Array {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
-
-/** Reads model bytes from the local file via the existing local image/file read command. */
-export async function readModel3dBytes(path: string): Promise<ArrayBuffer> {
-  const dataUrl = await loadImage(path);
-  const separator = dataUrl.indexOf(',');
-  if (!dataUrl.startsWith('data:') || separator < 0) {
+/** Local asset URL for a model path; only filesystem paths are accepted. */
+export function resolveModel3dAssetUrl(path: string): string {
+  const trimmed = path.trim();
+  if (!trimmed || REMOTE_MODEL_PATH_PATTERN.test(trimmed)) {
     throw new Model3dExternalAssetError();
   }
-  const bytes = decodeBase64(dataUrl.slice(separator + 1));
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const url = convertFileSrc(trimmed);
+  if (!LOCAL_ASSET_URL_PREFIXES.some((prefix) => url.startsWith(prefix))) {
+    throw new Model3dExternalAssetError();
+  }
+  return url;
+}
+
+/**
+ * Reads model bytes from the local asset protocol. The base64 image command is not
+ * used: base64 of a large GLB would multiply the memory needed on the Rust side.
+ */
+export async function readModel3dBytes(path: string): Promise<ArrayBuffer> {
+  const response = await fetch(resolveModel3dAssetUrl(path));
+  if (!response.ok) {
+    throw new Error('model read failed');
+  }
+  return await response.arrayBuffer();
 }

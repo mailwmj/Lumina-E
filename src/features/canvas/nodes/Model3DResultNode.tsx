@@ -24,7 +24,6 @@ import {
   getModel3dViewerSession,
   openModel3dViewerSession,
   useModel3dViewerSession,
-  type Model3dViewerSession,
 } from '@/features/canvas/application/model3dViewerSession';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useProjectStore } from '@/stores/projectStore';
@@ -43,8 +42,6 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
   const [now, setNow] = useState(() => Date.now());
   const viewerSession = useModel3dViewerSession();
   const isViewerOpen = viewerSession?.nodeId === id;
-  // Session token captured when this node opened the viewer; stale captures are dropped.
-  const [viewerToken, setViewerToken] = useState<Model3dViewerSession | null>(null);
 
   const resolvedWidth = dim(width, MODEL3D_RESULT_NODE_DEFAULT_WIDTH);
   const resolvedHeight = dim(height, MODEL3D_RESULT_NODE_DEFAULT_HEIGHT);
@@ -62,8 +59,9 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
   const previewSrc = data.previewImageUrl ? resolveImageDisplayUrl(data.previewImageUrl) : null;
 
   useEffect(() => { updateNodeInternals(id); }, [id, resolvedHeight, resolvedWidth, updateNodeInternals]);
+  // Single entry point for the toolbar event and double click: one session token.
   const openViewer = useCallback(() => {
-    setViewerToken(openModel3dViewerSession(id, getCurrentProject()?.id ?? null));
+    openModel3dViewerSession(id, getCurrentProject()?.id ?? null);
   }, [getCurrentProject, id]);
 
   useEffect(() => canvasEventBus.subscribe('model3d-viewer/open', ({ nodeId }) => {
@@ -78,11 +76,12 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
 
   const handlePreviewCaptured = useCallback((previewImageUrl: string) => {
     const current = getModel3dViewerSession();
-    // The callback is bound to the session that opened this modal instance.
-    if (!viewerToken || !current || current.seq !== viewerToken.seq) return;
-    if (!viewerToken.projectId || getCurrentProject()?.id !== viewerToken.projectId) return;
+    // Bound to the session this modal instance was rendered for; stale captures are dropped.
+    if (!viewerSession || viewerSession.nodeId !== id) return;
+    if (!current || current.seq !== viewerSession.seq) return;
+    if (!viewerSession.projectId || getCurrentProject()?.id !== viewerSession.projectId) return;
     updateNodeDataWithoutHistory(id, { previewImageUrl });
-  }, [getCurrentProject, id, updateNodeDataWithoutHistory, viewerToken]);
+  }, [getCurrentProject, id, updateNodeDataWithoutHistory, viewerSession]);
   useEffect(() => {
     if (!isGenerating) return;
     const timer = window.setInterval(() => setNow(Date.now()), 300);
@@ -213,7 +212,7 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
           open={isViewerOpen}
           nodeId={id}
           data={data}
-          projectId={viewerToken?.projectId ?? null}
+          projectId={viewerSession?.projectId ?? null}
           onClose={() => closeModel3dViewerSession(id)}
           onPreviewCaptured={handlePreviewCaptured}
         />,
