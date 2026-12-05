@@ -6,9 +6,24 @@ import i18n from '@/i18n';
 import { useAgentCanvasIndex } from '../application/agentCanvasIndex';
 import { canvasEventBus, canvasNodeFactory } from '../application/canvasServices';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { useCanvasStore } from '@/stores/canvasStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { CANVAS_NODE_TYPES, type CanvasNodeData, type CanvasNodeType } from '../domain/canvasNodes';
 import { NodeActionToolbar } from './NodeActionToolbar';
 const copy = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true }));
+const matting = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  createNodeImagePreview: vi.fn(),
+}));
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: matting.invoke,
+  isTauri: () => false,
+  convertFileSrc: (path: string) => `asset://localhost/${path}`,
+}));
+vi.mock('../application/imageData', async (original) => ({
+  ...await original<typeof import('../application/imageData')>(),
+  createNodeImagePreview: matting.createNodeImagePreview,
+}));
 vi.mock('../application/imageClipboard', async (original) => ({
   ...await original<typeof import('../application/imageClipboard')>(), copyImageToSystemClipboard: copy,
 }));
@@ -24,7 +39,14 @@ describe('NodeActionToolbar', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); await i18n.changeLanguage('zh');
     container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   });
-  afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    useCanvasStore.getState().setCanvasData([], []);
+    useManagedCatalogStore.getState().clear();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
   const render = async (type: CanvasNodeType, data: Partial<CanvasNodeData>) => {
     const node = canvasNodeFactory.createNode(type, { x: 0, y: 0 }, data);
     await act(async () => root.render(<NodeActionToolbar node={node} />));
@@ -136,6 +158,93 @@ describe('NodeActionToolbar', () => {
       generationErrorRetryable: false,
     });
     expect(findButton('model3d.toolbar.view')).toBeUndefined();
+  });
+
+  const useMattingCatalog = () => {
+    useManagedCatalogStore.getState().setModels([
+      { public_model_id: 'matting-1', display_name: 'Matting', capability: 'image_matting', sort_order: 1, options: {} },
+    ]);
+  };
+
+  it.each([CANVAS_NODE_TYPES.exportImage, CANVAS_NODE_TYPES.upload])('offers background removal on an available image: %s', async (type) => {
+    useMattingCatalog();
+    await renderToolbar(type, { imageUrl: '/projects/p1/uploads/a.png' });
+    expect(findButton('nodeToolbar.removeBackground')).toBeTruthy();
+
+    await renderToolbar(type, { imageUrl: '/projects/p1/uploads/a.png', isGenerating: true });
+    expect(findButton('nodeToolbar.removeBackground')).toBeUndefined();
+
+    await renderToolbar(type, { imageUrl: '/projects/p1/uploads/a.png', generationError: 'failed' });
+    expect(findButton('nodeToolbar.removeBackground')).toBeUndefined();
+  });
+
+  it.each([CANVAS_NODE_TYPES.exportImage, CANVAS_NODE_TYPES.upload])('hides background removal when no image_matting model is configured: %s', async (type) => {
+    useManagedCatalogStore.getState().setModels([
+      { public_model_id: 'studio-3d', display_name: 'Studio 3D', capability: 'model3d', sort_order: 1, options: {} },
+    ]);
+    await renderToolbar(type, { imageUrl: '/projects/p1/uploads/a.png' });
+    expect(findButton('nodeToolbar.removeBackground')).toBeUndefined();
+  });
+
+  it('submits background removal for the image node and produces a new transparent node', async () => {
+    useManagedCatalogStore.getState().setModels([
+      { public_model_id: 'matting-1', display_name: 'Matting', capability: 'image_matting', sort_order: 1, options: {} },
+    ]);
+    matting.createNodeImagePreview.mockResolvedValue({
+      previewImageUrl: '/projects/p1/images/preview.png',
+      referenceImageUrl: '/projects/p1/images/reference.png',
+      aspectRatio: '1:1',
+    });
+    matting.invoke.mockImplementation(async (command: string) => {
+      if (command === 'submit_image_matting_job') {
+        return { job_id: 'relay-m1', task: 'image_matting', status: 'running', error: null, recovery: null, result: null };
+      }
+      if (command === 'get_relay_job') {
+        return {
+          job_id: 'relay-m1', task: 'image_matting', status: 'succeeded', error: null, recovery: null,
+          result: { files: [{ role: 'image', format: 'png', index: null, path: '/projects/p1/outputs/images/m1.png' }] },
+        };
+      }
+      throw new Error(`unexpected invoke ${command}`);
+    });
+    const node = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.upload, { x: 0, y: 0 }, {
+      imageUrl: '/projects/p1/uploads/a.png',
+      aspectRatio: '1:1',
+    });
+    useCanvasStore.getState().setCanvasData([node], []);
+    await act(async () => root.render(<NodeActionToolbar node={node} />));
+
+    const button = findButton('nodeToolbar.removeBackground')!;
+    await act(async () => { button.click(); await Promise.resolve(); });
+
+    expect(matting.invoke).toHaveBeenCalledWith('submit_image_matting_job', {
+      req: expect.objectContaining({ public_model_id: 'matting-1', project_id: expect.any(String), image_path: '/projects/p1/uploads/a.png' }),
+    });
+    const produced = useCanvasStore.getState().nodes.filter((item) => item.type === CANVAS_NODE_TYPES.exportImage);
+    expect(produced).toHaveLength(1);
+    expect(produced[0].data.imageUrl).toBe('/projects/p1/outputs/images/m1.png');
+    expect(useCanvasStore.getState().edges).toEqual([
+      expect.objectContaining({ source: node.id, target: produced[0].id }),
+    ]);
+  });
+
+  it('shows the background-removal failure next to the node without creating one', async () => {
+    useManagedCatalogStore.getState().setModels([
+      { public_model_id: 'matting-1', display_name: 'Matting', capability: 'image_matting', sort_order: 1, options: {} },
+    ]);
+    matting.invoke.mockRejectedValue({ code: 'quota_exceeded', retryable: false });
+    const node = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.upload, { x: 0, y: 0 }, {
+      imageUrl: '/projects/p1/uploads/a.png',
+      aspectRatio: '1:1',
+    });
+    useCanvasStore.getState().setCanvasData([node], []);
+    await act(async () => root.render(<NodeActionToolbar node={node} />));
+
+    await act(async () => { findButton('nodeToolbar.removeBackground')!.click(); await Promise.resolve(); });
+
+    expect(container.querySelector('[role="alert"]')?.textContent)
+      .toBe(i18n.t('nodeToolbar.removeBackgroundQuotaExceeded'));
+    expect(useCanvasStore.getState().nodes).toHaveLength(1);
   });
 
   it('opens the format menu only when several formats or preset directories exist', async () => {

@@ -7,6 +7,11 @@ import {
   pollModel3dResultJob,
   sanitizeDuplicatedModel3dNodeData,
 } from './application/model3dGenerationRun';
+import {
+  isImageMattingPollActive,
+  pollImageMattingJob,
+  sanitizeDuplicatedMattingNodeData,
+} from './application/imageMattingRun';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import {
   useState,
@@ -704,6 +709,34 @@ export function Canvas({ toolbarActions }: CanvasProps) {
             isMounted: () => isCanvasMountedRef.current,
             pollIntervalMs: GENERATION_JOB_POLL_INTERVAL_MS,
           });
+        } finally {
+          activeGenerationPollNodeIdsRef.current.delete(pendingNode.id);
+        }
+      })();
+    }
+  }, [nodes, t]);
+
+  useEffect(() => {
+    // Background-removal placeholders use the relay job id; skip nodes the run itself is polling.
+    const pendingMattingNodes = nodes.filter((node) => {
+      if (node.type !== CANVAS_NODE_TYPES.exportImage) return false;
+      const data = node.data as Record<string, unknown>;
+      return (
+        data.isGenerating === true
+        && typeof data.relayJobId === 'string'
+        && data.relayJobId.length > 0
+        && data.generationRecoveryState !== 'attention_required'
+        && !isImageMattingPollActive(node.id)
+      );
+    });
+
+    for (const pendingNode of pendingMattingNodes) {
+      if (activeGenerationPollNodeIdsRef.current.has(pendingNode.id)) continue;
+      activeGenerationPollNodeIdsRef.current.add(pendingNode.id);
+
+      void (async () => {
+        try {
+          await pollImageMattingJob({ nodeId: pendingNode.id, t, isMounted: () => isCanvasMountedRef.current });
         } finally {
           activeGenerationPollNodeIdsRef.current.delete(pendingNode.id);
         }
@@ -1877,6 +1910,9 @@ export function Canvas({ toolbarActions }: CanvasProps) {
           let data = cloneNodeData(sourceNode.data);
           if (sourceNode.type === CANVAS_NODE_TYPES.model3dResult) {
             data = sanitizeDuplicatedModel3dNodeData(data as Record<string, unknown>) as typeof data;
+          }
+          if (sourceNode.type === CANVAS_NODE_TYPES.exportImage && 'relayJobId' in (data as Record<string, unknown>)) {
+            data = sanitizeDuplicatedMattingNodeData(data as Record<string, unknown>) as typeof data;
           }
           if ('isGenerating' in (data as Record<string, unknown>)) {
             (data as { isGenerating?: boolean }).isGenerating = false;

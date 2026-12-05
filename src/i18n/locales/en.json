@@ -237,6 +237,11 @@
     "copyImage": "Copy image",
     "copyImageFailed": "Could not copy image: {{message}}",
     "continueFromImage": "Generate from this image",
+    "removeBackground": "Remove background",
+    "removeBackgroundRunning": "Removing background…",
+    "removeBackgroundFailed": "Background removal failed. Try again.",
+    "removeBackgroundNoModel": "No background-removal model is configured. Contact your administrator.",
+    "removeBackgroundQuotaExceeded": "Your plan or background-removal quota is insufficient. Contact your administrator.",
     "reupload": "Reupload",
     "copy": "Copy",
     "copyText": "Copy Text",
@@ -952,6 +957,15 @@
       "right_front": "Front-R",
       "top": "Top",
       "bottom": "Bottom"
+    },
+    "matting": {
+      "confirmTitle": "Reference images have a background",
+      "confirmBody_one": "{{count}} view image still has a background, which would be generated as part of the 3D mesh. Remove the background first for a cleaner result.",
+      "confirmBody_other": "{{count}} view images still have a background, which would be generated as part of the 3D mesh. Remove the backgrounds first for a cleaner result.",
+      "confirmGenerate": "Generate anyway",
+      "confirmRemoveBackground": "Remove backgrounds first",
+      "partialFailure_one": "Background removal failed for {{count}} view; its original connection was kept.",
+      "partialFailure_other": "Background removal failed for {{count}} views; their original connections were kept."
     },
     "views": {
       "title": "Views",

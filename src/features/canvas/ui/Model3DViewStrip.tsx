@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { UiButton, UiPanel, UiTooltip } from '@/components/ui';
@@ -7,6 +7,43 @@ import type { View3d } from '@/features/canvas/domain/canvasNodes';
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
 import { MODEL3D_VIEW_ORDER, type CanvasImagePickerCandidate, type Model3dViewBindingsMap } from '@/features/canvas/application/model3dViewBinding';
 import { MODEL3D_OPTION_IDLE_CLASS, Model3DViewAngleIcon } from './Model3DControls';
+
+/** Transparent view thumbnails are decoded down to this edge so 4K RGBA images stay cheap. */
+const ALPHA_THUMBNAIL_MAX_EDGE = 112;
+
+let alphaDecodeChain: Promise<unknown> = Promise.resolve();
+
+/** One decode at a time: several 4K RGBA bitmaps at once would blow the canvas memory budget. */
+function enqueueAlphaDecode<T>(task: () => Promise<T>): Promise<T> {
+  const next = alphaDecodeChain.then(task, task);
+  alphaDecodeChain = next.catch(() => undefined);
+  return next;
+}
+
+/** Small PNG (alpha preserved) for the checkerboard preview; `null` falls back to the preview image. */
+async function createAlphaThumbnailUrl(source: string): Promise<string | null> {
+  if (typeof fetch !== 'function' || typeof createImageBitmap !== 'function') return null;
+  const response = await fetch(resolveImageDisplayUrl(source));
+  if (!response.ok) return null;
+  const blob = await response.blob();
+  const bitmap = await enqueueAlphaDecode(() => createImageBitmap(blob, {
+    resizeWidth: ALPHA_THUMBNAIL_MAX_EDGE,
+    resizeQuality: 'medium',
+  }));
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, bitmap.width);
+    canvas.height = Math.max(1, bitmap.height);
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0);
+    const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    return pngBlob ? URL.createObjectURL(pngBlob) : null;
+  } finally {
+    bitmap.close?.();
+  }
+}
 
 const VIEW_LABEL_KEYS: Record<View3d, string> = {
   front: 'model3d.view.front', back: 'model3d.view.back', left: 'model3d.view.left', right: 'model3d.view.right',
@@ -39,12 +76,54 @@ export function Model3DViewStrip({
   const [dragFrom, setDragFrom] = useState<View3d | null>(null);
   const [dragOver, setDragOver] = useState<View3d | null>(null);
   const [menu, setMenu] = useState<{ slot: View3d; left: number; top: number; mode: 'root' | 'canvas' } | null>(null);
+  const [alphaThumbnails, setAlphaThumbnails] = useState<Record<string, string>>({});
+  const alphaThumbnailUrlsRef = useRef(new Map<string, string>());
   const menuRef = useRef<HTMLDivElement>(null);
 
   const invalidViewSet = new Set<View3d>(invalidViews ?? []);
+  // Unknown transparency (unreadable alpha) is neither flagged nor blocking; only confirmed opaque counts.
   const hasNonTransparent = Boolean(
     onRemoveAllBackgrounds && MODEL3D_VIEW_ORDER.some((v) => Boolean(bindings[v]) && slotTransparency?.[v] === false)
   );
+
+  const transparentSources = useMemo(
+    () => MODEL3D_VIEW_ORDER.flatMap((view) => {
+      const item = bindings[view];
+      if (!item || slotTransparency?.[view] !== true) return [];
+      const source = item.imageUrl ?? item.referenceImageUrl ?? '';
+      return source ? [source] : [];
+    }),
+    [bindings, slotTransparency]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const wanted = new Set(transparentSources);
+    for (const [source, url] of alphaThumbnailUrlsRef.current) {
+      if (wanted.has(source)) continue;
+      URL.revokeObjectURL(url);
+      alphaThumbnailUrlsRef.current.delete(source);
+      setAlphaThumbnails(Object.fromEntries(alphaThumbnailUrlsRef.current));
+    }
+    for (const source of wanted) {
+      if (alphaThumbnailUrlsRef.current.has(source)) continue;
+      void createAlphaThumbnailUrl(source).then((url) => {
+        if (!url) return;
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        alphaThumbnailUrlsRef.current.set(source, url);
+        setAlphaThumbnails(Object.fromEntries(alphaThumbnailUrlsRef.current));
+      }).catch(() => undefined);
+    }
+    return () => { cancelled = true; };
+  }, [transparentSources]);
+
+  useEffect(() => () => {
+    for (const url of alphaThumbnailUrlsRef.current.values()) URL.revokeObjectURL(url);
+    alphaThumbnailUrlsRef.current.clear();
+  }, []);
 
   useEffect(() => {
     if (!menu) return;
@@ -69,13 +148,15 @@ export function Model3DViewStrip({
     <section className="min-w-0 shrink-0">
       <div className="mb-1 flex items-center justify-between gap-2">
         <span className="text-[10px] font-medium text-text-muted">{t('model3d.views.title')}</span>
-        <UiButton
-          type="button" variant="muted" size="sm" disabled={disabled || !hasNonTransparent}
-          className="nodrag nowheel !h-5 !rounded-md !px-2 !text-[10px] gap-1"
-          onClick={(e) => { e.stopPropagation(); onRemoveAllBackgrounds?.(); }}
-        >
-          <Eraser className="h-3 w-3" />{t('model3d.views.removeBackground')}
-        </UiButton>
+        {onRemoveAllBackgrounds && (
+          <UiButton
+            type="button" variant="muted" size="sm" disabled={disabled || !hasNonTransparent}
+            className="nodrag nowheel !h-5 !rounded-md !px-2 !text-[10px] gap-1"
+            onClick={(e) => { e.stopPropagation(); onRemoveAllBackgrounds(); }}
+          >
+            <Eraser className="h-3 w-3" />{t('model3d.views.removeBackground')}
+          </UiButton>
+        )}
       </div>
 
       <div className="flex items-center justify-between rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-2">
@@ -108,10 +189,15 @@ export function Model3DViewStrip({
             );
           }
 
-          const previewSource = item.previewImageUrl ?? item.imageUrl;
           const isTooSmall = invalidViewSet.has(key);
           const isTransparent = slotTransparency?.[key] === true;
           const isOpaque = slotTransparency?.[key] === false;
+          // Thumbnails are usually opaque JPEGs, which would hide the checkerboard: transparent
+          // views render a small alpha-preserving PNG instead (preview until it is decoded).
+          const previewSource = item.previewImageUrl ?? item.imageUrl;
+          const displaySource = isTransparent
+            ? alphaThumbnails[item.imageUrl ?? item.referenceImageUrl ?? ''] ?? previewSource
+            : previewSource;
 
           return (
             <div
@@ -127,8 +213,8 @@ export function Model3DViewStrip({
               }`}
             >
               <div className={`relative h-full w-full overflow-hidden rounded-[5px] ${isTransparent ? 'checkerboard-surface' : 'bg-bg-dark'}`}>
-                {previewSource ? (
-                  <img src={resolveImageDisplayUrl(previewSource)} alt={label} draggable={false} className={`h-full w-full ${isTransparent ? 'object-contain p-0.5' : 'object-cover'}`} />
+                {displaySource ? (
+                  <img src={displaySource.startsWith('blob:') ? displaySource : resolveImageDisplayUrl(displaySource)} alt={label} draggable={false} className={`h-full w-full ${isTransparent ? 'object-contain p-0.5' : 'object-cover'}`} />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center text-danger"><AlertTriangle className="h-4 w-4" /></div>
                 )}
