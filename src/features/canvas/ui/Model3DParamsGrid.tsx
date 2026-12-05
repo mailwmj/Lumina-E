@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PublicModel3dOptions } from '@/commands/managed';
 import { UiSelect, UiSlider, UiSwitch } from '@/components/ui';
@@ -55,11 +55,20 @@ export function Model3DParamsGrid({
   useEffect(() => setFaceDraft(String(effectiveFaceCount)), [effectiveFaceCount]);
   useEffect(() => setAoDraft(params.aoStrength.toFixed(2)), [params.aoStrength]);
 
+  // Last value handed to the canvas; Enter and blur both commit against it so an
+  // unchanged blur never writes (the field may show an unset catalog default).
+  const committedFaceCountRef = useRef<number | null>(params.faceCount ?? null);
+  useEffect(() => {
+    committedFaceCountRef.current = params.faceCount ?? faceRange?.default ?? null;
+  }, [faceRange?.default, params.faceCount]);
   const commitFace = () => {
     if (!faceRange) return;
     const n = Math.round(Number(faceDraft));
     const v = Number.isFinite(n) ? Math.min(faceRange.max, Math.max(faceRange.min, n)) : effectiveFaceCount;
-    onChange({ faceCount: v });
+    if (v !== committedFaceCountRef.current) {
+      committedFaceCountRef.current = v;
+      onChange({ faceCount: v });
+    }
     setFaceDraft(String(v));
   };
   const commitAo = () => {

@@ -25,6 +25,7 @@ import {
 } from './motion';
 import { useDialogTransition } from './useDialogTransition';
 import { useModalFocus } from './useModalFocus';
+import { usePopoverDismiss } from './usePopoverDismiss';
 import { UiIcon } from './Icon';
 import { UiTooltip } from './Tooltip';
 import {
@@ -422,39 +423,12 @@ export function UiSelect({ className = '', children, menuMinWidth, compact = fal
     };
   }, [isOpen, menuMinWidth, parsedOptions.length]);
 
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (triggerRef.current?.contains(target ?? null)) {
-        return;
-      }
-
-      const menuElement = document.getElementById(listboxIdRef.current);
-      if (menuElement?.contains(target ?? null)) {
-        return;
-      }
-
-      setIsOpen(false);
-    };
-
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setIsOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-
-    document.addEventListener('pointerdown', handlePointerDown, true);
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown, true);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [isOpen]);
+  usePopoverDismiss({
+    isOpen,
+    onDismiss: () => setIsOpen(false),
+    triggerRef,
+    panelId: listboxIdRef.current,
+  });
 
   const commitValue = (nextValue: string) => {
     if (!isControlled) {

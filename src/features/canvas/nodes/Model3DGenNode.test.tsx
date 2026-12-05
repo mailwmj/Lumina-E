@@ -372,6 +372,21 @@ describe('Model3DGenNode', () => {
     expect(container.querySelector<HTMLInputElement>('input[type="range"]')!.value).toBe('32000');
   });
 
+  it('does not persist the catalog default when the face count input is focused and blurred unchanged', async () => {
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-pro' });
+    useCanvasStore.getState().setCanvasData([gen], []);
+    await renderGenNode(gen.id);
+
+    const faceInput = container.querySelector<HTMLInputElement>(`[aria-label="${i18n.t('model3d.params.faceCountInput')}"]`)!;
+    expect(faceInput.value).toBe('500000');
+    expect((useCanvasStore.getState().nodes[0].data as Model3dGenNodeData).params.faceCount).toBeNull();
+
+    await act(async () => { faceInput.focus(); });
+    await act(async () => { faceInput.blur(); });
+
+    expect((useCanvasStore.getState().nodes[0].data as Model3dGenNodeData).params.faceCount).toBeNull();
+  });
+
   it('blocks generation while view image dimensions are still being read', async () => {
     const img = makeNode(CANVAS_NODE_TYPES.upload, 'img-pending', { x: 0, y: 0 }, { imageUrl: '/projects/p1/uploads/pending.png' });
     const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-pro' });

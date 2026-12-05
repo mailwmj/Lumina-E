@@ -9,10 +9,13 @@ import {
   useState,
 } from 'react';
 import { NodeToolbar as ReactFlowNodeToolbar } from '@xyflow/react';
+import { createPortal } from 'react-dom';
+import { usePopoverDismiss } from '@/components/ui/usePopoverDismiss';
 import {
   Copy,
   Crop,
   Download,
+  Eye,
   FolderOpen,
   PenLine,
   RefreshCw,
@@ -52,6 +55,13 @@ import { useCanvasStore } from '@/stores/canvasStore';
 import { UI_POPOVER_TRANSITION_MS } from '@/components/ui/motion';
 import { sanitizeStoryboardText } from '@/features/canvas/application/storyboardText';
 import { buildGenerationErrorReport } from '@/features/canvas/application/generationErrorReport';
+import {
+  downloadModel3dFile,
+  downloadModel3dPartsZip,
+  listModel3dDownloadOptions,
+  resolveModel3dDefaultFormat,
+} from '@/features/canvas/application/model3dDownload';
+import { Model3DDownloadMenu } from './Model3DDownloadMenu';
 
 import { logger } from '@/lib/logger';
 import {
@@ -70,6 +80,30 @@ const toolIconMap: Record<ToolIconKey, typeof Crop> = {
   annotate: PenLine,
   split: Scissors,
 };
+
+const MODEL3D_DOWNLOAD_MENU_WIDTH = 300;
+const MODEL3D_DOWNLOAD_MENU_HEIGHT = 220;
+const MODEL3D_DOWNLOAD_MENU_MIN_HEIGHT = 160;
+const VIEWPORT_MARGIN = 8;
+
+/** Keeps the download menu inside the viewport (portal, so coordinates are viewport-based). */
+function resolveModel3dMenuPosition(anchor: { x: number; y: number }): {
+  left: string;
+  top: string;
+  maxHeight: string;
+} {
+  const viewportWidth = typeof window === 'undefined' ? 1024 : window.innerWidth;
+  const viewportHeight = typeof window === 'undefined' ? 768 : window.innerHeight;
+  const left = Math.max(VIEWPORT_MARGIN, Math.min(anchor.x, viewportWidth - MODEL3D_DOWNLOAD_MENU_WIDTH - VIEWPORT_MARGIN));
+  const preferredTop = Math.min(anchor.y + 8, viewportHeight - MODEL3D_DOWNLOAD_MENU_HEIGHT - VIEWPORT_MARGIN);
+  const top = Math.max(VIEWPORT_MARGIN, preferredTop);
+  // Whatever room is left below the trigger; the panel scrolls inside it.
+  const maxHeight = Math.max(
+    MODEL3D_DOWNLOAD_MENU_MIN_HEIGHT,
+    viewportHeight - top - VIEWPORT_MARGIN
+  );
+  return { left: `${left}px`, top: `${top}px`, maxHeight: `${maxHeight}px` };
+}
 
 const TOOLBAR_BUTTON_RADIUS_CLASS = 'rounded-full';
 const TOOLBAR_NEUTRAL_BUTTON_CLASS =
@@ -339,6 +373,45 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     [closeDownloadMenu, node.id, setLastDownloadDirectory, videoSource]
   );
 
+  const isModel3dResultReady = isModel3dResultNode(node)
+    && !node.data.isGenerating
+    && !node.data.generationError;
+  const model3dDownloadOptions = useMemo(
+    () => (isModel3dResultReady ? listModel3dDownloadOptions(node.data) : []),
+    [isModel3dResultReady, node]
+  );
+  const model3dDefaultFormat = useMemo(
+    () => (isModel3dResultReady ? resolveModel3dDefaultFormat(node.data) : null),
+    [isModel3dResultReady, node]
+  );
+  const model3dPartPaths = isModel3dResultReady && node.data.parts ? node.data.parts.map((part) => part.path) : null;
+  const canViewModel3d = isModel3dResultReady && (Boolean(node.data.modelUrl) || Boolean(node.data.parts?.length));
+  // Split results download as one parts zip even when no merged GLB exists.
+  const canDownloadModel3d = isModel3dResultReady
+    && (model3dDownloadOptions.length > 0 || Boolean(model3dPartPaths?.length));
+  const [model3dDownloadAnchor, setModel3dDownloadAnchor] = useState<{ x: number; y: number } | null>(null);
+  const model3dDownloadTriggerRef = useRef<HTMLElement | null>(null);
+  const model3dDownloadPanelRef = useRef<HTMLDivElement | null>(null);
+  usePopoverDismiss({
+    isOpen: model3dDownloadAnchor !== null,
+    onDismiss: () => setModel3dDownloadAnchor(null),
+    triggerRef: model3dDownloadTriggerRef,
+    panelRef: model3dDownloadPanelRef,
+    restoreFocusOnOutsideClick: true,
+  });
+
+  const handleModel3dDownload = useCallback(async (targetDir?: string) => {
+    if (!isModel3dResultNode(node)) return;
+    if (model3dPartPaths) {
+      await downloadModel3dPartsZip({ nodeId: node.id, partPaths: model3dPartPaths, targetDir });
+      return;
+    }
+    const format = model3dDefaultFormat ?? model3dDownloadOptions[0]?.format ?? 'glb';
+    const path = model3dDownloadOptions.find((option) => option.format === format)?.path ?? model3dDownloadOptions[0]?.path;
+    if (!path) return;
+    await downloadModel3dFile({ nodeId: node.id, path, format, targetDir });
+  }, [model3dDefaultFormat, model3dDownloadOptions, model3dPartPaths, node]);
+
   const canShowGenerationRecord = isExportImageNode(node)
     && Boolean(node.data.generationRecord)
     && Boolean(node.data.imageUrl)
@@ -346,7 +419,9 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     && !node.data.generationError;
   const canCopyImage = (isUploadNode(node) || isExportImageNode(node)) && Boolean(node.data.imageUrl);
   const hasVisibleActions = Boolean(
-    canShowGenerationRecord
+    canViewModel3d
+    || canDownloadModel3d
+    || canShowGenerationRecord
     || canCopyImage
     || canAddNodeToAgentChat(node)
     || hasOrigin
@@ -385,6 +460,38 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
         {(isUploadNode(node) || isExportImageNode(node)) && node.data.imageUrl && (
           <ImageCopyButton source={node.data.imageUrl}
             className={`inline-flex h-8 items-center gap-1.5 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`} />
+        )}
+        {canViewModel3d && (
+          <UiChipButton
+            key="model3d-view"
+            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
+            onClick={() => canvasEventBus.publish('model3d-viewer/open', { nodeId: node.id })}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            {t('model3d.toolbar.view')}
+          </UiChipButton>
+        )}
+        {canDownloadModel3d && (
+          <UiChipButton
+            key="model3d-download"
+            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              // One artifact (single format, or the parts zip) saves straight away;
+              // formats and preset directories need the menu.
+              const presetRequired = downloadPresetPaths.length > 0;
+              const singleArtifact = model3dPartPaths ? true : model3dDownloadOptions.length === 1;
+              if (!presetRequired && singleArtifact) {
+                void handleModel3dDownload();
+                return;
+              }
+              model3dDownloadTriggerRef.current = event.currentTarget;
+              setModel3dDownloadAnchor({ x: event.clientX, y: event.clientY });
+            }}
+          >
+            <Download className="h-3.5 w-3.5" />
+            {t('nodeToolbar.download')}
+          </UiChipButton>
         )}
         {canAddNodeToAgentChat(node) && (
           <UiChipButton
@@ -536,6 +643,23 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
           </UiChipButton>
         )}
       </UiPanel>
+
+      {model3dDownloadAnchor && isModel3dResultNode(node) && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={model3dDownloadPanelRef}
+          className="fixed z-[120] w-[300px] overflow-y-auto"
+          style={resolveModel3dMenuPosition(model3dDownloadAnchor)}
+        >
+          <Model3DDownloadMenu
+            nodeId={node.id}
+            options={model3dDownloadOptions}
+            defaultFormat={model3dDefaultFormat}
+            partPaths={model3dPartPaths}
+            onClose={() => setModel3dDownloadAnchor(null)}
+          />
+        </div>,
+        document.body
+      )}
 
       {!isImageEdit && downloadMenu && (
         <div

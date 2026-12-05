@@ -1,5 +1,6 @@
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
 import { UiButton } from '@/components/ui';
@@ -16,7 +17,16 @@ import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
 import { NodeProgressOverlay } from '@/features/canvas/ui/NodeProgressOverlay';
 import { NodeResizeHandle } from '@/features/canvas/ui/NodeResizeHandle';
 import { resolveNodeStatusSurfaceClass, resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
+import { canvasEventBus } from '@/features/canvas/application/canvasServices';
+import { Model3DViewerModal } from '@/features/canvas/ui/Model3DViewerModal';
+import {
+  closeModel3dViewerSession,
+  getModel3dViewerSession,
+  openModel3dViewerSession,
+  useModel3dViewerSession,
+} from '@/features/canvas/application/model3dViewerSession';
 import { useCanvasStore } from '@/stores/canvasStore';
+import { useProjectStore } from '@/stores/projectStore';
 
 type Model3DResultNodeProps = NodeProps & { id: string; data: Model3dResultNodeData; selected?: boolean };
 const dim = (value: number | undefined, fallback: number) =>
@@ -28,7 +38,10 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
   const setSelectedNode = useCanvasStore((s) => s.setSelectedNode);
   const updateNodeDataWithoutHistory = useCanvasStore((s) => s.updateNodeDataWithoutHistory);
   const sourceNodeId = useCanvasStore((s) => findModel3dGenerationSource(id, s.nodes, s.edges));
+  const getCurrentProject = useProjectStore((s) => s.getCurrentProject);
   const [now, setNow] = useState(() => Date.now());
+  const viewerSession = useModel3dViewerSession();
+  const isViewerOpen = viewerSession?.nodeId === id;
 
   const resolvedWidth = dim(width, MODEL3D_RESULT_NODE_DEFAULT_WIDTH);
   const resolvedHeight = dim(height, MODEL3D_RESULT_NODE_DEFAULT_HEIGHT);
@@ -46,6 +59,29 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
   const previewSrc = data.previewImageUrl ? resolveImageDisplayUrl(data.previewImageUrl) : null;
 
   useEffect(() => { updateNodeInternals(id); }, [id, resolvedHeight, resolvedWidth, updateNodeInternals]);
+  // Single entry point for the toolbar event and double click: one session token.
+  const openViewer = useCallback(() => {
+    openModel3dViewerSession(id, getCurrentProject()?.id ?? null);
+  }, [getCurrentProject, id]);
+
+  useEffect(() => canvasEventBus.subscribe('model3d-viewer/open', ({ nodeId }) => {
+    if (nodeId === id) openViewer();
+  }), [id, openViewer]);
+
+  // Unmount or a project switch ends the session so a remounted node does not reopen it.
+  useEffect(() => () => closeModel3dViewerSession(id), [id]);
+  useEffect(() => useProjectStore.subscribe((state, previous) => {
+    if (state.currentProjectId !== previous.currentProjectId) closeModel3dViewerSession(id);
+  }), [id]);
+
+  const handlePreviewCaptured = useCallback((previewImageUrl: string) => {
+    const current = getModel3dViewerSession();
+    // Bound to the session this modal instance was rendered for; stale captures are dropped.
+    if (!viewerSession || viewerSession.nodeId !== id) return;
+    if (!current || current.seq !== viewerSession.seq) return;
+    if (!viewerSession.projectId || getCurrentProject()?.id !== viewerSession.projectId) return;
+    updateNodeDataWithoutHistory(id, { previewImageUrl });
+  }, [getCurrentProject, id, updateNodeDataWithoutHistory, viewerSession]);
   useEffect(() => {
     if (!isGenerating) return;
     const timer = window.setInterval(() => setNow(Date.now()), 300);
@@ -95,7 +131,9 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
 
   return (
     <div
-      style={{ width: resolvedWidth, height: resolvedHeight }} aria-busy={isGenerating} onClick={() => setSelectedNode(id)}
+      style={{ width: resolvedWidth, height: resolvedHeight }} aria-busy={isGenerating}
+      onClick={() => setSelectedNode(id)}
+      onDoubleClick={(event) => { event.stopPropagation(); if (isReady) openViewer(); }}
       className={`group relative overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/85 p-0 transition-colors duration-150 ${
         isFailed ? resolveNodeStatusSurfaceClass('danger', selected)
           : requiresManualRequery ? resolveNodeStatusSurfaceClass('warning', selected)
@@ -168,6 +206,18 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
       <Handle type="target" id="target" position={Position.Left} />
       {!isSplitResult && <Handle type="source" id="source" position={Position.Right} />}
       <NodeResizeHandle minWidth={MODEL3D_RESULT_NODE_MIN_WIDTH} minHeight={MODEL3D_RESULT_NODE_MIN_HEIGHT} maxWidth={1200} maxHeight={1200} />
+
+      {isViewerOpen && typeof document !== 'undefined' && createPortal(
+        <Model3DViewerModal
+          open={isViewerOpen}
+          nodeId={id}
+          data={data}
+          projectId={viewerSession?.projectId ?? null}
+          onClose={() => closeModel3dViewerSession(id)}
+          onPreviewCaptured={handlePreviewCaptured}
+        />,
+        document.body
+      )}
     </div>
   );
 });

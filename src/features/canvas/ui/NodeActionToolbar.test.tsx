@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import { useAgentCanvasIndex } from '../application/agentCanvasIndex';
 import { canvasEventBus, canvasNodeFactory } from '../application/canvasServices';
+import { useSettingsStore } from '@/stores/settingsStore';
 import { CANVAS_NODE_TYPES, type CanvasNodeData, type CanvasNodeType } from '../domain/canvasNodes';
 import { NodeActionToolbar } from './NodeActionToolbar';
 const copy = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true }));
@@ -98,5 +99,185 @@ describe('NodeActionToolbar', () => {
     expect(publish).toHaveBeenCalledWith('agent/open-origin', { nodeId: node.id });
     await act(async () => useAgentCanvasIndex.getState().setOriginNodeIds([]));
     expect(findButton('agent.toolbar.openConversation')).toBeUndefined();
+  });
+
+  const renderToolbar = async (type: CanvasNodeType, data: Partial<CanvasNodeData>) => {
+    const node = canvasNodeFactory.createNode(type, { x: 0, y: 0 }, data);
+    await act(async () => root.render(<NodeActionToolbar node={node} />));
+    return node;
+  };
+
+  it('offers view and download for a ready 3D result and publishes the viewer intent', async () => {
+    const publish = vi.spyOn(canvasEventBus, 'publish');
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      requestedModelFormat: 'glb',
+      completedAt: 1,
+    });
+    const viewButton = findButton('model3d.toolbar.view');
+    expect(viewButton).toBeTruthy();
+    await act(async () => viewButton!.click());
+    expect(publish).toHaveBeenCalledWith('model3d-viewer/open', { nodeId: expect.any(String) });
+    expect(findButton('nodeToolbar.download')).toBeTruthy();
+  });
+
+  it('hides 3D view and download while generating or failed', async () => {
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      isGenerating: true,
+      relayJobId: 'relay-1',
+    });
+    expect(findButton('model3d.toolbar.view')).toBeUndefined();
+
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      generationError: 'failed',
+      generationErrorCode: 'upstream_failed',
+      generationErrorRetryable: false,
+    });
+    expect(findButton('model3d.toolbar.view')).toBeUndefined();
+  });
+
+  it('opens the format menu only when several formats or preset directories exist', async () => {
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      requestedModelFormat: 'glb',
+      completedAt: 1,
+    });
+    await act(async () => findButton('nodeToolbar.download')!.click());
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
+
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      requestedModelFormat: 'fbx',
+      extraFiles: [{ format: 'fbx', path: '/projects/p1/outputs/models/model-a7f2c1.fbx' }],
+      completedAt: 1,
+    });
+    await act(async () => findButton('nodeToolbar.download')!.click());
+    const menu = document.body.querySelector<HTMLElement>('[role="menu"]');
+    expect(menu).not.toBeNull();
+    expect(Array.from(menu!.querySelectorAll('[role="radio"]')).map((button) => button.textContent)).toEqual(['GLB', 'FBX']);
+    // Portaled to the body and clamped inside the viewport.
+    const anchor = menu!.parentElement!;
+    const left = Number.parseFloat(anchor.style.left);
+    const top = Number.parseFloat(anchor.style.top);
+    expect(left).toBeGreaterThanOrEqual(8);
+    expect(left).toBeLessThanOrEqual(window.innerWidth - 300);
+    expect(top).toBeGreaterThanOrEqual(8);
+    expect(top).toBeLessThanOrEqual(window.innerHeight - 220);
+  });
+
+  it('keeps the 3D download menu inside the viewport when the toolbar sits near the right edge', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 700 });
+    try {
+      await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+        modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+        requestedModelFormat: 'fbx',
+        extraFiles: [{ format: 'fbx', path: '/projects/p1/outputs/models/model-a7f2c1.fbx' }],
+        completedAt: 1,
+      });
+      await act(async () => {
+        findButton('nodeToolbar.download')!.dispatchEvent(new MouseEvent('click', {
+          bubbles: true, clientX: 980, clientY: 60,
+        }));
+      });
+      const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!;
+      expect(menu).not.toBeNull();
+      const anchor = menu.parentElement!;
+      expect(Number.parseFloat(anchor.style.left)).toBeLessThanOrEqual(1000 - 300);
+      expect(Number.parseFloat(anchor.style.top)).toBeLessThanOrEqual(700 - 220);
+      expect(container.contains(menu)).toBe(false);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
+    }
+  });
+
+  it('saves the parts zip straight away when no preset directory is configured', async () => {
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      resultKind: 'parts',
+      requestedModelFormat: 'glb',
+      parts: [
+        { index: 0, path: '/projects/p1/outputs/models/part-1.glb' },
+        { index: 1, path: '/projects/p1/outputs/models/part-2.glb' },
+      ],
+      completedAt: 1,
+    });
+    await act(async () => findButton('nodeToolbar.download')!.click());
+    // Single artifact without presets -> direct save-as, no format menu.
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it('shows the parts zip entry inside the menu when a preset directory exists', async () => {
+    useSettingsStore.setState({ downloadPresetPaths: ['/presets/models'] });
+    try {
+      await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+        resultKind: 'parts',
+        requestedModelFormat: 'glb',
+        parts: [
+          { index: 0, path: '/projects/p1/outputs/models/part-1.glb' },
+          { index: 1, path: '/projects/p1/outputs/models/part-2.glb' },
+        ],
+        completedAt: 1,
+      });
+      await act(async () => findButton('nodeToolbar.download')!.click());
+      const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!;
+      expect(menu.textContent).toContain(i18n.t('model3d.download.allParts'));
+      expect(menu.textContent).toContain('-parts.zip');
+    } finally {
+      useSettingsStore.setState({ downloadPresetPaths: [] });
+    }
+  });
+
+  it('caps the 3D download menu to the viewport and dismisses on outside click or Escape with focus restored', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 700 });
+    useSettingsStore.setState({
+      downloadPresetPaths: Array.from({ length: 8 }, (_, index) => `/presets/models-${index + 1}`),
+    });
+    try {
+      await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+        modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+        requestedModelFormat: 'fbx',
+        extraFiles: [{ format: 'fbx', path: '/projects/p1/outputs/models/model-a7f2c1.fbx' }],
+        completedAt: 1,
+      });
+      const downloadButton = findButton('nodeToolbar.download')!;
+      const openMenu = async () => {
+        await act(async () => {
+          downloadButton.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 980, clientY: 660 }));
+        });
+        return document.body.querySelector<HTMLElement>('[role="menu"]')!;
+      };
+
+      const menu = await openMenu();
+      expect(menu).not.toBeNull();
+      const panel = menu.parentElement!;
+      const top = Number.parseFloat(panel.style.top);
+      const maxHeight = Number.parseFloat(panel.style.maxHeight);
+      expect(maxHeight).toBeLessThanOrEqual(700 - top - 8);
+      expect(panel.className).toContain('overflow-y-auto');
+      expect(menu.className).toContain('overflow-y-auto');
+
+      // Outside pointerdown closes and returns focus to the trigger.
+      await act(async () => {
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      });
+      expect(document.body.querySelector('[role="menu"]')).toBeNull();
+      expect(document.activeElement).toBe(downloadButton);
+
+      // Escape closes too and restores focus.
+      await openMenu();
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      expect(document.body.querySelector('[role="menu"]')).toBeNull();
+      expect(document.activeElement).toBe(downloadButton);
+    } finally {
+      useSettingsStore.setState({ downloadPresetPaths: [] });
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
+    }
   });
 });
