@@ -1039,7 +1039,20 @@
       "title": "3D Part Split",
       "selectModel": "Select split model",
       "noModel": "No split model",
-      "action": "Split"
+      "action": "Split",
+      "submitting": "Submitting",
+      "blocked": {
+        "noSource": "Connect a ready 3D result first",
+        "sourceGenerating": "The source model is still generating",
+        "sourceFailed": "The source model failed; regenerate it before splitting",
+        "sourceParts": "A split result cannot be split again",
+        "sourceJobMissing": "The source job is missing; regenerate the model",
+        "noModel": "No split model is configured"
+      },
+      "error": {
+        "sourceExpired": "The source model expired (about 24 hours); regenerate it before splitting",
+        "sourceNotFound": "The source job was not found; regenerate the model"
+      }
     },
     "error": {
       "modelRequired": "No 3D model is configured. Contact your administrator.",
@@ -1055,7 +1068,8 @@
       "viewImageTooSmall": "Some view images are smaller than 128px on a side. Replace them before generating."
     },
     "toolbar": {
-      "view": "View"
+      "view": "View",
+      "split": "Split parts"
     },
     "download": {
       "format": "Format",

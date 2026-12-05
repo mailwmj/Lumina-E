@@ -143,6 +143,32 @@ describe('NodeActionToolbar', () => {
     expect(findButton('nodeToolbar.download')).toBeTruthy();
   });
 
+  it('creates a connected split node from the 3D result toolbar and hides the entry while generating', async () => {
+    const node = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.model3dResult, { x: 120, y: 40 }, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      relayJobId: 'relay-source-1',
+      completedAt: 1,
+    });
+    useCanvasStore.getState().setCanvasData([node], []);
+    await act(async () => root.render(<NodeActionToolbar node={node} />));
+    const splitButton = findButton('model3d.toolbar.split');
+    expect(splitButton).toBeTruthy();
+    await act(async () => splitButton!.click());
+
+    const splitNode = useCanvasStore.getState().nodes.find((item) => item.type === CANVAS_NODE_TYPES.model3dSplit)!;
+    expect(splitNode).toBeTruthy();
+    expect(splitNode.position.x).toBeGreaterThan(node.position.x);
+    expect(useCanvasStore.getState().edges.find((edge) => edge.target === splitNode.id)?.source).toBe(node.id);
+
+    useCanvasStore.getState().setCanvasData([], []);
+    await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
+      modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',
+      isGenerating: true,
+      relayJobId: 'relay-source-2',
+    });
+    expect(findButton('model3d.toolbar.split')).toBeUndefined();
+  });
+
   it('hides 3D view and download while generating or failed', async () => {
     await renderToolbar(CANVAS_NODE_TYPES.model3dResult, {
       modelUrl: '/projects/p1/outputs/models/model-a7f2c1.glb',

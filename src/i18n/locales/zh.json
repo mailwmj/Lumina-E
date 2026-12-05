@@ -1032,7 +1032,20 @@
       "title": "3D 组件拆分",
       "selectModel": "选择拆分模型",
       "noModel": "暂无拆分模型",
-      "action": "拆分"
+      "action": "拆分",
+      "submitting": "提交中",
+      "blocked": {
+        "noSource": "请先连接一个可用的 3D 结果",
+        "sourceGenerating": "源模型仍在生成，完成后才能拆分",
+        "sourceFailed": "源模型生成失败，请重新生成后再拆分",
+        "sourceParts": "拆分结果不能再拆分",
+        "sourceJobMissing": "源模型任务信息缺失，请重新生成后再拆分",
+        "noModel": "暂无可用的拆分模型，请联系管理员配置"
+      },
+      "error": {
+        "sourceExpired": "源模型已过期（约 24 小时），请重新生成后再拆分",
+        "sourceNotFound": "找不到源模型任务，请重新生成后再拆分"
+      }
     },
     "error": {
       "modelRequired": "暂无可用的 3D 模型，请联系管理员配置。",
@@ -1048,7 +1061,8 @@
       "viewImageTooSmall": "部分视角图片单边小于 128px，请更换更大的图片后再生成。"
     },
     "toolbar": {
-      "view": "查看"
+      "view": "查看",
+      "split": "组件拆分"
     },
     "download": {
       "format": "格式",
