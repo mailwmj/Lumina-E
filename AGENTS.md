@@ -23,7 +23,7 @@ Lumina-E 企业托管版：基于 React + TypeScript + Zustand + `@xyflow/react`
 ## 全局红线与通用规范
 
 1. **白标隔离红线**：上游 `base_url`、`api_key`、供应商名、真实模型 ID 与上游原始报错只在 Rust 内存流转；严禁进入 WebView（JS 状态、`localStorage`、DOM、Console）、SQLite/WAL、日志、项目文件、导出图片元数据与文件名或构建产物（`npm run check:white-label -- dist` 必须 0 命中）。
-2. **分层与非破坏性输出**：遵循 `UI -> Store -> Application -> Infrastructure/Commands -> Rust -> Persistence` 单向依赖；图片生成、裁剪、标注、分镜切割与合并始终产出新结果节点，不覆盖原节点。
+2. **分层与非破坏性输出**：遵循 `UI -> Store -> Application -> Infrastructure/Commands -> Rust -> Persistence` 单向依赖；图片生成、裁剪、标注、分镜切割与合并始终产出新结果节点，不覆盖原节点；唯一例外是「去除背景」：原地替换该节点图片（可撤销），见 [decisions.md](docs/agents/decisions.md) 2026-12-05 条目。
 3. **单一真相源**：节点定义、菜单展示、连线能力与 Agent 权限统一由 [nodeRegistry.ts](src/features/canvas/domain/nodeRegistry.ts) 声明；控制条与工具条复用 [nodeControlStyles.ts](src/features/canvas/ui/nodeControlStyles.ts) 与 [nodeToolbarConfig.ts](src/features/canvas/ui/nodeToolbarConfig.ts)；关闭守卫仅由 [src/App.tsx](src/App.tsx) 注册。
 4. **领域术语与 ADR**：遵循 [docs/agents/domain.md](docs/agents/domain.md) 与 [CONTEXT.md](CONTEXT.md)；不得静默违背 [docs/adr/](docs/adr/) 已定决策。
 5. **文档完整性**：保留与改动无关的既有注释与 docstring；只记录已核验事实，行为或规范变化同步更新对应角色文档。
