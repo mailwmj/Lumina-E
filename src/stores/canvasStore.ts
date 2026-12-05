@@ -296,7 +296,11 @@ interface CanvasState {
     frameAspectRatio?: string
   ) => string | null;
 
-  updateNodeData: (nodeId: string, data: Partial<CanvasNodeData>) => void;
+  updateNodeData: (
+    nodeId: string,
+    data: Partial<CanvasNodeData>,
+    options?: { preserveSize?: boolean }
+  ) => void;
   updateNodeDataWithoutHistory: (nodeId: string, data: Partial<CanvasNodeData>) => void;
   updateNodeDataCoalesced: (
     nodeId: string,
@@ -1851,7 +1855,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     return node.id;
   },
 
-  updateNodeData: (nodeId, data) => {
+  updateNodeData: (nodeId, data, options) => {
     clearCoalescedEdit();
     set((state) => {
       let changed = false;
@@ -1872,13 +1876,13 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
           ...node.data,
           ...data,
         } as CanvasNodeData;
-        const resizedNode = maybeApplyImageAutoResize(
-          {
-            ...node,
-            data: mergedData,
-          },
-          data
-        );
+        const updatedNode = {
+          ...node,
+          data: mergedData,
+        };
+        const resizedNode = options?.preserveSize
+          ? updatedNode
+          : maybeApplyImageAutoResize(updatedNode, data);
 
         changed = true;
         return resizedNode;

@@ -35,6 +35,11 @@ import {
   resolveNodeSurfaceStateClass,
 } from '@/features/canvas/ui/nodeSurfaceStyles';
 import { NodeProgressOverlay } from '@/features/canvas/ui/NodeProgressOverlay';
+import { NodeMattingStatusOverlay } from '@/features/canvas/ui/NodeMattingStatusOverlay';
+import {
+  clearImageMattingNodeError,
+  useImageMattingNodeState,
+} from '@/features/canvas/application/imageMattingRun';
 import { CanvasNodeImage } from '@/features/canvas/ui/CanvasNodeImage';
 import { SelectedImageMetadata } from '@/features/canvas/ui/SelectedImageMetadata';
 import { ImageGenerationFailureActions } from '@/features/canvas/ui/ImageGenerationFailureActions';
@@ -63,6 +68,12 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
     (state) => state.updateNodeDataWithoutHistory
   );
   const [now, setNow] = useState(() => Date.now());
+  const mattingState = useImageMattingNodeState(id, data.imageUrl ?? data.referenceImageUrl);
+  const isMattingRunning = mattingState?.status === 'running';
+  const hasMattingError = mattingState?.status === 'error' && Boolean(mattingState.errorMessage);
+  const handleDismissMattingError = useCallback(() => {
+    clearImageMattingNodeError(id);
+  }, [id]);
   const isExportResultNode = type === CANVAS_NODE_TYPES.exportImage;
   const isGenerating = typeof data.isGenerating === 'boolean' ? data.isGenerating : false;
   const generationError =
@@ -179,14 +190,14 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
     <div
       className={`
         group relative overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/85 p-0 transition-colors duration-150
-        ${hasGenerationError
+        ${hasGenerationError || hasMattingError
           ? resolveNodeStatusSurfaceClass('danger', selected)
           : requiresManualRequery
             ? resolveNodeStatusSurfaceClass('warning', selected)
             : resolveNodeSurfaceStateClass(selected)}
       `}
       style={{ width: resolvedWidth, height: resolvedHeight }}
-      aria-busy={isGenerating}
+      aria-busy={isGenerating || isMattingRunning}
       onClick={() => setSelectedNode(id)}
     >
       <div
@@ -260,6 +271,13 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
 
         {isGenerating && !requiresManualRequery && (
           <NodeProgressOverlay progress={simulatedProgress} />
+        )}
+
+        {!isGenerating && (
+          <NodeMattingStatusOverlay
+            state={mattingState}
+            onDismissError={handleDismissMattingError}
+          />
         )}
       </div>
 

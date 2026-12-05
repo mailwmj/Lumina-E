@@ -16,6 +16,7 @@ import { connectImageToModel3dView } from '@/features/canvas/application/model3d
 import { Model3DGenNode } from './Model3DGenNode';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { useImageMattingStore } from '@/features/canvas/application/imageMattingRun';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -146,6 +147,7 @@ describe('Model3DGenNode', () => {
     container.remove();
     useCanvasStore.getState().setCanvasData([], []);
     useManagedCatalogStore.getState().clear();
+    useImageMattingStore.setState({ nodes: {}, runningModel3dIds: {} });
     vi.unstubAllGlobals();
   });
 
@@ -435,7 +437,7 @@ describe('Model3DGenNode', () => {
     expect(genBtn().disabled).toBe(false);
   });
 
-  it('removes backgrounds from every opaque view instead of submitting when the confirmation asks for it', async () => {
+  it('replaces opaque view images in place instead of submitting when the confirmation asks for it, clearing the warning dot without adding nodes or edges', async () => {
     mocks.resolveImageTransparency.mockImplementation(async (source: string) => source !== '/front.png');
     useManagedCatalogStore.getState().setModels([
       FULL_MODEL,
@@ -447,10 +449,16 @@ describe('Model3DGenNode', () => {
     useCanvasStore.getState().setCanvasData([imgFront, imgBack, gen], []);
     connectImageToModel3dView(imgFront.id, gen.id, 'front');
     connectImageToModel3dView(imgBack.id, gen.id, 'back');
+    const edgesBefore = structuredClone(useCanvasStore.getState().edges);
     await renderGenNode(gen.id);
     await act(async () => { await Promise.resolve(); });
 
+    expect(container.querySelector('[data-bg-warning="front"]')).not.toBeNull();
+
+    let releasePoll: (() => void) | null = null;
+    const pollGate = new Promise<void>((resolve) => { releasePoll = resolve; });
     mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'read_image_dimensions') return { width: 1024, height: 1024 };
       if (command === 'submit_image_matting_job') {
         return {
           job_id: 'relay-matting',
@@ -462,6 +470,7 @@ describe('Model3DGenNode', () => {
         } satisfies PublicRelayJob;
       }
       if (command === 'get_relay_job') {
+        await pollGate;
         return {
           job_id: 'relay-matting',
           task: 'image_matting',
@@ -480,15 +489,98 @@ describe('Model3DGenNode', () => {
       .find((b) => b.textContent === i18n.t('model3d.matting.confirmRemoveBackground'))!;
     await act(async () => { removeFirst.click(); await Promise.resolve(); });
 
+    // While running, the view strip button stays disabled and ignores a second click.
+    const stripBtn = Array.from(container.querySelectorAll('button'))
+      .find((b) => b.textContent?.includes(i18n.t('nodeToolbar.removeBackgroundRunning')) || b.textContent?.includes(i18n.t('model3d.views.removeBackground')))!;
+    expect(stripBtn).toBeTruthy();
+    expect(stripBtn.disabled).toBe(true);
+    await act(async () => { stripBtn.click(); await Promise.resolve(); });
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === 'submit_image_matting_job')).toHaveLength(1);
+
+    await act(async () => { releasePoll!(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+
     expect(mocks.invoke).toHaveBeenCalledWith('submit_image_matting_job', expect.anything());
     expect(mocks.invoke).not.toHaveBeenCalledWith('submit_model3d_job', expect.anything());
-    const matted = useCanvasStore.getState().nodes.find((n) => n.type === CANVAS_NODE_TYPES.exportImage)!;
-    expect(matted).toBeDefined();
-    // Only the opaque (front) view is rematted; the transparent back view keeps its original source.
-    const frontEdge = useCanvasStore.getState().edges.find((e) => e.target === gen.id && e.data?.view3d === 'front')!;
-    expect(frontEdge.source).toBe(matted.id);
-    const backEdge = useCanvasStore.getState().edges.find((e) => e.target === gen.id && e.data?.view3d === 'back')!;
-    expect(backEdge.source).toBe('img-b');
+    // No new node, no edge changes; only the opaque front node was replaced in place.
+    expect(useCanvasStore.getState().nodes).toHaveLength(3);
+    expect(useCanvasStore.getState().edges).toEqual(edgesBefore);
+    expect(useCanvasStore.getState().nodes.find((n) => n.id === 'img-f')?.data.imageUrl)
+      .toBe('/projects/p1/outputs/images/matted.png');
+    expect(useCanvasStore.getState().nodes.find((n) => n.id === 'img-b')?.data.imageUrl)
+      .toBe('/back.png');
+    // Transparency warning dot disappears once the replaced image reports alpha.
+    expect(container.querySelector('[data-bg-warning="front"]')).toBeNull();
+    expect(container.querySelector('[data-slot="front"] .checkerboard-surface')).not.toBeNull();
+  });
+
+  it('hides background removal entry points and opaque confirmation for storyboardSplit-only views, and shows a strip notice when mixed views skip unsupported sources', async () => {
+    mocks.resolveImageTransparency.mockImplementation(async (source: string) => source.includes('matted'));
+    useManagedCatalogStore.getState().setModels([
+      FULL_MODEL,
+      { public_model_id: 'matting-1', display_name: 'Matting', capability: 'image_matting', sort_order: 2, options: {} },
+    ]);
+
+    // Case 1: only storyboardSplit bound to front -> no entry points, no warning dot, no opaque confirm.
+    const sb = makeNode(CANVAS_NODE_TYPES.storyboardSplit, 'sb-1', { x: 0, y: 0 }, {
+      gridRows: 1,
+      gridCols: 1,
+      frames: [{ id: 'f1', imageUrl: '/projects/p1/outputs/images/frame1.png', note: '', order: 0 }],
+    });
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-pro' });
+    useCanvasStore.getState().setCanvasData([sb, gen], []);
+    connectImageToModel3dView(sb.id, gen.id, 'front');
+    await renderGenNode(gen.id);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(container.querySelector('[data-bg-warning="front"]')).toBeNull();
+    expect(container.querySelector(`[data-slot="front"] button[aria-label="${i18n.t('model3d.views.removeBackground')}"]`)).toBeNull();
+    const stripBtnOnlySb = Array.from(container.querySelectorAll('button'))
+      .find((b) => b.textContent?.includes(i18n.t('model3d.views.removeBackground')));
+    expect(stripBtnOnlySb).toBeUndefined();
+
+    mocks.invoke.mockImplementationOnce(async (cmd: string) => (cmd === 'submit_model3d_job'
+      ? ({ job_id: 'relay-sb-gen', task: 'model3d_generate', status: 'running', error: null, recovery: null, result: null } satisfies PublicRelayJob)
+      : { width: 1024, height: 1024 }));
+    const genBtn = () => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes(i18n.t('canvas.generate')))!;
+    await act(async () => { genBtn().click(); });
+    expect(document.body.textContent).not.toContain(i18n.t('model3d.matting.confirmTitle'));
+    expect(mocks.invoke).toHaveBeenCalledWith('submit_model3d_job', expect.anything());
+
+    // Case 2: mixed upload (front) + storyboardSplit (back) -> back has no entry/dot; batch shows visible notice.
+    const imgFront = makeNode(CANVAS_NODE_TYPES.upload, 'img-f', { x: 0, y: 200 }, { imageUrl: '/projects/p1/uploads/front.png', aspectRatio: '1:1' });
+    useCanvasStore.getState().setCanvasData([imgFront, sb, gen], []);
+    connectImageToModel3dView(imgFront.id, gen.id, 'front');
+    connectImageToModel3dView(sb.id, gen.id, 'back');
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'read_image_dimensions') return { width: 1024, height: 1024 };
+      if (command === 'submit_image_matting_job') {
+        return { job_id: 'relay-mixed', task: 'image_matting', status: 'running', error: null, recovery: null, result: null } satisfies PublicRelayJob;
+      }
+      if (command === 'get_relay_job') {
+        return {
+          job_id: 'relay-mixed', task: 'image_matting', status: 'succeeded', error: null, recovery: null,
+          result: { files: [{ role: 'image', format: 'png', index: null, path: '/projects/p1/outputs/images/matted.png' }] },
+        } satisfies PublicRelayJob;
+      }
+      throw new Error(`unexpected invoke ${command}`);
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(container.querySelector('[data-bg-warning="front"]')).not.toBeNull();
+    expect(container.querySelector('[data-bg-warning="back"]')).toBeNull();
+    expect(container.querySelector(`[data-slot="front"] button[aria-label="${i18n.t('model3d.views.removeBackground')}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-slot="back"] button[aria-label="${i18n.t('model3d.views.removeBackground')}"]`)).toBeNull();
+
+    const stripBtnMixed = Array.from(container.querySelectorAll('button'))
+      .find((b) => b.textContent?.includes(i18n.t('model3d.views.removeBackground')))!;
+    expect(stripBtnMixed).toBeTruthy();
+    await act(async () => { stripBtnMixed.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+    expect(container.querySelector('[role="status"]')?.textContent)
+      .toBe(i18n.t('model3d.matting.skippedUnsupportedViews', { count: 1 }));
+    expect(useCanvasStore.getState().nodes.find((n) => n.id === 'img-f')?.data.imageUrl)
+      .toBe('/projects/p1/outputs/images/matted.png');
   });
 
   it('renders no parameter controls when the catalog model exposes empty options', async () => {

@@ -957,8 +957,10 @@
       "confirmBody_other": "当前有 {{count}} 张视角图未去除背景，背景会被生成为 3D 模型的一部分。建议先去除背景再生成。",
       "confirmGenerate": "仍然生成",
       "confirmRemoveBackground": "先去除背景",
-      "partialFailure_one": "{{count}} 个视角去除背景失败，已保留原连线。",
-      "partialFailure_other": "{{count}} 个视角去除背景失败，已保留原连线。"
+      "partialFailure_one": "{{count}} 个视角去除背景失败，已保留原图。",
+      "partialFailure_other": "{{count}} 个视角去除背景失败，已保留原图。",
+      "skippedUnsupportedViews_one": "已跳过 {{count}} 个不支持原地去除背景的视角来源。",
+      "skippedUnsupportedViews_other": "已跳过 {{count}} 个不支持原地去除背景的视角来源。"
     },
     "views": {
       "title": "视图",

@@ -14,7 +14,14 @@ import { createTextGenerationInputsResolver, type ResolvedImageInput } from '@/f
 import { getImageDimensions } from '@/features/canvas/application/imageDimensions';
 import { connectImageToModel3dView, createUploadNodeForModel3dView, disconnectModel3dViewSlot, listCanvasImagePickerCandidates, MODEL3D_MIN_VIEW_EDGE, MODEL3D_VIEW_ORDER, resolveModel3dViewsState, swapModel3dViewSlots } from '@/features/canvas/application/model3dViewBinding';
 import { formatModel3dRunErrorMessage, normalizeModel3dOutputCount, normalizeModel3dParamsForOptions, resolveModel3dValidationErrorCode, runModel3dGenerationNode, type Model3dGenerationRunErrorCode } from '@/features/canvas/application/model3dGenerationRun';
-import { formatImageMattingErrorMessage, resolveImageTransparency, runModel3dViewMatting } from '@/features/canvas/application/imageMattingRun';
+import {
+  canReplaceNodeImageInPlace,
+  formatImageMattingErrorMessage,
+  ImageMattingRunError,
+  resolveImageTransparency,
+  runModel3dViewMatting,
+  useIsModel3dMattingRunning,
+} from '@/features/canvas/application/imageMattingRun';
 import { listManagedImageMattingModels, listManagedModel3dModels, resolveManagedModel3dModel, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { NODE_CONTROL_CHIP_CLASS, NODE_CONTROL_FOOTER_CLASS, NODE_CONTROL_ICON_CLASS, NODE_CONTROL_PRIMARY_BUTTON_CLASS } from '@/features/canvas/ui/nodeControlStyles';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
@@ -54,12 +61,13 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   const revealGeneratedResults = useRevealGeneratedResults(id);
 
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [mattingNotice, setMattingNotice] = useState<string | null>(null);
   const [tooSmallViews, setTooSmallViews] = useState<View3d[]>([]);
   const [isProbingViews, setIsProbingViews] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [slotTransparency, setSlotTransparency] = useState<Partial<Record<View3d, boolean>>>({});
   const [isProbingTransparency, setIsProbingTransparency] = useState(false);
-  const [isRemovingBackground, setIsRemovingBackground] = useState(false);
+  const isRemovingBackground = useIsModel3dMattingRunning(id);
   const [opaqueConfirmOpen, setOpaqueConfirmOpen] = useState(false);
   const submissionInFlightRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -185,7 +193,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
   }, [data.model, data.outputCount, data.params, data.style, id, normalizeForNode, outputCount, selectedModel, styleOptions, updateNodeDataWithoutHistory]);
 
   const filledSig = viewsState.filledViews.join(',');
-  useEffect(() => { setSubmitError(null); }, [promptDraft, workflowInputs.effectivePrompt, filledSig, data.model, data.params]);
+  useEffect(() => { setSubmitError(null); setMattingNotice(null); }, [promptDraft, workflowInputs.effectivePrompt, filledSig, data.model, data.params]);
 
   const applyPromptTransition = useCallback((tr: ReturnType<typeof updateCompositionInputDraft>) => {
     promptCompRef.current = tr.state;
@@ -220,21 +228,22 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
     }
   }, [getCurrentProject, id, t, useUploadFilenameAsNodeTitle]);
 
-  const handleRemoveBackgrounds = useCallback(async (views?: readonly View3d[]) => {
+  const handleRemoveBackgrounds = useCallback(async (views?: readonly View3d[], skippedUnsupportedHintCount = 0) => {
     if (isRemovingBackground) return;
-    setIsRemovingBackground(true);
     setSubmitError(null);
+    setMattingNotice(null);
     try {
-      const result = await runModel3dViewMatting(id, {
-        t, views, onResultNodesCreated: revealGeneratedResults,
-      });
+      const result = await runModel3dViewMatting(id, { t, views });
+      const totalSkipped = Math.max(skippedUnsupportedHintCount, result.skippedUnsupportedCount);
+      if (totalSkipped > 0) setMattingNotice(t('model3d.matting.skippedUnsupportedViews', { count: totalSkipped }));
       if (result.partialErrorMessage) setSubmitError(result.partialErrorMessage);
     } catch (error) {
+      if (error instanceof ImageMattingRunError && (error.code === 'ALREADY_RUNNING' || error.code === 'PROJECT_CHANGED')) {
+        return;
+      }
       setSubmitError(formatImageMattingErrorMessage(t, error));
-    } finally {
-      setIsRemovingBackground(false);
     }
-  }, [id, isRemovingBackground, revealGeneratedResults, t]);
+  }, [id, isRemovingBackground, t]);
 
   const handleGenerate = useCallback(async () => {
     if (!selectedModel || validationErrorMessage || isProbingViews || isProbingTransparency || submissionInFlightRef.current) return;
@@ -252,15 +261,27 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
     }
   }, [id, isProbingTransparency, isProbingViews, revealGeneratedResults, selectedModel, t, validationErrorMessage]);
 
-  // Only a confirmed opaque background triggers the warning; an unreadable alpha stays silent.
+  const { mattableViews, unsupportedViews } = useMemo(() => {
+    const nodesById = new Map(workflowNodes.map((node) => [node.id, node] as const));
+    const mattable = new Set<View3d>();
+    const unsupported: View3d[] = [];
+    for (const view of viewsState.filledViews) {
+      const sourceId = viewsState.bindings[view]?.sourceNodeId;
+      if (sourceId && canReplaceNodeImageInPlace(nodesById.get(sourceId))) mattable.add(view);
+      else unsupported.push(view);
+    }
+    return { mattableViews: mattable, unsupportedViews: unsupported };
+  }, [viewsState.bindings, viewsState.filledViews, workflowNodes]);
+
+  // Only confirmed opaque views whose source supports in-place replacement trigger the warning/confirmation.
   const opaqueViews = useMemo(
-    () => MODEL3D_VIEW_ORDER.filter((view) => Boolean(viewsState.bindings[view]) && slotTransparency[view] === false),
-    [slotTransparency, viewsState.bindings]
+    () => MODEL3D_VIEW_ORDER.filter((view) => mattableViews.has(view) && slotTransparency[view] === false),
+    [mattableViews, slotTransparency]
   );
-  /** Batch input: every filled view that is not already proven transparent. */
+  /** Batch input: every mattable filled view that is not already proven transparent. */
   const mattingViews = useMemo(
-    () => MODEL3D_VIEW_ORDER.filter((view) => Boolean(viewsState.bindings[view]) && slotTransparency[view] !== true),
-    [slotTransparency, viewsState.bindings]
+    () => MODEL3D_VIEW_ORDER.filter((view) => mattableViews.has(view) && slotTransparency[view] !== true),
+    [mattableViews, slotTransparency]
   );
 
   const requestGenerate = useCallback(() => {
@@ -292,11 +313,14 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
       <Model3DViewStrip
         bindings={viewsState.bindings} frontMissingError={viewsState.frontMissingError} invalidViews={tooSmallViews}
         canvasImageCandidates={canvasImageCandidates} slotTransparency={slotTransparency}
+        mattableViews={mattableViews}
+        mattingNotice={mattingNotice}
+        isRemovingBackground={isRemovingBackground}
         onLocateSource={handleLocate}
-        onRemoveAllBackgrounds={hasImageMattingModel && !isRemovingBackground
-          ? () => { void handleRemoveBackgrounds(mattingViews); }
+        onRemoveAllBackgrounds={hasImageMattingModel && (viewsState.filledViews.length === 0 || mattableViews.size > 0)
+          ? () => { void handleRemoveBackgrounds(mattingViews, unsupportedViews.length); }
           : undefined}
-        onRemoveSlotBackground={hasImageMattingModel && !isRemovingBackground
+        onRemoveSlotBackground={hasImageMattingModel
           ? (slot) => { void handleRemoveBackgrounds([slot]); }
           : undefined}
         onRemoveSlot={(slot) => { disconnectModel3dViewSlot(id, slot); }}
@@ -431,7 +455,7 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
               <UiButton
                 type="button"
                 variant="primary"
-                onClick={() => { setOpaqueConfirmOpen(false); void handleRemoveBackgrounds(mattingViews); }}
+                onClick={() => { setOpaqueConfirmOpen(false); void handleRemoveBackgrounds(mattingViews, unsupportedViews.length); }}
               >
                 {t('model3d.matting.confirmRemoveBackground')}
               </UiButton>

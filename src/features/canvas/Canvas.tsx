@@ -717,7 +717,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   }, [nodes, t]);
 
   useEffect(() => {
-    // Background-removal placeholders use the relay job id; skip nodes the run itself is polling.
+    // Legacy v0.2.65 compatibility: resume older saved matting placeholders (no new ones are created).
     const pendingMattingNodes = nodes.filter((node) => {
       if (node.type !== CANVAS_NODE_TYPES.exportImage) return false;
       const data = node.data as Record<string, unknown>;
