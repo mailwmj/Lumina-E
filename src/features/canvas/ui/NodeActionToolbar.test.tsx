@@ -287,6 +287,9 @@ describe('NodeActionToolbar', () => {
     const updated = useCanvasStore.getState().nodes[0];
     expect(updated.id).toBe(node.id);
     expect(updated.data.imageUrl).toBe('/projects/p1/outputs/images/m1.png');
+    expect(updated.data.previewImageUrl).toBe('/projects/p1/outputs/images/m1.png');
+    expect(updated.data.referenceImageUrl).toBe('/projects/p1/outputs/images/m1.png');
+    expect(matting.createNodeImagePreview).not.toHaveBeenCalled();
     expect(Object.keys(updated.data).sort()).toEqual(keysBefore);
   });
 

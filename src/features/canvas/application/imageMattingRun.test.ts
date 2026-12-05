@@ -165,7 +165,7 @@ describe('imageMattingRun (in-place replacement)', () => {
     setActiveProject(null);
   });
 
-  it('replaces the source image in place without adding nodes or edges, preserves layout/keys, and undoes in one step', async () => {
+  it('replaces the source image in place without adding nodes or edges, preserves layout/keys and PNG alpha fields, and undoes in one step', async () => {
     const source = makeNode(
       CANVAS_NODE_TYPES.upload,
       'img-1',
@@ -188,6 +188,13 @@ describe('imageMattingRun (in-place replacement)', () => {
     const edgesBefore = structuredClone(useCanvasStore.getState().edges);
     const historyBefore = useCanvasStore.getState().history.past.length;
 
+    // Even if preview generator would emit opaque JPEGs, matting must preserve alpha PNG paths.
+    imageMocks.createNodeImagePreview.mockResolvedValue({
+      previewImageUrl: '/projects/p1/images/opaque-preview.jpg',
+      referenceImageUrl: '/projects/p1/images/opaque-ref.jpeg',
+      aspectRatio: '4:3',
+    });
+
     let releasePoll: (() => void) | null = null;
     const pollGate = new Promise<void>((resolve) => { releasePoll = resolve; });
     tauriMocks.invoke.mockImplementation(async (command: string) => {
@@ -196,6 +203,7 @@ describe('imageMattingRun (in-place replacement)', () => {
         await pollGate;
         return succeededJob('relay-m1', '/projects/p1/outputs/images/m1.png');
       }
+      if (command === 'read_image_dimensions') return { width: 800, height: 600 };
       throw new Error(`unexpected invoke ${command}`);
     });
 
@@ -242,10 +250,15 @@ describe('imageMattingRun (in-place replacement)', () => {
     expect(updated.data).toMatchObject({
       displayName: 'Hero Shot',
       imageUrl: '/projects/p1/outputs/images/m1.png',
-      previewImageUrl: '/projects/p1/images/preview.png',
-      referenceImageUrl: '/projects/p1/images/reference.png',
+      previewImageUrl: '/projects/p1/outputs/images/m1.png',
+      referenceImageUrl: '/projects/p1/outputs/images/m1.png',
       aspectRatio: '4:3',
     });
+    expect(imageMocks.createNodeImagePreview).not.toHaveBeenCalled();
+    for (const url of [updated.data.imageUrl, updated.data.previewImageUrl, updated.data.referenceImageUrl]) {
+      expect(url).toBe('/projects/p1/outputs/images/m1.png');
+      expect(String(url)).not.toMatch(/\.jpe?g(?:$|[?#])|data:image\/jpeg/i);
+    }
     expect(Object.keys(updated.data).sort()).toEqual(keysBefore);
 
     // Exactly one history entry; one undo restores original image fields.
@@ -653,6 +666,141 @@ describe('imageMattingRun (in-place replacement)', () => {
     expect(useCanvasStore.getState().edges).toEqual(edgesBefore);
     expect(dataOf<UploadImageNodeData>('img-front').imageUrl).toBe('/projects/p1/uploads/front.png');
     expect(dataOf<UploadImageNodeData>('img-back').imageUrl).toBe('/projects/p1/outputs/images/back-transparent.png');
+  });
+
+  it('reports skippedUnsupportedCount for non-replaceable 3D view sources like storyboardSplit', async () => {
+    const upload = makeNode(CANVAS_NODE_TYPES.upload, 'img-front', { x: 0, y: 0 }, {
+      imageUrl: '/projects/p1/uploads/front.png',
+    });
+    const storyboard = makeNode(CANVAS_NODE_TYPES.storyboardSplit, 'sb-1', { x: 0, y: 200 }, {
+      gridRows: 1,
+      gridCols: 1,
+      frames: [{ id: 'f1', imageUrl: '/projects/p1/outputs/images/frame1.png', note: '', order: 0 }],
+    });
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 600, y: 0 }, { model: 'studio-3d-v1' });
+    useCanvasStore.getState().setCanvasData([upload, storyboard, gen], []);
+    connectImageToModel3dView(upload.id, gen.id, 'front');
+    connectImageToModel3dView(storyboard.id, gen.id, 'back');
+
+    tauriMocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'submit_image_matting_job') return runningJob('relay-front');
+      if (command === 'get_relay_job') return succeededJob('relay-front', '/projects/p1/outputs/images/front-cutout.png');
+      if (command === 'read_image_dimensions') return { width: 512, height: 512 };
+      throw new Error(`unexpected invoke ${command}`);
+    });
+
+    const result = await runModel3dViewMatting('gen-1', { t: i18n.t.bind(i18n) });
+    expect(result.replacedNodeCount).toBe(1);
+    expect(result.skippedUnsupportedCount).toBe(1);
+    expect(tauriMocks.invoke.mock.calls.filter(([cmd]) => cmd === 'submit_image_matting_job')).toHaveLength(1);
+    expect(dataOf<UploadImageNodeData>('img-front')).toMatchObject({
+      imageUrl: '/projects/p1/outputs/images/front-cutout.png',
+      previewImageUrl: '/projects/p1/outputs/images/front-cutout.png',
+      referenceImageUrl: '/projects/p1/outputs/images/front-cutout.png',
+    });
+  });
+
+  it('clears memory error/busy states and in-flight locks on node deletion so undo stays clean and late results are invalidated', async () => {
+    // 1. Delete after error -> undo must not revive the old error.
+    const errNode = makeNode(CANVAS_NODE_TYPES.upload, 'img-err', { x: 0, y: 0 }, {
+      imageUrl: '/projects/p1/uploads/err.png',
+    });
+    useCanvasStore.getState().setCanvasData([errNode], []);
+    tauriMocks.invoke.mockRejectedValueOnce({ code: 'quota_exceeded', retryable: false });
+    await runImageMattingForNode('img-err', { t: i18n.t.bind(i18n) }).catch(() => undefined);
+    expect(useImageMattingStore.getState().nodes['img-err']?.status).toBe('error');
+
+    useCanvasStore.getState().deleteNode('img-err');
+    expect(useImageMattingStore.getState().nodes['img-err']).toBeUndefined();
+    expect(useCanvasStore.getState().undo()).toBe(true);
+    expect(useImageMattingStore.getState().nodes['img-err']).toBeUndefined();
+
+    // 2. Delete while in flight -> lock & busy state clear immediately; undo + new run succeeds; late old result is ignored.
+    const imgA = makeNode(CANVAS_NODE_TYPES.upload, 'img-a', { x: 0, y: 0 }, { imageUrl: '/projects/p1/uploads/a.png' });
+    useCanvasStore.getState().setCanvasData([imgA], []);
+
+    let releaseOldPoll: (() => void) | null = null;
+    const oldPollGate = new Promise<void>((resolve) => { releaseOldPoll = resolve; });
+    let singleSubmitCount = 0;
+    tauriMocks.invoke.mockImplementation(async (command: string, args: { jobId?: string } = {}) => {
+      if (command === 'submit_image_matting_job') {
+        singleSubmitCount += 1;
+        return runningJob(singleSubmitCount === 1 ? 'relay-old' : 'relay-new');
+      }
+      if (command === 'get_relay_job') {
+        if (args.jobId === 'relay-old') {
+          await oldPollGate;
+          return succeededJob('relay-old', '/projects/p1/outputs/images/stale-old.png');
+        }
+        return succeededJob('relay-new', '/projects/p1/outputs/images/fresh-new.png');
+      }
+      if (command === 'read_image_dimensions') return { width: 512, height: 512 };
+      throw new Error(`unexpected invoke ${command}`);
+    });
+
+    const oldRun = runImageMattingForNode('img-a', { t: i18n.t.bind(i18n) });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(useImageMattingStore.getState().nodes['img-a']?.status).toBe('running');
+
+    useCanvasStore.getState().deleteNode('img-a');
+    expect(useImageMattingStore.getState().nodes['img-a']).toBeUndefined();
+
+    // Undo deletion and start a fresh run immediately (not blocked by old lock).
+    expect(useCanvasStore.getState().undo()).toBe(true);
+    const freshResult = await runImageMattingForNode('img-a', { t: i18n.t.bind(i18n) });
+    expect(freshResult.status).toBe('succeeded');
+    expect(dataOf<UploadImageNodeData>('img-a').imageUrl).toBe('/projects/p1/outputs/images/fresh-new.png');
+
+    // Old late result settles after fresh run -> must be ignored and never overwrite fresh image.
+    releaseOldPoll!();
+    const oldResult = await oldRun;
+    expect(oldResult.status).toBe('stopped');
+    expect(dataOf<UploadImageNodeData>('img-a').imageUrl).toBe('/projects/p1/outputs/images/fresh-new.png');
+
+    // 3. Deleting a 3D node during a batch clears its lock and child source locks so another node can run immediately.
+    const shared = makeNode(CANVAS_NODE_TYPES.upload, 'img-s', { x: 0, y: 0 }, { imageUrl: '/projects/p1/uploads/s.png' });
+    const gen1 = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, { model: 'studio-3d-v1' });
+    useCanvasStore.getState().setCanvasData([shared, gen1], []);
+    connectImageToModel3dView(shared.id, gen1.id, 'front');
+
+    let releaseBatchPoll: (() => void) | null = null;
+    const batchGate = new Promise<void>((resolve) => { releaseBatchPoll = resolve; });
+    let batchSubmitCount = 0;
+    tauriMocks.invoke.mockImplementation(async (command: string, args: { jobId?: string } = {}) => {
+      if (command === 'submit_image_matting_job') {
+        batchSubmitCount += 1;
+        return runningJob(batchSubmitCount === 1 ? 'relay-batch-old' : 'relay-after-del');
+      }
+      if (command === 'get_relay_job') {
+        if (args.jobId === 'relay-batch-old') {
+          await batchGate;
+          return failedJob('relay-batch-old');
+        }
+        return succeededJob('relay-after-del', '/projects/p1/outputs/images/direct-fresh.png');
+      }
+      if (command === 'read_image_dimensions') return { width: 512, height: 512 };
+      throw new Error(`unexpected invoke ${command}`);
+    });
+
+    const staleBatch = runModel3dViewMatting('gen-1', { t: i18n.t.bind(i18n) });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(useImageMattingStore.getState().runningModel3dIds['gen-1']).toBeDefined();
+    expect(useImageMattingStore.getState().nodes['img-s']?.status).toBe('running');
+
+    useCanvasStore.getState().deleteNode('gen-1');
+    expect(useImageMattingStore.getState().runningModel3dIds['gen-1']).toBeUndefined();
+    expect(useImageMattingStore.getState().nodes['img-s']).toBeUndefined();
+
+    // Source node is immediately usable for matting without waiting for deleted 3D node's old job.
+    const directRes = await runImageMattingForNode('img-s', { t: i18n.t.bind(i18n) });
+    expect(directRes.status).toBe('succeeded');
+    expect(dataOf<UploadImageNodeData>('img-s').imageUrl).toBe('/projects/p1/outputs/images/direct-fresh.png');
+
+    releaseBatchPoll!();
+    const staleBatchResult = await staleBatch;
+    expect(staleBatchResult.replacedNodeCount).toBe(0);
+    expect(dataOf<UploadImageNodeData>('img-s').imageUrl).toBe('/projects/p1/outputs/images/direct-fresh.png');
+    expect(useImageMattingStore.getState().nodes['img-s']).toBeUndefined();
   });
 
   it('still resumes a legacy v0.2.65 matting placeholder after a persistence round-trip and strips relayJobId from pasted copies', async () => {
