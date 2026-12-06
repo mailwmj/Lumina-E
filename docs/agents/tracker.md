@@ -12,7 +12,7 @@
 
 ## 最近完成
 
-- **光锥 3D 作为第二个 3D 上游（L6 + tranapi B7，v0.2.67）** → 方案 `docs/plans/2026-12-06-guangzhui-3d.md`、卡片 `docs/plans/2026-12-06-guangzhui-3d-cards.md`。L6（`f737f2d`）：目录 `face_count.choices` 显示面数档位、`extra_params` 按模型隐藏参数、切模型按新模型归一化、中转下载超时 300s；lead 看 diff 与截图通过（用户约定不做代码评审）。tranapi B7 已部署东京（见 tranapi tracker）；生产模型 `studio-3d-lite`。G4 真实联调（新 DeepSeek 会话）+ lead 补测：单图 textured GLB、三视图 Geometry FBX 成功，STL/USDZ 上游固定失败 → 光锥只开放 GLB/FBX；白标 0 命中；计费 = 成功次数 × 80。光锥实际为混元 3.1 个人账号池（已告知用户）。
+- **光锥 3D 作为第二个 3D 上游（L6 + tranapi B7，v0.2.67 已发布：Actions run 47681090235 手动触发，macOS universal dmg + Windows x64 安装包）** → 方案 `docs/plans/2026-12-06-guangzhui-3d.md`、卡片 `docs/plans/2026-12-06-guangzhui-3d-cards.md`。L6（`f737f2d`）：目录 `face_count.choices` 显示面数档位、`extra_params` 按模型隐藏参数、切模型按新模型归一化、中转下载超时 300s；lead 看 diff 与截图通过（用户约定不做代码评审）。tranapi B7 已部署东京（见 tranapi tracker）；生产模型 `studio-3d-lite`。G4 真实联调（新 DeepSeek 会话）+ lead 补测：单图 textured GLB、三视图 Geometry FBX 成功，STL/USDZ 上游固定失败 → 光锥只开放 GLB/FBX；白标 0 命中；计费 = 成功次数 × 80。光锥实际为混元 3.1 个人账号池（已告知用户）。
 - **L3-6 去除背景改为原地替换**（用户决定，v0.2.66，Actions run 47494537573 手动触发）→ 图片节点与 3D 视图条去背景直接换图、不建节点不改连线、一步撤销；分镜等来源的视角不提供入口；Sol 评审两轮。
 - **文档体系重组** → 删除分叉前历史/过期文档，建立 `docs/SPEC.md`、`docs/ARCHITECTURE.md`、`docs/DEVELOPMENT.md`、`docs/DESIGN.md`，精简 `AGENTS.md` 并对齐 `DISPATCH.md`、`issue-tracker.md`（指向 `mailwmj/Lumina-E`）与 `decisions.md`。
 - **v0.2.64 按密钥图片用量上报** → `ab24747` / `d61576e` 新增本地 `managed_usage_outbox` 队列并发布 `v0.2.64`。
