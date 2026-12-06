@@ -255,6 +255,9 @@ pub struct PublicModel3dOptions {
     pub tex_formats: Vec<String>,
     pub model_formats: Vec<String>,
     pub max_outputs: u32,
+    /// Parameters the upstream supports; absent means every parameter is supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_params: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +265,9 @@ pub struct FaceCountOptions {
     pub min: u32,
     pub max: u32,
     pub default: u32,
+    /// Explicit face count tiers; absent means the client shows a free-range slider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

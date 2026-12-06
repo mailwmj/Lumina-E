@@ -13,6 +13,7 @@ import {
 } from '@/features/canvas/domain/canvasNodes';
 import { canvasNodeFactory } from '@/features/canvas/application/canvasServices';
 import { connectImageToModel3dView } from '@/features/canvas/application/model3dViewBinding';
+import { extractModel3dOptions } from '@/features/managed/managedModelMapping';
 import { Model3DGenNode } from './Model3DGenNode';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
@@ -783,5 +784,61 @@ describe('Model3DGenNode', () => {
       .find((button) => button.textContent === i18n.t('model3d.params.generateTypeTextured'))!;
     await act(async () => { texturedRadio.click(); });
     expect(optionValues()).toContain('obj');
+  });
+
+  it('normalizes the stored params with the newly selected model options', async () => {
+    const FACE_CHOICES = [50000, 500000, 1000000, 1500000, 2000000];
+    // Raw control-plane payload with the two new catalog fields; the node maps it
+    // through managedModelMapping before rendering.
+    const choicesModel = JSON.parse(JSON.stringify({
+      public_model_id: 'relay-3d-a',
+      display_name: 'Relay 3D A',
+      capability: 'model3d',
+      sort_order: 2,
+      options: {
+        inputs: ['image', 'multiview'],
+        generate_types: ['textured', 'geometry'],
+        face_count: { min: 50000, max: 2000000, default: 500000, choices: FACE_CHOICES },
+        extra_params: ['pbr', 'seamless'],
+        styles: [],
+        tex_resolutions: ['2k', '4k'],
+        tex_formats: ['png'],
+        model_formats: ['glb', 'fbx'],
+        max_outputs: 1,
+      },
+    })) as PublicModel;
+    const mapped = extractModel3dOptions(choicesModel.options);
+    expect(mapped.face_count?.choices).toEqual(FACE_CHOICES);
+    expect(mapped.extra_params).toEqual(['pbr', 'seamless']);
+
+    useManagedCatalogStore.getState().setModels([FULL_MODEL, choicesModel]);
+    const imgFront = makeNode(CANVAS_NODE_TYPES.upload, 'img-f', { x: 0, y: 0 }, { imageUrl: '/f.png' });
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, {
+      model: 'studio-3d-pro',
+      params: { ...DEFAULT_MODEL3D_PARAMS, faceCount: 300000, aoStrength: 0.5 },
+    });
+    useCanvasStore.getState().setCanvasData([imgFront, gen], []);
+    connectImageToModel3dView(imgFront.id, gen.id, 'front');
+    await renderGenNode(gen.id);
+
+    const readData = () => useCanvasStore.getState().nodes.find((node) => node.id === gen.id)!.data as Model3dGenNodeData;
+    const selectModel = async (label: string) => {
+      const trigger = container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('model3d.selectModel')}"]`)!;
+      await act(async () => { trigger.click(); });
+      const option = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((button) => button.textContent?.includes(label))!;
+      await act(async () => { option.click(); });
+    };
+
+    await selectModel('Relay 3D A');
+    expect(readData().model).toBe('relay-3d-a');
+    expect(readData().params.faceCount).toBe(500000);
+    expect(readData().params.aoStrength).toBe(0);
+
+    await selectModel('Studio 3D Pro');
+    expect(readData().model).toBe('studio-3d-pro');
+    expect(readData().params.faceCount).toBeGreaterThanOrEqual(1000);
+    expect(readData().params.faceCount).toBeLessThanOrEqual(2000000);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 });

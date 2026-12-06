@@ -396,9 +396,15 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
               onChange={(e) => {
                 const nextModel = model3dModels.find((m) => m.id === e.target.value);
                 if (!nextModel) return;
+                // Normalize the stored params against the newly selected model, not the
+                // previous one, so tiered face counts and hidden parameters snap immediately.
+                const nextParams = normalizeModel3dParamsForOptions(
+                  data.params ?? DEFAULT_MODEL3D_PARAMS,
+                  nextModel.options
+                );
                 updateNodeData(id, {
                   model: nextModel.id,
-                  params: normalizeForNode(),
+                  params: unsetFaceCount ? { ...nextParams, faceCount: null } : nextParams,
                   outputCount: normalizeModel3dOutputCount(outputCount, nextModel.options),
                   style: data.style && nextModel.options.styles?.includes(data.style) ? data.style : null,
                 });

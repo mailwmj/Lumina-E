@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import { v4 as uuidv4 } from 'uuid';
-import { extractManagedError, type ManagedError, type PublicModel3dOptions } from '@/commands/managed';
+import { extractManagedError, type ManagedError, type Model3dExtraParam, type PublicModel3dOptions } from '@/commands/managed';
 import {
   getRelayJob, submitModel3dJob,
   type Model3dParams as RelayModel3dParams, type PublicRelayFile, type PublicRelayJob,
@@ -115,27 +115,41 @@ export function normalizeModel3dParamsForOptions(
   const requestedFaceCount = typeof base.faceCount === 'number' && Number.isFinite(base.faceCount)
     ? Math.round(base.faceCount)
     : null;
-  const faceCount = options.face_count
-    ? (requestedFaceCount === null
-      ? options.face_count.default
-      : Math.min(options.face_count.max, Math.max(options.face_count.min, requestedFaceCount)))
-    : requestedFaceCount;
+  const faceRange = options.face_count;
+  const faceChoices = faceRange?.choices?.length ? faceRange.choices : null;
+  let faceCount: number | null;
+  if (!faceRange) {
+    faceCount = requestedFaceCount;
+  } else if (faceChoices) {
+    faceCount = requestedFaceCount !== null && faceChoices.includes(requestedFaceCount)
+      ? requestedFaceCount
+      : faceRange.default;
+  } else {
+    faceCount = requestedFaceCount === null
+      ? faceRange.default
+      : Math.min(faceRange.max, Math.max(faceRange.min, requestedFaceCount));
+  }
 
   // Geometry (white model) results carry no OBJ, so that format is not offered there.
   const modelFormats = options.model_formats?.length
     ? options.model_formats.filter((format) => generateType !== 'geometry' || format !== 'obj')
     : options.model_formats;
+  // A catalog may narrow the parameter set; unlisted parameters must be submitted
+  // with their defaults so the upstream never sees an unsupported value.
+  const exposes = (name: Model3dExtraParam) => !options.extra_params || options.extra_params.includes(name);
 
   return {
     generateType,
     faceCount,
-    faceStrict: Boolean(base.faceStrict),
-    pbr: Boolean(base.pbr),
+    faceStrict: exposes('face_strict') && Boolean(base.faceStrict),
+    pbr: exposes('pbr') && Boolean(base.pbr),
     texResolution: pickOption(options.tex_resolutions, base.texResolution, '4k'),
     texFormat: pickOption(options.tex_formats, base.texFormat, 'png'),
-    seamless: Boolean(base.seamless),
-    keepLighting: Boolean(base.keepLighting),
-    aoStrength: Number.isFinite(base.aoStrength) ? Math.round(Math.min(1, Math.max(0, base.aoStrength)) * 100) / 100 : 0,
+    seamless: exposes('seamless') && Boolean(base.seamless),
+    keepLighting: exposes('keep_lighting') && Boolean(base.keepLighting),
+    aoStrength: exposes('ao_strength')
+      ? (Number.isFinite(base.aoStrength) ? Math.round(Math.min(1, Math.max(0, base.aoStrength)) * 100) / 100 : 0)
+      : 0,
     modelFormat: pickOption(modelFormats, base.modelFormat, 'glb'),
   };
 }

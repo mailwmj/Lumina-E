@@ -156,6 +156,9 @@ pub struct ExportModelPartsZipRequest {
 }
 
 const MAX_RELAY_BYTES: usize = 256 * 1024 * 1024;
+/// Large model files stream through the control plane, so relay downloads get
+/// their own budget instead of the shorter upstream `async_timeout`.
+const RELAY_FILE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn invalid_input() -> ManagedError {
     ManagedError::non_retryable(ManagedErrorCode::InvalidInput)
@@ -447,7 +450,7 @@ where
         RemoteStatus::Succeeded => {
             validate_project_id(&project_id)?;
             let project = env.app_data_dir.join("projects").join(project_id);
-            match stage_files(&project, uuid, remote.files, env.async_timeout, download).await {
+            match stage_files(&project, uuid, remote.files, RELAY_FILE_DOWNLOAD_TIMEOUT, download).await {
                 Ok(staged) => {
                     job.status = RelayStatus::Succeeded;
                     job.result = Some(PublicRelayResult { files: staged.files.clone() });

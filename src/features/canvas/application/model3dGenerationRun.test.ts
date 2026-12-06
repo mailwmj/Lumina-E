@@ -13,6 +13,7 @@ import { canvasNodeFactory } from '@/features/canvas/application/canvasServices'
 import { connectImageToModel3dView } from '@/features/canvas/application/model3dViewBinding';
 import {
   Model3dGenerationRunError,
+  normalizeModel3dParamsForOptions,
   pollModel3dResultJob,
   retryModel3dResultNode,
   runModel3dGenerationNode,
@@ -542,5 +543,86 @@ describe('model3dGenerationRun submission, polling, retry, and recovery', () => 
     const [, args] = tauriMocks.invoke.mock.calls[0] as [string, { req: SubmitModel3dJobRequest }];
     expect(args.req.params.generate_type).toBe('geometry');
     expect(args.req.params.model_format).toBe('glb');
+  });
+});
+
+const FACE_CHOICES = [50000, 500000, 1000000, 1500000, 2000000];
+
+const CHOICE_FACE_MODEL: PublicModel = {
+  public_model_id: 'relay-3d-a',
+  display_name: 'Relay 3D A',
+  capability: 'model3d',
+  sort_order: 1,
+  options: {
+    inputs: ['image', 'multiview'],
+    generate_types: ['textured', 'geometry'],
+    face_count: { min: 50000, max: 2000000, default: 500000, choices: FACE_CHOICES },
+    extra_params: ['pbr', 'seamless'],
+    styles: [],
+    tex_resolutions: ['2k', '4k'],
+    tex_formats: ['png'],
+    model_formats: ['glb', 'fbx', 'stl'],
+    max_outputs: 1,
+  },
+};
+
+describe('model3dGenerationRun face count tiers and per-model parameters', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    tauriMocks.invoke.mockReset();
+    await i18n.changeLanguage('zh');
+    useCanvasStore.getState().setCanvasData([], []);
+    setActiveProject('p1');
+  });
+
+  afterEach(() => {
+    useCanvasStore.getState().setCanvasData([], []);
+    useManagedCatalogStore.getState().clear();
+    setActiveProject(null);
+  });
+
+  it('snaps an unlisted face count to the catalog default and keeps a listed tier', () => {
+    const options = { face_count: { min: 50000, max: 2000000, default: 500000, choices: [50000, 500000, 1000000] } };
+
+    expect(normalizeModel3dParamsForOptions({ faceCount: 300000 }, options).faceCount).toBe(500000);
+    expect(normalizeModel3dParamsForOptions({ faceCount: 1000000 }, options).faceCount).toBe(1000000);
+    expect(normalizeModel3dParamsForOptions({ faceCount: null }, options).faceCount).toBe(500000);
+  });
+
+  it('submits defaults for parameters the catalog does not expose and keeps the exposed ones', async () => {
+    useManagedCatalogStore.getState().setModels([CHOICE_FACE_MODEL]);
+    const img = makeNode(CANVAS_NODE_TYPES.upload, 'img-front', { x: 0, y: 0 }, { imageUrl: '/projects/p1/uploads/front.png' });
+    const gen = makeNode(CANVAS_NODE_TYPES.model3dGen, 'gen-1', { x: 500, y: 0 }, {
+      model: 'relay-3d-a',
+      params: { ...DEFAULT_MODEL3D_PARAMS, faceStrict: true, keepLighting: true, aoStrength: 0.5, pbr: true, seamless: true },
+      outputCount: 1,
+    });
+    useCanvasStore.getState().setCanvasData([img, gen], []);
+    connectImageToModel3dView(img.id, gen.id, 'front');
+
+    tauriMocks.invoke.mockResolvedValueOnce({
+      job_id: 'relay-extras', task: 'model3d_generate', status: 'running', error: null, recovery: null, result: null,
+    } satisfies PublicRelayJob);
+    await runModel3dGenerationNode(gen.id, { t: i18n.t.bind(i18n) });
+
+    const [, args] = tauriMocks.invoke.mock.calls[0] as [string, { req: SubmitModel3dJobRequest }];
+    expect(args.req.params).toMatchObject({
+      face_strict: false, keep_lighting: false, ao_strength: 0, pbr: true, seamless: true,
+    });
+  });
+
+  it('keeps every parameter unchanged when extra_params is absent', () => {
+    const stored = {
+      generateType: 'textured' as const, faceCount: 750000, faceStrict: true, pbr: true,
+      texResolution: '8k', texFormat: 'jpeg', seamless: true, keepLighting: true,
+      aoStrength: 0.42, modelFormat: 'fbx',
+    };
+    const options = {
+      generate_types: ['textured', 'geometry'] as ('textured' | 'geometry')[],
+      face_count: { min: 1000, max: 2000000, default: 500000 },
+      tex_resolutions: ['8k'], tex_formats: ['jpeg'], model_formats: ['fbx'],
+    };
+
+    expect(normalizeModel3dParamsForOptions(stored, options)).toEqual(stored);
   });
 });

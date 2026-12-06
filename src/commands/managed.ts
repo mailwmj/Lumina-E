@@ -51,15 +51,27 @@ export interface PublicImageModelOptions {
   default_resolution?: string | null;
 }
 
+/** Model3d parameters an upstream may not support; absent means all are supported. */
+export type Model3dExtraParam = 'face_strict' | 'pbr' | 'seamless' | 'keep_lighting' | 'ao_strength';
+
+export interface PublicModel3dFaceCount {
+  min: number;
+  max: number;
+  default: number;
+  /** Explicit face count tiers; absent means a free-range slider. */
+  choices?: number[];
+}
+
 export interface PublicModel3dOptions {
   inputs: ('text' | 'image' | 'multiview')[];
   generate_types: ('textured' | 'geometry')[];
-  face_count: { min: number; max: number; default: number };
+  face_count: PublicModel3dFaceCount;
   styles: string[];
   tex_resolutions: string[];
   tex_formats: string[];
   model_formats: string[];
   max_outputs: number;
+  extra_params?: Model3dExtraParam[];
 }
 
 type NoImageOptions = Partial<Record<keyof PublicImageModelOptions, never>>;
