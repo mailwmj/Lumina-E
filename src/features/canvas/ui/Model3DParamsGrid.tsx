@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { PublicModel3dOptions } from '@/commands/managed';
+import type { Model3dExtraParam, PublicModel3dOptions } from '@/commands/managed';
 import { UiSelect, UiSlider, UiSwitch } from '@/components/ui';
 import { ChevronDown, ChevronRight } from '@/components/ui/icons';
 import type { Model3dParams } from '@/features/canvas/domain/canvasNodes';
@@ -10,6 +10,14 @@ import {
 
 const MONO_INPUT_CLASS =
   'nodrag nowheel h-6 shrink-0 rounded-[6px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-1.5 text-right font-mono text-[11px] tabular-nums text-text-dark outline-none transition-colors focus:border-accent/60 disabled:opacity-50';
+
+/** 50000 -> 50K, 1500000 -> 1.5M: catalog tiers are shown as compact labels. */
+function formatModel3dFaceChoice(value: number): string {
+  const tier = (scaled: number) => Number(scaled.toFixed(2)).toString();
+  if (value >= 1_000_000) return `${tier(value / 1_000_000)}M`;
+  if (value >= 1_000) return `${tier(value / 1_000)}K`;
+  return String(value);
+}
 
 function SwitchCell({ label, hint, checked, disabled, onChange }: {
   label: string; hint?: string; checked: boolean; disabled: boolean; onChange: (value: boolean) => void;
@@ -40,6 +48,7 @@ export function Model3DParamsGrid({
 }: Model3DParamsGridProps) {
   const { t } = useTranslation();
   const faceRange = options.face_count;
+  const faceChoices = faceRange?.choices?.length ? faceRange.choices : null;
   const generateTypes = options.generate_types ?? [];
   const texResolutions = options.tex_resolutions ?? [];
   const texFormats = options.tex_formats ?? [];
@@ -51,9 +60,15 @@ export function Model3DParamsGrid({
   // Every control is driven by catalog options: a model that declares no texture
   // generation must not render PBR/seamless/lighting switches at all.
   const supportsTextured = generateTypes.includes('textured');
+  // A catalog may narrow the parameter set; unlisted switches are not rendered at all.
+  const exposes = (name: Model3dExtraParam) => !options.extra_params || options.extra_params.includes(name);
 
   // Unset (null) face count follows the catalog default until the user edits it.
   const effectiveFaceCount = params.faceCount ?? faceRange?.default ?? 0;
+  const faceTier = faceChoices && faceRange
+    ? (faceChoices.includes(effectiveFaceCount) ? effectiveFaceCount : faceRange.default)
+    : null;
+  const faceTierLabel = faceTier !== null ? formatModel3dFaceChoice(faceTier) : null;
   const [faceDraft, setFaceDraft] = useState(String(effectiveFaceCount));
   const [aoDraft, setAoDraft] = useState(params.aoStrength.toFixed(2));
   useEffect(() => setFaceDraft(String(effectiveFaceCount)), [effectiveFaceCount]);
@@ -85,7 +100,7 @@ export function Model3DParamsGrid({
   const isTextured = supportsTextured && params.generateType === 'textured';
   const summaryParts = [
     isTextured ? t('model3d.params.generateTypeTextured') : t('model3d.params.generateTypeGeometry'),
-    ...(faceRange ? [t('model3d.params.faceCountUnit', { count: effectiveFaceCount })] : []),
+    ...(faceRange ? [faceTierLabel ?? t('model3d.params.faceCountUnit', { count: effectiveFaceCount })] : []),
     ...(isTextured && params.pbr ? [t('model3d.params.pbrShort')] : []),
     ...(isTextured && texResolutions.length > 0 ? [params.texResolution.toUpperCase()] : []),
     ...(isTextured && texFormats.length > 0 ? [params.texFormat.toUpperCase()] : []),
@@ -136,23 +151,43 @@ export function Model3DParamsGrid({
 
           {faceRange && (
             <>
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="shrink-0 text-[11px] text-text-muted">{t('model3d.params.faceCount')}</span>
-                <UiSlider ariaLabel={t('model3d.params.faceCount')} min={faceRange.min} max={faceRange.max} step={1000} value={effectiveFaceCount} disabled={disabled} onChange={(faceCount) => onChange({ faceCount })} />
-                <input
-                  type="text" inputMode="numeric" aria-label={t('model3d.params.faceCountInput')} disabled={disabled} value={faceDraft}
-                  onClick={(e) => e.stopPropagation()} onChange={(e) => setFaceDraft(e.target.value.replace(/[^\d]/g, ''))}
-                  onBlur={commitFace} onKeyDown={(e) => e.key === 'Enter' && commitFace()}
-                  className={`${MONO_INPUT_CLASS} w-[74px]`}
-                />
-              </div>
-              <SwitchCell label={t('model3d.params.faceStrict')} hint={t('model3d.params.faceStrictHint')} checked={params.faceStrict} disabled={disabled} onChange={(faceStrict) => onChange({ faceStrict })} />
+              {faceChoices ? (
+                <div className="col-span-2 flex items-center justify-between gap-3">
+                  <span className="text-[11px] text-text-muted">{t('model3d.params.faceCount')}</span>
+                  <div role="radiogroup" aria-label={t('model3d.params.faceCount')} className={MODEL3D_SEGMENTED_GROUP_CLASS}>
+                    {faceChoices.map((choice) => (
+                      <button
+                        key={choice} type="button" role="radio" aria-checked={faceTier === choice} disabled={disabled}
+                        onClick={(e) => { e.stopPropagation(); onChange({ faceCount: choice }); }}
+                        className={`nodrag nowheel h-6 rounded-[7px] px-2 font-mono text-[11px] transition-colors ${faceTier === choice ? MODEL3D_OPTION_ACTIVE_CLASS : MODEL3D_OPTION_IDLE_CLASS}`}
+                      >
+                        {formatModel3dFaceChoice(choice)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 text-[11px] text-text-muted">{t('model3d.params.faceCount')}</span>
+                  <UiSlider ariaLabel={t('model3d.params.faceCount')} min={faceRange.min} max={faceRange.max} step={1000} value={effectiveFaceCount} disabled={disabled} onChange={(faceCount) => onChange({ faceCount })} />
+                  <input
+                    type="text" inputMode="numeric" aria-label={t('model3d.params.faceCountInput')} disabled={disabled} value={faceDraft}
+                    onClick={(e) => e.stopPropagation()} onChange={(e) => setFaceDraft(e.target.value.replace(/[^\d]/g, ''))}
+                    onBlur={commitFace} onKeyDown={(e) => e.key === 'Enter' && commitFace()}
+                    className={`${MONO_INPUT_CLASS} w-[74px]`}
+                  />
+                </div>
+              )}
+              {exposes('face_strict') && (
+                <SwitchCell label={t('model3d.params.faceStrict')} hint={t('model3d.params.faceStrictHint')} checked={params.faceStrict} disabled={disabled} onChange={(faceStrict) => onChange({ faceStrict })} />
+              )}
+              {faceChoices && exposes('face_strict') && <div aria-hidden="true" />}
             </>
           )}
 
           {isTextured && (
             <>
-              <SwitchCell label={t('model3d.params.pbr')} checked={params.pbr} disabled={disabled} onChange={(pbr) => onChange({ pbr })} />
+              {exposes('pbr') && <SwitchCell label={t('model3d.params.pbr')} checked={params.pbr} disabled={disabled} onChange={(pbr) => onChange({ pbr })} />}
               {texResolutions.length > 0 ? (
                 <div className="flex items-center justify-between gap-2">
                   <span className="shrink-0 text-[11px] text-text-muted">{t('model3d.params.texResolution')}</span>
@@ -170,10 +205,10 @@ export function Model3DParamsGrid({
                 </div>
               ) : <div aria-hidden="true" />}
 
-              <SwitchCell label={t('model3d.params.seamless')} hint={t('model3d.params.seamlessHint')} checked={params.seamless} disabled={disabled} onChange={(seamless) => onChange({ seamless })} />
-              <SwitchCell label={t('model3d.params.keepLighting')} hint={t('model3d.params.keepLightingHint')} checked={params.keepLighting} disabled={disabled} onChange={(keepLighting) => onChange({ keepLighting })} />
+              {exposes('seamless') && <SwitchCell label={t('model3d.params.seamless')} hint={t('model3d.params.seamlessHint')} checked={params.seamless} disabled={disabled} onChange={(seamless) => onChange({ seamless })} />}
+              {exposes('keep_lighting') && <SwitchCell label={t('model3d.params.keepLighting')} hint={t('model3d.params.keepLightingHint')} checked={params.keepLighting} disabled={disabled} onChange={(keepLighting) => onChange({ keepLighting })} />}
 
-              {isMultiview && supportsTextured && (
+              {isMultiview && supportsTextured && exposes('ao_strength') && (
                 <>
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-text-muted">

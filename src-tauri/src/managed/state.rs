@@ -1087,6 +1087,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn model3d_catalog_round_trips_face_count_choices_and_extra_params() {
+        let state = state_with_session();
+        let mut options = model3d_options_json();
+        options["face_count"]["choices"] = serde_json::json!([50000, 500000]);
+        options["extra_params"] = serde_json::json!(["pbr"]);
+        let config = runtime_config_json(
+            900,
+            serde_json::json!([relay_model_json("model3d", options.clone())]),
+        );
+        state
+            .commit_runtime_config(state.epoch(), serde_json::from_str(&config).unwrap())
+            .unwrap();
+
+        let models = state.catalog().await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&models[0].options).unwrap(),
+            options
+        );
+    }
+
+    #[tokio::test]
+    async fn model3d_catalog_omits_choice_fields_the_control_plane_did_not_send() {
+        let state = state_with_session();
+        let config = runtime_config_json(
+            900,
+            serde_json::json!([relay_model_json("model3d", model3d_options_json())]),
+        );
+        state
+            .commit_runtime_config(state.epoch(), serde_json::from_str(&config).unwrap())
+            .unwrap();
+
+        let models = state.catalog().await.unwrap();
+        let serialized = serde_json::to_value(&models[0].options).unwrap();
+        assert!(
+            serialized["face_count"].get("choices").is_none(),
+            "{serialized}"
+        );
+        assert!(serialized.get("extra_params").is_none(), "{serialized}");
+    }
+
+    #[tokio::test]
     async fn invalid_relay_options_skip_only_the_affected_model() {
         let mut incomplete_model3d_options = model3d_options_json();
         incomplete_model3d_options

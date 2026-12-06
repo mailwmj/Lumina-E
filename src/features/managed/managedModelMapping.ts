@@ -1,4 +1,6 @@
-import type { PublicModel, PublicModel3dOptions, PublicModelOptions } from '@/commands/managed';
+import type {
+  Model3dExtraParam, PublicModel, PublicModel3dOptions, PublicModelOptions,
+} from '@/commands/managed';
 import type { ImageModelDefinition } from '@/features/canvas/models/types';
 
 export const MANAGED_PROVIDER_ID = 'managed';
@@ -30,6 +32,19 @@ function asStringArray(value: unknown): string[] | undefined {
   return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
 }
 
+const MODEL3D_EXTRA_PARAMS: readonly Model3dExtraParam[] = [
+  'face_strict', 'pbr', 'seamless', 'keep_lighting', 'ao_strength',
+];
+
+/** Catalog face count tiers are ascending positive integers. */
+function asFaceCountChoices(value: unknown): number[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const choices = [...new Set(value.filter(
+    (item): item is number => typeof item === 'number' && Number.isFinite(item) && item > 0
+  ))].sort((a, b) => a - b);
+  return choices.length > 0 ? choices : undefined;
+}
+
 export function extractModel3dOptions(
   options: PublicModelOptions | null | undefined
 ): Partial<PublicModel3dOptions> {
@@ -59,7 +74,8 @@ export function extractModel3dOptions(
       const defaultVal = typeof fc.default === 'number' && Number.isFinite(fc.default)
         ? Math.min(fc.max, Math.max(fc.min, fc.default))
         : fc.min;
-      extracted.face_count = { min: fc.min, max: fc.max, default: defaultVal };
+      const choices = asFaceCountChoices(fc.choices);
+      extracted.face_count = { min: fc.min, max: fc.max, default: defaultVal, ...(choices ? { choices } : {}) };
     }
   }
 
@@ -78,6 +94,12 @@ export function extractModel3dOptions(
   if (typeof raw.max_outputs === 'number' && Number.isFinite(raw.max_outputs)) {
     extracted.max_outputs = Math.floor(raw.max_outputs);
   }
+
+  // Absent means the model supports every parameter; unknown future names are dropped.
+  const extraParams = asStringArray(raw.extra_params)?.filter(
+    (name): name is Model3dExtraParam => MODEL3D_EXTRA_PARAMS.includes(name as Model3dExtraParam)
+  );
+  if (extraParams !== undefined) extracted.extra_params = extraParams;
 
   return extracted;
 }

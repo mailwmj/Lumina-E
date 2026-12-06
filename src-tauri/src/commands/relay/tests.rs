@@ -514,10 +514,11 @@ async fn failed_multifile_download_leaves_no_outputs_and_logs_no_urls() {
             result_file("model","fbx",None,&second_url)];
         let get = f.result(&id,"model3d_generate",files).await;
         let (log, subscriber) = captured_log(&f);
-        f.env.async_timeout = Duration::from_millis(300);
-        let job = poll_with_download(&f.env,&f.state,id, |url, timeout| {
+        // The relay download budget is a fixed 300 s (see RELAY_FILE_DOWNLOAD_TIMEOUT);
+        // this case needs a short one to observe a stalled stream.
+        let job = poll_with_download(&f.env,&f.state,id, |url, _timeout| {
             let builder = || reqwest::Client::builder().no_proxy().dns_resolver(std::sync::Arc::new(FailedDns));
-            download_http_bytes(url, None, "relay", timeout, MAX_RELAY_BYTES, builder)
+            download_http_bytes(url, None, "relay", Duration::from_millis(300), MAX_RELAY_BYTES, builder)
         }).with_subscriber(subscriber).await.unwrap();
         release.send(()).ok();
         assert_eq!(job.status,RelayStatus::Running);
@@ -532,6 +533,30 @@ async fn failed_multifile_download_leaves_no_outputs_and_logs_no_urls() {
             assert!(!logs.contains(candidate), "{failure}");
         }
     }
+}
+
+#[tokio::test]
+async fn relay_file_downloads_use_a_dedicated_timeout() {
+    let mut f = Fixture::new().await;
+    f.login("alice").await;
+    let id = f.queued("model3d_generate").await;
+    let one = f.server.mock("GET", "/one").with_body("glb bytes").create_async().await;
+    let url = format!("{}/one", f.server.url());
+    let get = f.result(&id, "model3d_generate", vec![result_file("model", "glb", None, &url)]).await;
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let job = poll_with_download(&f.env, &f.state, id, |url, timeout| {
+        let seen = seen.clone();
+        async move {
+            *seen.lock().unwrap() = Some(timeout);
+            download_http_bytes(url, None, "relay", timeout, MAX_RELAY_BYTES, reqwest::Client::builder).await
+        }
+    }).await.unwrap();
+
+    get.assert_async().await;
+    one.assert_async().await;
+    assert_eq!(job.status, RelayStatus::Succeeded);
+    assert_eq!(*seen.lock().unwrap(), Some(Duration::from_secs(300)));
 }
 
 struct FailedDns;
