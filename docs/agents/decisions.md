@@ -35,3 +35,13 @@
 - （2026-12-05）用户授权：3D 功能完成后，tranapi 部署到东京 VPS、Lumina-E 发版并由 GitHub Actions 打包，两者都发布，不再逐次询问。计划评审用 `antigravity gemini-4-neon`。任一模型额度不足（agy、codex 等）时由 `pi tb-ds/deepseek-flash` 兜底。
 - （2026-12-05）用户决定「去除背景」改为**原地替换原图、不保留原图**（理由：新建节点让画布很乱）。lead 已提示与红线 #2「不覆盖原节点」冲突，用户坚持；红线 #2 增设此唯一例外。实现约束：替换是一步可撤销的历史记录；画布上不再保留原图；原图文件本期不从磁盘删除（现有 `prune_unreferenced_images` 只扫全局 `images/`，项目 `uploads/`、`outputs/images/` 不在其内，扩展回收另立待办）。
 - （2026-12-05）生产后台三个中转模型显示名当前为上游名，用户自己在后台改为白标名称；lead 不改生产模型配置，也不加后台禁词校验（用户未选）。
+
+## 2026-12-06 光锥 3D 作为第二个 3D 上游
+
+- 接入第三方「光锥」3D 服务（用户以为是混元 3.6；lead 实测其账号池标注 `hy-3d-3.1`，且为个人账号池，已告知用户），作为 tranapi 第二个 3D 中转上游，与 TokenHub 并存；方案 `docs/plans/2026-12-06-guangzhui-3d.md`。
+- 客户端显示面数档位，按模型隐藏上游不支持的参数（契约字段 `face_count.choices`、`extra_params`）；不采用服务端就近取整或静默忽略。
+- 光锥生成的模型第一期不支持组件拆分。
+- 计费按次：光锥固定 80 积分/次、仅成功扣费，tranapi 只在上游完成时记 `billable_units=1`，成本价 0.8 元。
+- 账号密码只存本机 `~/.config/lumina-e-secrets/guangzhui.env`（仓库外，0600），生产由管理员在后台以「账号:密码」录入。
+- 分工：方案 lead；计划评审与 tranapi 代码评审 `antigravity gemini-4-neon` high；实现与独立测试 `pi tb-ds/deepseek-flash` high（独立测试用新会话）；客户端卡不做代码评审（lead 看 diff 与截图）。
+- 用户授权：本功能推进到 tranapi 部署上线与 Lumina-E 发版，安装包用 GitHub Actions，不再逐次询问。
