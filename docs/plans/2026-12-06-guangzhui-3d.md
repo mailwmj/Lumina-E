@@ -7,7 +7,7 @@
 ## 1. 终态
 
 - 管理员在 tranapi 后台新建 `guangzhui_relay` 供应商，Key 填「账号:密码」，再建一个 `model3d` 模型；员工的「3D 模型」节点模型下拉里多出这个模型，与 TokenHub 模型并存。
-- 选中光锥模型：只能单图或多视图；面数是档位按钮（50K / 500K / 1M / 1.5M / 2M）；不显示「严格面数」「保留光照」「AO 强度」；模型格式 GLB / FBX / STL / USDZ（无 OBJ）。TokenHub 模型界面与行为不变。
+- 选中光锥模型：只能单图或多视图；面数是档位按钮（50K / 500K / 1M / 1.5M / 2M）；不显示「严格面数」「保留光照」「AO 强度」；模型格式 GLB / FBX（无 OBJ、STL、USDZ）。TokenHub 模型界面与行为不变。
 - 生成、续查、下载、预览、查看器与现有 3D 结果一致；产物经 tranapi 边下边转，客户端拿不到光锥地址与 Token。
 - 光锥生成的模型不能拆分：`400 invalid_input`（`details.field: "input.source_job_id"`）。
 - 用量：光锥任务仅在上游完成时 `billable_units=1`，否则 0；成本价由管理员配「光锥供应商 × model3d_generate」0.8 元。
@@ -29,6 +29,7 @@
 | 下载 | 直接 `200`，无 302；带 `Content-Length`、`Accept-Ranges`；无 Token `401` |
 | 速度 | 光锥 → 东京 VPS 5.8 MB/s（19.6 MB 用 3.4 s）；东京 VPS → 本机约 1.8 MB/s；本机直连光锥约 14 KB/s（与方案无关） |
 | 扣费 | 两次成功 800 → 640，每次 80，仅成功扣 |
+| 格式（G4 补测） | 三视图 Geometry `stl` 连续两次在生成阶段 `failed`，上游文案为「只支持从官网作品恢复 GLB、FBX 或 OBJ 贴图模型」，不扣费：光锥只开放 `glb`、`fbx` |
 | VPS 连通 | `:13218` 正常 |
 
 ## 3. 单向门
@@ -53,15 +54,15 @@
   - Token、密码不进日志、库、响应、错误对象（错误只带分类码）。
 - `src/services/guangzhuiClient.ts`（B7a）：返回 `tokenhubClient.ts` 同款 `SubmitResult` / `QueryResult` / `RelayFile`（共享类型可从 tokenhub 文件导出），外加 `outputId`。
   - 业务请求统一包装：收到 `401` → `invalidate` + 重登 + **重试一次**；第二次仍 `401` → 失败（不循环）。
-  - `submit`：只有 `front` → `/api/v1/hunyuan3d/single`，否则 `/multiview`；文件字段 `front`、`back`、`left`、`right`、`top`、`bottom`、`left45`（← `left_front`）、`right45`（← `right_front`），文件名 `<字段>.<png|jpg|webp>`；`face_count` 档位串（`50000→50k`、`500000→500k`、`1000000→1M`、`1500000→1.5M`、`2000000→2M`）；`output_format`（`glb|fbx|stl|usdz`）；`generate_type`（`Normal`/`Geometry`）；textured 时 `enable_pbr`、`texture_resolution`（大写）、`texture_format`、`seamless_texture`；`request_profile.capability` 存在时带上；头 `Idempotency-Key` 与字段 `client_task_id` = tranapi 任务 ID；超时 120 秒。`task_id` 须匹配 `^\d{1,20}$`，否则 `upstream_failed`。
+  - `submit`：只有 `front` → `/api/v1/hunyuan3d/single`，否则 `/multiview`；文件字段 `front`、`back`、`left`、`right`、`top`、`bottom`、`left45`（← `left_front`）、`right45`（← `right_front`），文件名 `<字段>.<png|jpg|webp>`；`face_count` 档位串（`50000→50k`、`500000→500k`、`1000000→1M`、`1500000→1.5M`、`2000000→2M`）；`output_format`（`glb|fbx`）；`generate_type`（`Normal`/`Geometry`）；textured 时 `enable_pbr`、`texture_resolution`（大写）、`texture_format`、`seamless_texture`；`request_profile.capability` 存在时带上；头 `Idempotency-Key` 与字段 `client_task_id` = tranapi 任务 ID；超时 120 秒。`task_id` 须匹配 `^\d{1,20}$`，否则 `upstream_failed`。
   - 提交错误：`402` → `quota_exceeded`；`429`、`503 ai3d_submit_failed`、`503 ai3d_unavailable` → `busy`（现有退避）；其他 `5xx`/网络 → `upstream_unavailable`；`400` → `upstream_rejected`；`403` → `upstream_unavailable`。
-  - `query`：`GET /api/v1/hunyuan3d/tasks/{id}`；`phase` `started`/`running`，或 `sync_ok === false` 且非 `completed` → pending；**`5xx`、网络错误、401 重登失败 → pending（不判失败）**；`completed` → `filename` 扩展名 `glb|fbx|stl|usdz` → `model` 文件（`output_id` 须为正整数），`thumbnail.png` → `preview`，其余忽略，无模型文件 → `upstream_failed`；`phase: failed` / `status: cancelled` → `upstream_failed`；`404` → `upstream_failed` + `jobMissing`。提交 2 小时后仍未终态 → `upstream_failed`。`error_message` 不外传、不记日志。
+  - `query`：`GET /api/v1/hunyuan3d/tasks/{id}`；`phase` `started`/`running`，或 `sync_ok === false` 且非 `completed` → pending；**`5xx`、网络错误、401 重登失败 → pending（不判失败）**；`completed` → `filename` 扩展名 `glb|fbx` → `model` 文件（`output_id` 须为正整数），`thumbnail.png` → `preview`，其余忽略，无模型文件 → `upstream_failed`；`phase: failed` / `status: cancelled` → `upstream_failed`；`404` → `upstream_failed` + `jobMissing`。提交 2 小时后仍未终态 → `upstream_failed`。`error_message` 不外传、不记日志。
   - `download(upstreamJobId, outputId)`：`GET /api/v1/tasks/{id}/outputs/{outputId}`（两段都已校验为数字），`redirect: 'error'`，返回响应流与 `Content-Length`。
 - `relayService.ts`（B7a）：`upstream()` 返回 `{ adapter, keyId, keyUpdatedAt, baseUrl, apiKey/credentials, extraHeaders }`；提交/查询按适配器分派；`generationPayload` 拆为通用校验（含 §3.3）+ 各上游映射；`splitSource` 按 §3.4；缓存的光锥文件只存 `outputId`。
 - `relayFiles.ts` + `routes/client.ts`（B7a）：`signRelayFile` / `verifyRelayFile`（格式不对、段数不对、base64 非法、签名长度不同、过期 → 统一 `null`，不抛异常）；`GET /relay-jobs/:id` 对光锥任务现签 `download_url`：`proto` 仅接受 `X-Forwarded-Proto` 的 `http`/`https`，否则取请求 URL 协议；`host` 须匹配 `^[A-Za-z0-9.-]+(:\d{1,5})?$`，否则 `400 invalid_input`。下载路由：票据有效 → 任务存在、`status === 'succeeded'`、属光锥 → 调 `download`，回传流（`Content-Type: application/octet-stream`、`Content-Length`），超过 256 MiB（声明或实际）→ 拒绝或断流；其他 → `404 not_found`（同一响应体）；上游失败 → `502` 通用错误体。
 - `app.ts`（B7a）：访问日志把 `/api/v1/client/relay-files/<ticket>` 记为 `/api/v1/client/relay-files/:ticket`。
 - `usageService.ts`（B7a）：`:534` 改 `isRelayAdapter`（客户端不能上报中转用量）；`recordRelayUsage` 的 `billable_units`：光锥 = 上游已到 `completed` 为 1，否则 0（需在 `relay_jobs` 可判定的字段上实现，如复用已有列或在 `finish` 时传入；不加迁移）；TokenHub 不变。`billing_spec.result_format` 记实际 `output_format`（如 `"glb"`）。
-- `adminService.ts`（B7b）：`guangzhui_relay` 只允许 `auth_type: bearer` 与 `capability: model3d`，在新建/修改供应商（改 `adapter_type`）、新建/修改模型（改 `provider_id`）、`applyManifest` 全路径校验；保存光锥模型时：`face_count.choices` 必填且 ⊆ 五档，`extra_params` 必填且 ⊆ `['pbr','seamless']`，`inputs` ⊆ `['image','multiview']`，`styles` 为空，`tex_resolutions` ⊆ `2k/4k/8k`，`tex_formats` ⊆ `png/jpeg/webp`，`model_formats` ⊆ `glb/fbx/stl/usdz`。Key 格式与 `key_hint`（§3.1）。连通性测试：登录一次，成功 `ok: true`，失败 `ok: false` + 上游 HTTP 状态，不带上游文本。
+- `adminService.ts`（B7b）：`guangzhui_relay` 只允许 `auth_type: bearer` 与 `capability: model3d`，在新建/修改供应商（改 `adapter_type`）、新建/修改模型（改 `provider_id`）、`applyManifest` 全路径校验；保存光锥模型时：`face_count.choices` 必填且 ⊆ 五档，`extra_params` 必填且 ⊆ `['pbr','seamless']`，`inputs` ⊆ `['image','multiview']`，`styles` 为空，`tex_resolutions` ⊆ `2k/4k/8k`，`tex_formats` ⊆ `png/jpeg/webp`，`model_formats` ⊆ `glb/fbx`。Key 格式与 `key_hint`（§3.1）。连通性测试：登录一次，成功 `ok: true`，失败 `ok: false` + 上游 HTTP 状态，不带上游文本。
 - `admin-ui`（B7b）：适配器选项、Key 输入提示「账号:密码」、模型 options 提示补两字段。
 - 文档（B7b）：`docs/contract.md`、`docs/model-profiles.md` §4、`docs/admin-guide.md`。nginx（B7a）：`location ^~ /api/v1/client/relay-files/ { proxy_buffering off; proxy_read_timeout 300s; ... }`。
 

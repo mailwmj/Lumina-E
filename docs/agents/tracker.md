@@ -12,6 +12,7 @@
 
 ## 最近完成
 
+- **光锥 3D 作为第二个 3D 上游（L6 + tranapi B7，v0.2.67）** → 方案 `docs/plans/2026-12-06-guangzhui-3d.md`、卡片 `docs/plans/2026-12-06-guangzhui-3d-cards.md`。L6（`f737f2d`）：目录 `face_count.choices` 显示面数档位、`extra_params` 按模型隐藏参数、切模型按新模型归一化、中转下载超时 300s；lead 看 diff 与截图通过（用户约定不做代码评审）。tranapi B7 已部署东京（见 tranapi tracker）；生产模型 `studio-3d-lite`。G4 真实联调（新 DeepSeek 会话）+ lead 补测：单图 textured GLB、三视图 Geometry FBX 成功，STL/USDZ 上游固定失败 → 光锥只开放 GLB/FBX；白标 0 命中；计费 = 成功次数 × 80。光锥实际为混元 3.1 个人账号池（已告知用户）。
 - **L3-6 去除背景改为原地替换**（用户决定，v0.2.66，Actions run 47494537573 手动触发）→ 图片节点与 3D 视图条去背景直接换图、不建节点不改连线、一步撤销；分镜等来源的视角不提供入口；Sol 评审两轮。
 - **文档体系重组** → 删除分叉前历史/过期文档，建立 `docs/SPEC.md`、`docs/ARCHITECTURE.md`、`docs/DEVELOPMENT.md`、`docs/DESIGN.md`，精简 `AGENTS.md` 并对齐 `DISPATCH.md`、`issue-tracker.md`（指向 `mailwmj/Lumina-E`）与 `decisions.md`。
 - **v0.2.64 按密钥图片用量上报** → `ab24747` / `d61576e` 新增本地 `managed_usage_outbox` 队列并发布 `v0.2.64`。
@@ -23,6 +24,7 @@
 > 服务端控制面 `tranapi` 的待办与建议已独立维护于关联仓库 `../tranapi/docs/agents/tracker.md`；涉及接口契约或跨端联调时须双向核对。
 
 ### Lumina-E
+- L6 建议：档位标签（50K/1M/1.5M）为数字标签未走 i18n；旧客户端（≤ v0.2.66）选光锥模型仍显示滑杆，非档位面数由服务端 400 拒绝（升级后消失）。
 - `pre-existing`：Agent 输出部分内容后遇 `rate_limited`，界面提示正确但 logger 无记录（L5 第二轮探针）。
 - L2 V5（非阻塞）：最后一次状态检查后取消，仍可能落盘一次随即删除，状态保持 `cancelled`。
 - L3-1 建议（R-L3-1，eba0ed9）：`commands/relay.rs:528,569` rename 与 commit 之间崩溃留孤儿 batch 目录，启动时清理；`relay/files.rs:34` 解码前加 `image::Limits`；`relay/files.rs:93` 导出本地 IO 失败映射成「下载失败」文案，应区分；`relay.rs:489` cancel 可复用 `job_poll_lock`；`lib.rs:51` 全局关闭 reqwest/hyper 日志应写入文档；relay 属性测试形态缺失（点名用例已覆盖）。pre-existing：`commands/image.rs:640-665` 跨域下载无限制跟随重定向。
