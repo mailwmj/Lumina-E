@@ -49,6 +49,24 @@ export interface BenchApi {
   profile: ProfileRecord[];
   /** Per-component subtrees measured with React's profiling build (--profile-react). */
   componentProfile: ProfilerRecord[];
+  /** Image decode durations (ms) recorded by patching HTMLImageElement.decode. */
+  decodeMs: number[];
+  /** <img> src attribute changes with the file name that was loaded. */
+  imageSwaps: { t: number; src: string }[];
+  /** Style-attribute mutations of the grid background (one per canvas-grid render). */
+  gridStyleMutations: number[];
+  /** Long tasks reported by PerformanceObserver('longtask'), when supported. */
+  longTasks: { t: number; duration: number }[];
+  supportsLongTask: boolean;
+  /** Page-clock marks for scenarios measured without CDP (WebKit). */
+  phaseMarks: { name: string; t: number }[];
+  markPhase: (name: string) => void;
+  /** Live canvas settings as seen by the bench entry (debugging aid). */
+  getSettings: () => Record<string, unknown>;
+  /** Viewport control (implemented by the bench control component). */
+  setZoom: (zoom: number, center?: { x: number; y: number }) => void;
+  getZoom: () => number;
+  panBy: (dx: number, dy: number) => void;
   resetSamples: () => void;
   errors: string[];
 }
@@ -76,6 +94,12 @@ export function installBenchApi({ fixture, floor, routing, getNodes, getEdges }:
   const frames: number[] = [];
   const storeUpdates: number[] = [];
   const storeChangeMs: number[] = [];
+  const decodeMs: number[] = [];
+  const imageSwaps: { t: number; src: string }[] = [];
+  const gridStyleMutations: number[] = [];
+  const longTasks: { t: number; duration: number }[] = [];
+  const phaseMarks: { name: string; t: number }[] = [];
+  let supportsLongTask = false;
   const profile: ProfileRecord[] = [];
   const api: BenchApi = {
     ready: false,
@@ -107,10 +131,30 @@ export function installBenchApi({ fixture, floor, routing, getNodes, getEdges }:
     storeChangeMs,
     profile,
     componentProfile: profilerRecords,
+    decodeMs,
+    imageSwaps,
+    gridStyleMutations,
+    longTasks,
+    supportsLongTask,
+    phaseMarks,
+    markPhase: (name: string) => {
+      phaseMarks.push({ name, t: performance.now() });
+      performance.mark(name);
+    },
+    getSettings: () => ({}),
+    setZoom: () => undefined,
+    getZoom: () => 1,
+    panBy: () => undefined,
     resetSamples: () => {
       inputLatency.length = 0;
       storeUpdates.length = 0;
       storeChangeMs.length = 0;
+      decodeMs.length = 0;
+      imageSwaps.length = 0;
+      gridStyleMutations.length = 0;
+      longTasks.length = 0;
+      phaseMarks.length = 0;
+      performance.clearMarks();
       profile.length = 0;
       resetRenderRecords();
     },
@@ -124,6 +168,57 @@ export function installBenchApi({ fixture, floor, routing, getNodes, getEdges }:
       inputLatency.push(Math.round((frameTime - eventTime) * 100) / 100);
     });
   }, { passive: true });
+
+  // Image decode timing: the canvas switches between 512px previews and 2048px
+  // originals around interactions, and the decode is what stalls frames.
+  const originalDecode = HTMLImageElement.prototype.decode;
+  HTMLImageElement.prototype.decode = function patchedDecode(this: HTMLImageElement) {
+    const startedAt = performance.now();
+    const result = originalDecode.call(this);
+    void result.finally(() => {
+      if (decodeMs.length < 20_000) decodeMs.push(performance.now() - startedAt);
+    });
+    return result;
+  };
+
+  // Source swaps show up as `src` attribute mutations on the node <img>.
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.attributeName === 'style') {
+        // The grid element rewrites its CSS variables on every viewport change.
+        if ((record.target as HTMLElement).classList?.contains('canvas-grid-background')) {
+          gridStyleMutations.push(performance.now());
+        }
+        continue;
+      }
+      if (record.attributeName !== 'src') continue;
+      const target = record.target as HTMLImageElement;
+      const src = String(target.getAttribute('src') ?? '');
+      if (imageSwaps.length < 20_000) {
+        imageSwaps.push({ t: performance.now(), src: src.replace(/^.*\//, '') });
+      }
+    }
+  });
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['src', 'style'],
+    subtree: true,
+  });
+
+  if (typeof PerformanceObserver !== 'undefined'
+    && PerformanceObserver.supportedEntryTypes?.includes('longtask')) {
+    supportsLongTask = true;
+    const longTaskObserver = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        longTasks.push({ t: entry.startTime, duration: entry.duration });
+      }
+    });
+    try {
+      longTaskObserver.observe({ type: 'longtask', buffered: false });
+    } catch {
+      supportsLongTask = false;
+    }
+  }
 
   const tick = (timestamp: number) => {
     frames.push(timestamp);

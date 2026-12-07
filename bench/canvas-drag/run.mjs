@@ -13,10 +13,10 @@ import { gzipSync } from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 import { build } from 'vite';
 import { ensureAssets } from './assets.mjs';
-import { analyzeTrace } from './trace.mjs';
+import { analyzeInteractionTrace, analyzeTrace, findLongestTasks } from './trace.mjs';
 
 const benchDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(benchDir, '../..');
@@ -48,6 +48,14 @@ function parseArgs(argv) {
     rebuild: true,
     routing: 'spline',
     css: '',
+    scenario: 'drag',
+    zoomGroup: 'both',
+    zoomMin: 0.5,
+    zoomMax: 2,
+    jitterCase: 'after-zoom-0',
+    probe: '',
+    engine: 'chromium',
+    gpu: 'auto',
     out: reportsDir,
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -66,6 +74,14 @@ function parseArgs(argv) {
       case '--drag': args.drag = next(); break;
       case '--routing': args.routing = next(); break;
       case '--css': args.css = next(); break;
+      case '--scenario': args.scenario = next(); break;
+      case '--zoom-group': args.zoomGroup = next(); break;
+      case '--zoom-min': args.zoomMin = Number(next()); break;
+      case '--zoom-max': args.zoomMax = Number(next()); break;
+      case '--jitter-case': args.jitterCase = next(); break;
+      case '--probe': args.probe = next(); break;
+      case '--engine': args.engine = next(); break;
+      case '--gpu': args.gpu = next(); break;
       case '--out': args.out = path.resolve(repoRoot, next()); break;
       case '--headed': args.headless = false; break;
       case '--headless': args.headless = true; break;
@@ -77,6 +93,12 @@ function parseArgs(argv) {
   }
   if (args.drag !== 'single' && args.drag !== 'marquee10') {
     throw new Error(`--drag must be single or marquee10 (got ${args.drag})`);
+  }
+  if (!['drag', 'zoom', 'jitter'].includes(args.scenario)) {
+    throw new Error(`--scenario must be drag, zoom or jitter (got ${args.scenario})`);
+  }
+  if (!['chromium', 'webkit'].includes(args.engine)) {
+    throw new Error(`--engine must be chromium or webkit (got ${args.engine})`);
   }
   return args;
 }
@@ -346,6 +368,223 @@ async function performDrag(page, { dragNodeId, steps, stepPx }) {
   await page.mouse.up();
 }
 
+
+async function startTrace(cdp) {
+  await cdp.send('Tracing.start', {
+    traceConfig: {
+      includedCategories: TRACE_CATEGORIES,
+      recordMode: 'recordAsMuchAsPossible',
+    },
+    transferMode: 'ReturnAsStream',
+  });
+}
+
+async function stopTrace(cdp) {
+  const tracingComplete = new Promise((resolve) => {
+    cdp.once('Tracing.tracingComplete', resolve);
+  });
+  await cdp.send('Tracing.end');
+  const { stream } = await tracingComplete;
+  return readCdpStream(cdp, stream);
+}
+
+/** One rAF-paced wheel step. `direction` 1 = zoom in, -1 = zoom out. */
+async function wheelStep(page, group, direction) {
+  // Measured sensitivity: zoom factor per frame = 2^(0.001 * |deltaY|). -40 gives
+  // ~1.029/frame (4x in ~48 frames), which matches a trackpad pinch; -60 is one
+  // wheel notch per frame.
+  const deltaY = (group === 'pinch' ? -40 : -60) * direction;
+  const frame = page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(0))));
+  await page.mouse.wheel(0, deltaY);
+  await frame;
+}
+
+/**
+ * Zoom 0.5 -> 2 -> 0.5 with one wheel event per display frame. Pinch group holds
+ * Control (React Flow treats ctrl+wheel as a trackpad pinch).
+ */
+async function zoomPass(page, { group, min, max, maxFrames = 400 }) {
+  await page.evaluate((value) => window.__bench.setZoom(value), min);
+  await page.waitForTimeout(120);
+  await nextFrame(page);
+  if (group === 'pinch') await page.keyboard.down('Control');
+  let frames = 0;
+  let reachedMax = false;
+  let reachedMin = false;
+  try {
+    for (; frames < maxFrames; frames += 1) {
+      if (frames % 2 === 0) {
+        const zoom = await page.evaluate(() => window.__bench.getZoom());
+        if (zoom >= max - 0.01) {
+          reachedMax = true;
+          break;
+        }
+      }
+      await wheelStep(page, group, 1);
+    }
+    for (let back = 0; back < maxFrames; back += 1) {
+      if (back % 2 === 0) {
+        const zoom = await page.evaluate(() => window.__bench.getZoom());
+        if (zoom <= min + 0.01) {
+          reachedMin = true;
+          break;
+        }
+      }
+      await wheelStep(page, group, -1);
+    }
+  } finally {
+    if (group === 'pinch') await page.keyboard.up('Control');
+  }
+  return { frames, reachedMax, reachedMin };
+}
+
+/** Zoom in only (0.5 -> max) and stop; this is what triggers the original-image
+ * request and the 2K decode ~330ms after the gesture ends (Z4). */
+async function zoomInPass(page, { group, min, max, maxFrames = 400 }) {
+  await page.evaluate((value) => window.__bench.setZoom(value), min);
+  await page.waitForTimeout(150);
+  await nextFrame(page);
+  if (group === 'pinch') await page.keyboard.down('Control');
+  let frames = 0;
+  let reachedMax = false;
+  try {
+    for (; frames < maxFrames; frames += 1) {
+      if (frames % 2 === 0) {
+        const zoom = await page.evaluate(() => window.__bench.getZoom());
+        if (zoom >= max - 0.01) {
+          reachedMax = true;
+          break;
+        }
+      }
+      await wheelStep(page, group, 1);
+    }
+  } finally {
+    if (group === 'pinch') await page.keyboard.up('Control');
+  }
+  return { frames, reachedMax };
+}
+
+/** Pan the canvas by dragging empty pane space, then release. */
+async function panPass(page) {
+  const box = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  const startX = box.w * 0.08;
+  const startY = box.h * 0.9;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  for (let step = 1; step <= 20; step += 1) {
+    const frame = page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(0))));
+    await page.mouse.move(startX + step * 18, startY - step * 6);
+    await frame;
+  }
+  await page.mouse.up();
+}
+
+function summarizeWebkitPhases(pageSamples, { waitStopMs }) {
+  const frames = pageSamples.frames;
+  const marks = pageSamples.phaseMarks;
+  const windowOf = (name) => marks.filter((mark) => mark.name === name).map((mark) => mark.t)[0] ?? 0;
+  const zoomStart = windowOf('zoom-start');
+  const zoomEnd = windowOf('zoom-end');
+  const settleEnd = windowOf('settle-end');
+  const inWindow = frames.filter((t) => t >= zoomStart && t <= (zoomEnd || settleEnd));
+  const intervals = inWindow.slice(1).map((t, index) => t - inWindow[index]);
+  const dragMarks = [windowOf('drag-start'), windowOf('drag-end')].filter(Boolean);
+  const dragFrames = dragMarks.length === 2
+    ? frames.filter((t) => t >= dragMarks[0] && t <= dragMarks[1])
+    : [];
+  const dragIntervals = dragFrames.slice(1).map((t, index) => t - dragFrames[index]);
+  const longest = pageSamples.longTasks
+    .filter((task) => task.t >= (dragMarks[0] ?? zoomStart) && task.t <= (dragMarks[1] ?? settleEnd ?? Infinity))
+    .reduce((best, task) => Math.max(best, task.duration), 0);
+  return {
+    engine: 'webkit',
+    zoomFrames: inWindow.length,
+    zoomIntervalMs: {
+      p50: quantile(intervals, 0.5),
+      p95: quantile(intervals, 0.95),
+    },
+    zoomDroppedFrames: intervals.filter((interval) => interval > 20).length,
+    dragFrames: dragFrames.length,
+    dragIntervalMs: {
+      p50: quantile(dragIntervals, 0.5),
+      p95: quantile(dragIntervals, 0.95),
+    },
+    dragDroppedFrames: dragIntervals.filter((interval) => interval > 20).length,
+    longestTaskMs: longest,
+    supportsLongTask: pageSamples.supportsLongTask,
+    waitStopMs,
+  };
+}
+
+function summarizeRenderWindow(pageSamples, startMs, endMs) {
+  const renders = pageSamples.renders.filter((record) => record.t >= startMs && record.t <= endMs);
+  const frames = pageSamples.frames.filter((t) => t >= startMs && t <= endMs);
+  const frameCount = Math.max(1, frames.length - 1);
+  const counts = new Map();
+  for (const record of renders) counts.set(record.key, (counts.get(record.key) ?? 0) + 1);
+  const gridStyles = pageSamples.gridStyleMutations.filter((t) => t >= startMs && t <= endMs).length;
+  return {
+    frameCount,
+    gridStyleMutations: gridStyles,
+    gridPerFrame: gridStyles / frameCount,
+    rendersPerFrame: renders.length / frameCount,
+    components: [...counts.entries()]
+      .map(([key, count]) => ({ key, count, perFrame: count / frameCount }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10),
+  };
+}
+
+function summarizeImageWork(pageSamples, sinceMs) {
+  const swaps = pageSamples.imageSwaps.filter((swap) => swap.t >= sinceMs);
+  const decodes = pageSamples.decodeMs;
+  return {
+    swaps: swaps.length,
+    swappedFiles: [...new Set(swaps.map((swap) => swap.src))].slice(0, 6),
+    decodeCount: decodes.length,
+    decodeMs: {
+      total: decodes.reduce((sum, value) => sum + value, 0),
+      p50: quantile(decodes, 0.5),
+      p95: quantile(decodes, 0.95),
+      max: decodes.length > 0 ? Math.max(...decodes) : 0,
+    },
+  };
+}
+
+async function createPage(browser, args, url) {
+  const context = await browser.newContext({
+    viewport: { width: 1600, height: 1000 },
+    deviceScaleFactor: args.scenario === 'zoom' ? 2 : 1,
+  });
+  const page = await context.newPage();
+  const consoleErrors = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text().slice(0, 400));
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${String(error).slice(0, 400)}`));
+  await page.goto(url, { waitUntil: 'load', timeout: 90_000 });
+  await page.waitForFunction(() => window.__bench?.ready === true, null, { timeout: 120_000 });
+  await nextFrame(page);
+  return { context, page, consoleErrors };
+}
+
+async function samplePage(page) {
+  return page.evaluate(() => ({
+    inputLatency: window.__bench.inputLatency.slice(),
+    frames: window.__bench.frames.slice(),
+    renders: window.__bench.renders.slice(),
+    storeUpdates: window.__bench.storeUpdates.slice(),
+    storeChangeMs: window.__bench.storeChangeMs.slice(),
+    componentProfile: window.__bench.componentProfile.slice(),
+    phaseMarks: window.__bench.phaseMarks.slice(),
+    gridStyleMutations: window.__bench.gridStyleMutations.slice(),
+    decodeMs: window.__bench.decodeMs.slice(),
+    imageSwaps: window.__bench.imageSwaps.slice(),
+    longTasks: window.__bench.longTasks.slice(),
+    supportsLongTask: window.__bench.supportsLongTask,
+  }));
+}
+
 async function runOnce({ browser, url, args, index, runDir }) {
   const context = await browser.newContext({
     viewport: { width: 1600, height: 1000 },
@@ -503,6 +742,275 @@ async function runOnce({ browser, url, args, index, runDir }) {
   }
 }
 
+
+/** Zoom scenario: F1 with grid, DPR 2, 0.5 -> 2 -> 0.5, pinch and wheel groups. */
+async function runZoomOnce({ browser, url, args, index, runDir }) {
+  const { context, page, consoleErrors } = await createPage(browser, args, url);
+  const result = { run: index + 1, ok: false };
+  try {
+    await page.mouse.move(800, 520);
+    await page.waitForTimeout(300);
+
+    // One warmup pass (untraced) so JIT, image cache and the grid are warm.
+    await zoomPass(page, { group: 'pinch', min: args.zoomMin, max: args.zoomMax });
+    await page.waitForTimeout(1200);
+
+    const groups = args.zoomGroup === 'both' ? ['pinch', 'wheel'] : [args.zoomGroup];
+    result.groups = [];
+    const hasCdp = args.engine === 'chromium';
+    const cdp = hasCdp ? await context.newCDPSession(page) : null;
+    if (cdp && args.throttle > 1) {
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: args.throttle });
+    }
+
+    for (const group of groups) {
+      await page.evaluate(() => window.__bench.resetSamples());
+      await page.evaluate((value) => window.__bench.setZoom(value), args.zoomMin);
+      await page.waitForTimeout(400);
+      if (cdp) await startTrace(cdp);
+      await page.evaluate(() => window.__bench.markPhase('bench-zoom-start'));
+      const pass = await zoomPass(page, { group, min: args.zoomMin, max: args.zoomMax });
+      await page.evaluate(() => window.__bench.markPhase('bench-zoom-end'));
+      await page.waitForTimeout(1000);
+      await page.evaluate(() => window.__bench.markPhase('bench-settle-end'));
+      const traceBuffer = cdp ? await stopTrace(cdp) : null;
+      const pageSamples = await samplePage(page);
+      if (!cdp) {
+        result.groups.push({
+          group,
+          frames: pass.frames,
+          webkit: summarizeWebkitPhases(pageSamples, { waitStopMs: 1000 }),
+          image: summarizeImageWork(
+            pageSamples,
+            pageSamples.phaseMarks.find((mark) => mark.name === 'bench-zoom-end')?.t ?? 0
+          ),
+        });
+        continue;
+      }
+
+      if (args.keepTrace) {
+        await writeFile(
+          path.join(runDir, `trace-run${index + 1}-${group}.json.gz`),
+          gzipSync(traceBuffer)
+        );
+      }
+      const events = JSON.parse(traceBuffer.toString('utf8'));
+      const eventList = Array.isArray(events) ? events : events.traceEvents;
+      const zoomAnalysis = analyzeInteractionTrace(eventList, {
+        windowStartName: 'bench-zoom-start',
+        windowEndName: 'bench-zoom-end',
+      });
+      const settle = findLongestTasks(eventList, {
+        windowStartName: 'bench-zoom-end',
+        windowEndName: 'bench-settle-end',
+        limit: 4,
+      });
+      const zoomEndMark = pageSamples.phaseMarks.find((mark) => mark.name === 'bench-zoom-end')?.t ?? 0;
+      const zoomStartMark = pageSamples.phaseMarks.find((mark) => mark.name === 'bench-zoom-start')?.t ?? 0;
+      result.groups.push({
+        group,
+        frames: pass.frames,
+        renderWindow: summarizeRenderWindow(pageSamples, zoomStartMark, zoomEndMark),
+        reachedMax: pass.reachedMax,
+        reachedMin: pass.reachedMin,
+        zoom: zoomAnalysis,
+        settle,
+        image: summarizeImageWork(pageSamples, zoomEndMark),
+        longTasks: pageSamples.longTasks.filter((task) => task.t >= zoomEndMark),
+        supportsLongTask: pageSamples.supportsLongTask,
+      });
+    }
+    // Episode 3: zoom in and stop. The canvas then requests the 2048px originals
+    // ~330ms later and decodes them; this is the Z4 window.
+    await page.evaluate(() => window.__bench.resetSamples());
+    await page.evaluate((value) => window.__bench.setZoom(value), args.zoomMin);
+    await page.waitForTimeout(400);
+    if (cdp) await startTrace(cdp);
+    await page.evaluate(() => window.__bench.markPhase('bench-zoom-start'));
+    const inPass = await zoomInPass(page, { group: 'pinch', min: args.zoomMin, max: args.zoomMax });
+    await page.evaluate(() => window.__bench.markPhase('bench-zoom-end'));
+    await page.waitForTimeout(1200);
+    await page.evaluate(() => window.__bench.markPhase('bench-settle-end'));
+    const inTrace = cdp ? await stopTrace(cdp) : null;
+    const inSamples = await samplePage(page);
+    if (!cdp) {
+      result.groups.push({
+        group: 'in-settle',
+        frames: inPass.frames,
+        webkit: summarizeWebkitPhases(inSamples, { waitStopMs: 1200 }),
+        image: summarizeImageWork(
+          inSamples,
+          inSamples.phaseMarks.find((mark) => mark.name === 'bench-zoom-end')?.t ?? 0
+        ),
+      });
+    } else {
+      if (args.keepTrace) {
+        await writeFile(
+          path.join(runDir, `trace-run${index + 1}-in-settle.json.gz`),
+          gzipSync(inTrace)
+        );
+      }
+      const inEvents = JSON.parse(inTrace.toString('utf8'));
+      const inList = Array.isArray(inEvents) ? inEvents : inEvents.traceEvents;
+      const zoomEndMark = inSamples.phaseMarks.find((mark) => mark.name === 'bench-zoom-end')?.t ?? 0;
+      result.groups.push({
+        group: 'in-settle',
+        frames: inPass.frames,
+        reachedMax: inPass.reachedMax,
+        zoom: analyzeInteractionTrace(inList, {
+          windowStartName: 'bench-zoom-start',
+          windowEndName: 'bench-zoom-end',
+        }),
+        settle: findLongestTasks(inList, {
+          windowStartName: 'bench-zoom-end',
+          windowEndName: 'bench-settle-end',
+          limit: 6,
+        }),
+        renderWindow: summarizeRenderWindow(inSamples, zoomEndMark, zoomEndMark + 1200),
+        image: summarizeImageWork(inSamples, zoomEndMark),
+        longTasks: inSamples.longTasks.filter((task) => task.t >= zoomEndMark),
+        supportsLongTask: inSamples.supportsLongTask,
+      });
+    }
+    if (cdp) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => undefined);
+    result.ok = true;
+    result.consoleErrors = consoleErrors;
+    return result;
+  } finally {
+    await context.close().catch(() => undefined);
+  }
+}
+
+const JITTER_DELAYS = { '0': 0, '200': 200, '500': 500, '1000': 1000 };
+
+/** Intermittent-jank scenario: trigger, wait, then drag and record the worst task. */
+async function runJitterOnce({ browser, url, args, index, runDir }) {
+  const { context, page, consoleErrors } = await createPage(browser, args, url);
+  const result = { run: index + 1, ok: false, case: args.jitterCase };
+  const steps = args.steps;
+  try {
+    const dragNodeId = await page.evaluate(() => window.__bench.dragNodeId ?? null);
+    const caseName = args.jitterCase;
+    const delayKey = caseName.split('-').pop();
+    const delay = JITTER_DELAYS[delayKey] ?? 0;
+    const isCold = caseName === 'cold-first';
+    const isWarmNth = caseName === 'warm-nth';
+    const isBackToBack = caseName === 'back-to-back';
+    const isAfterZoom = caseName.startsWith('after-zoom');
+    const isAfterPan = caseName.startsWith('after-pan');
+
+    if (!isCold && !isWarmNth) {
+      // Warm the drag path once; only the cold-first case measures a cold drag.
+      await performDrag(page, { dragNodeId, steps: 20, stepPx: 4 });
+      await page.waitForTimeout(400);
+    }
+    if (isWarmNth) {
+      for (let warm = 0; warm < 5; warm += 1) {
+        await performDrag(page, { dragNodeId, steps: 20, stepPx: 4 });
+        await page.waitForTimeout(250);
+      }
+    }
+    if (isBackToBack) {
+      await performDrag(page, { dragNodeId, steps, stepPx: args.stepPx });
+      await page.waitForTimeout(30);
+    }
+
+    const hasCdp = args.engine === 'chromium';
+    const cdp = hasCdp ? await context.newCDPSession(page) : null;
+    if (cdp && args.throttle > 1) {
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: args.throttle });
+    }
+    await page.evaluate(() => window.__bench.resetSamples());
+    await page.evaluate(() => window.__bench.markPhase('measure-start'));
+    if (cdp) await startTrace(cdp);
+    if (isAfterZoom) {
+      // Zoom around the drag target so it stays on screen at 2x.
+      const focusRect = await page.evaluate((id) => window.__bench.getNodeRect(id), dragNodeId);
+      await page.mouse.move(
+        focusRect ? focusRect.x + focusRect.width / 2 : 800,
+        focusRect ? focusRect.y + focusRect.height / 2 : 520
+      );
+      await zoomInPass(page, { group: 'pinch', min: args.zoomMin, max: args.zoomMax });
+      await page.evaluate(() => window.__bench.markPhase('trigger-end'));
+      if (delay > 0) await page.waitForTimeout(delay);
+    } else if (isAfterPan) {
+      await panPass(page);
+      await page.evaluate(() => window.__bench.markPhase('trigger-end'));
+      if (delay > 0) await page.waitForTimeout(delay);
+    } else {
+      await page.evaluate(() => window.__bench.markPhase('trigger-end'));
+    }
+
+    // Drag with the mouse positioned on the node once the delay elapsed.
+    const rect = await page.evaluate((id) => window.__bench.getNodeRect(id), dragNodeId);
+    if (!rect) throw new Error('drag node not rendered');
+    const startX = rect.x + rect.width / 2;
+    const startY = rect.y + 10;
+    await page.evaluate(() => window.__bench.markPhase('drag-start'));
+    await page.evaluate(() => performance.mark('bench-drag-start'));
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    for (let step = 1; step <= steps; step += 1) {
+      const frame = page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(0))));
+      await page.mouse.move(startX + step * args.stepPx, startY);
+      await frame;
+    }
+    await page.mouse.up();
+    await page.evaluate(() => performance.mark('bench-drag-end'));
+    await page.evaluate(() => window.__bench.markPhase('drag-end'));
+    await page.waitForTimeout(150);
+    const traceBuffer = cdp ? await stopTrace(cdp) : null;
+    const pageSamples = await samplePage(page);
+    if (!cdp) {
+      result.ok = true;
+      result.webkit = summarizeWebkitPhases(pageSamples, { waitStopMs: 0 });
+      result.image = summarizeImageWork(
+        pageSamples,
+        pageSamples.phaseMarks.find((mark) => mark.name === 'drag-start')?.t ?? 0
+      );
+      result.supportsLongTask = pageSamples.supportsLongTask;
+      result.consoleErrors = consoleErrors;
+      return result;
+    }
+
+    if (args.keepTrace) {
+      await writeFile(
+        path.join(runDir, `trace-run${index + 1}-${caseName}.json.gz`),
+        gzipSync(traceBuffer)
+      );
+    }
+    const events = JSON.parse(traceBuffer.toString('utf8'));
+    const eventList = Array.isArray(events) ? events : events.traceEvents;
+    const tasks = findLongestTasks(eventList, {
+      windowStartName: 'bench-drag-start',
+      windowEndName: 'bench-drag-end',
+      limit: 5,
+    });
+    const analysis = analyzeTrace(eventList, { topCount: 8 });
+    const dragStartMark = pageSamples.phaseMarks.find((mark) => mark.name === 'drag-start')?.t ?? 0;
+    const triggerMark = pageSamples.phaseMarks.find((mark) => mark.name === 'trigger-end')?.t ?? 0;
+
+    result.ok = true;
+    result.triggerToDragMs = dragStartMark - triggerMark;
+    result.analysis = analysis;
+    result.tasks = tasks;
+    result.droppedFrames = analysis.droppedFrames;
+    result.image = summarizeImageWork(pageSamples, dragStartMark);
+    result.preDragImage = summarizeImageWork(
+      { imageSwaps: pageSamples.imageSwaps, decodeMs: [] },
+      triggerMark
+    );
+    result.longTasksDuringDrag = pageSamples.longTasks.filter(
+      (task) => task.t >= dragStartMark
+    );
+    result.supportsLongTask = pageSamples.supportsLongTask;
+    result.consoleErrors = consoleErrors;
+    return result;
+  } finally {
+    await context.close().catch(() => undefined);
+  }
+}
+
 function quantile(values, q) {
   if (!values || values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
@@ -548,6 +1056,142 @@ function formatTable(summary) {
   return lines.join('\n');
 }
 
+
+function collectZoomGroups(runs) {
+  const groups = new Map();
+  for (const run of runs) {
+    if (!run.ok || !run.groups) continue;
+    for (const group of run.groups) {
+      const list = groups.get(group.group) ?? [];
+      list.push(group);
+      groups.set(group.group, list);
+    }
+  }
+  return groups;
+}
+
+function summarizeZoomGroups(groups) {
+  const out = {};
+  for (const [name, list] of groups) {
+    const native = list.filter((entry) => entry.zoom);
+    const wk = list.filter((entry) => entry.webkit);
+    if (native.length > 0) {
+      out[name] = {
+        engine: 'chromium',
+        episodes: native.length,
+        frames: native.map((entry) => entry.frames),
+        totalP50: median(native.map((entry) => entry.zoom.totalMs.p50)),
+        totalP95: median(native.map((entry) => entry.zoom.totalMs.p95)),
+        totalMax: median(native.map((entry) => entry.zoom.totalMs.max)),
+        mainP50: median(native.map((entry) => entry.zoom.mainMs.p50)),
+        mainP95: median(native.map((entry) => entry.zoom.mainMs.p95)),
+        offMainRaster: median(native.map((entry) => entry.zoom.offMainMsPerFrame.raster)),
+        offMainComposite: median(native.map((entry) => entry.zoom.offMainMsPerFrame.compositor)),
+        droppedFrames: median(native.map((entry) => entry.zoom.droppedFrames)),
+        frameCount: median(native.map((entry) => entry.zoom.frameCount)),
+        intervalP50: median(native.map((entry) => entry.zoom.frameIntervalMs.p50)),
+        intervalP95: median(native.map((entry) => entry.zoom.frameIntervalMs.p95)),
+        settleLongestMs: median(native.map((entry) => entry.settle.longestTaskMs)),
+        settleTasks: native[0].settle.tasks,
+        swaps: median(native.map((entry) => entry.image.swaps)),
+        decodeCount: median(native.map((entry) => entry.image.decodeCount)),
+        decodeTotalMs: median(native.map((entry) => entry.image.decodeMs.total)),
+        decodeMaxMs: median(native.map((entry) => entry.image.decodeMs.max)),
+        decodeP95: median(native.map((entry) => entry.image.decodeMs.p95)),
+        longTaskMax: native[0].supportsLongTask
+          ? median(native.map((entry) => (entry.longTasks ?? []).reduce((max, task) => Math.max(max, task.duration), 0)))
+          : null,
+        spreadP50: native.length > 1
+          ? (Math.max(...native.map((entry) => entry.zoom.totalMs.p50))
+            - Math.min(...native.map((entry) => entry.zoom.totalMs.p50)))
+          / median(native.map((entry) => entry.zoom.totalMs.p50))
+          : 0,
+        categoryMsPerFrame: native[0].zoom.categoryMsPerFrame,
+        gridPerFrame: median(native.map((entry) => entry.renderWindow?.gridPerFrame ?? 0)),
+        rendersPerFrame: median(native.map((entry) => entry.renderWindow?.rendersPerFrame ?? 0)),
+        zoomComponents: native[0].renderWindow?.components ?? [],
+        runP50: native.map((entry) => Math.round(entry.zoom.totalMs.p50 * 100) / 100),
+      };
+    } else if (wk.length > 0) {
+      out[name] = {
+        engine: 'webkit',
+        episodes: wk.length,
+        totalP50: median(wk.map((entry) => entry.webkit.zoomIntervalMs.p50)),
+        totalP95: median(wk.map((entry) => entry.webkit.zoomIntervalMs.p95)),
+        droppedFrames: median(wk.map((entry) => entry.webkit.zoomDroppedFrames)),
+        frameCount: median(wk.map((entry) => entry.webkit.zoomFrames)),
+        settleLongestMs: median(wk.map((entry) => entry.webkit.longestTaskMs)),
+        swaps: median(wk.map((entry) => entry.image.swaps)),
+        decodeCount: median(wk.map((entry) => entry.image.decodeCount)),
+        decodeTotalMs: median(wk.map((entry) => entry.image.decodeMs.total)),
+        supportsLongTask: wk[0].webkit.supportsLongTask,
+        runP50: wk.map((entry) => Math.round(entry.webkit.zoomIntervalMs.p50 * 100) / 100),
+      };
+    }
+  }
+  return out;
+}
+
+function printZoomTable(summary) {
+  console.log(`scenario=zoom fixture=${summary.config.fixture} engine=${summary.config.engine} ` +
+    `probe=${summary.config.probe || 'none'} grid=${summary.config.grid}`);
+  console.log('group | frame total p50 | p95 | max | main-only p50 | off-main raster | dropped | frames | settle longest | swaps | decode total/max');
+  for (const [name, entry] of Object.entries(summary.groups)) {
+    console.log(`${name} | ${entry.totalP50.toFixed(2)} | ${entry.totalP95.toFixed(2)} | ` +
+      `${(entry.totalMax ?? 0).toFixed(2)} | ${(entry.mainP50 ?? 0).toFixed(2)} | ` +
+      `${(entry.offMainRaster ?? 0).toFixed(2)} | ${entry.droppedFrames} | ${entry.frameCount} | ` +
+      `${entry.settleLongestMs.toFixed(1)} | ${entry.swaps} | ${entry.decodeTotalMs.toFixed(0)}/${entry.decodeMaxMs.toFixed(0)}`);
+  }
+  for (const [name, entry] of Object.entries(summary.groups)) {
+    if (entry.settleTasks?.length) {
+      const worst = entry.settleTasks[0];
+      console.log(`\n${name} settle window worst task ${worst.ms.toFixed(1)}ms (${worst.name} +${worst.startMs.toFixed(0)}ms): ` +
+        worst.children.map((child) => `${child.name}=${child.ms.toFixed(2)}`).join(' '));
+    }
+  }
+}
+
+function summarizeJitterRuns(runs) {
+  const ok = runs.filter((run) => run.ok);
+  return {
+    case: runs[0]?.case ?? '',
+    runs: ok.length,
+    longestTaskMs: median(ok.map((run) => run.tasks?.longestTaskMs ?? run.webkit?.longestTaskMs ?? 0)),
+    longestTaskMsRuns: ok.map((run) => Math.round((run.tasks?.longestTaskMs ?? run.webkit?.longestTaskMs ?? 0) * 10) / 10),
+    worstRun: Math.max(...ok.map((run) => run.tasks?.longestTaskMs ?? run.webkit?.longestTaskMs ?? 0)),
+    droppedFrames: ok.map((run) => run.droppedFrames ?? run.webkit?.dragDroppedFrames ?? 0),
+    dragIntervalP50: median(ok.map((run) => run.analysis?.frameIntervalMs.p50 ?? run.webkit?.dragIntervalMs.p50 ?? 0)),
+    dragIntervalP95: median(ok.map((run) => run.analysis?.frameIntervalMs.p95 ?? run.webkit?.dragIntervalMs.p95 ?? 0)),
+    swapsDuringDrag: median(ok.map((run) => run.image?.swaps ?? 0)),
+    decodesDuringDrag: median(ok.map((run) => run.image?.decodeCount ?? 0)),
+    decodeTotalMs: median(ok.map((run) => run.image?.decodeMs.total ?? 0)),
+    triggerToDragMs: median(ok.map((run) => run.triggerToDragMs ?? 0)),
+    longTaskMax: ok[0]?.supportsLongTask
+      ? median(ok.map((run) => (run.longTasksDuringDrag ?? []).reduce((max, task) => Math.max(max, task.duration), 0)))
+      : null,
+    worstTasks: ok[0]?.tasks?.tasks ?? [],
+    gcMs: median(ok.map((run) => run.tasks?.gcMs ?? 0)),
+    decodeSpanMs: median(ok.map((run) => run.tasks?.decodeMs ?? 0)),
+  };
+}
+
+function printJitterTable(summary) {
+  const s = summary;
+  console.log(`scenario=jitter case=${s.config.jitterCase} fixture=${s.config.fixture} engine=${s.config.engine}`);
+  console.log(`longest drag task p50 ${s.medians.longestTaskMs.toFixed(1)}ms ` +
+    `(runs ${s.medians.longestTaskMsRuns.join(' / ')}), frame p50 ${s.medians.dragIntervalP50.toFixed(2)} / ` +
+    `p95 ${s.medians.dragIntervalP95.toFixed(2)}, dropped ${s.medians.droppedFrames.join('/')}, ` +
+    `swaps during drag ${s.medians.swapsDuringDrag}, decodes ${s.medians.decodesDuringDrag} ` +
+    `(${s.medians.decodeTotalMs.toFixed(0)}ms), longtask ${s.medians.longTaskMax ?? 'n/a'}`);
+  for (const task of s.medians.worstTasks.slice(0, 4)) {
+    console.log(`  ${task.ms.toFixed(1)}ms @+${task.startMs.toFixed(0)}ms ${task.name}: ` +
+      task.children.map((child) => `${child.name}=${child.ms.toFixed(2)}`).join(' '));
+    if (task.functions.length > 0) {
+      console.log(`    functions: ${task.functions.map((fn) => `${fn.name}=${fn.ms.toFixed(2)}ms`).join(' ')}`);
+    }
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const assetDir = path.join(reportsDir, 'assets');
@@ -557,12 +1201,13 @@ async function main() {
   if (args.rebuild) {
     process.env.BENCH_OUT_DIR = buildDir;
     process.env.BENCH_PROFILE_REACT = args.profileReact ? '1' : '0';
+    process.env.BENCH_PROBES = args.probe;
     await buildBench(buildDir);
   }
 
   const port = await getFreePort();
   const server = await startStaticServer(buildDir, assetDir, port);
-  const chromiumPath = resolveChromium();
+  const chromiumPath = args.engine === 'chromium' ? resolveChromium() : 'webkit';
   const launchArgs = [
     '--disable-dev-shm-usage',
     '--no-first-run',
@@ -574,21 +1219,65 @@ async function main() {
   // Headless by default: a measurement must not depend on window focus or
   // occlusion. --headed runs against the GPU compositor instead of SwiftShader.
   const displayMode = args.headless ? 'headless' : 'headed';
-  const browser = await chromium.launch({
-    executablePath: chromiumPath,
-    headless: args.headless,
-    args: launchArgs,
-  });
+  // Headless defaults to SwiftShader; --use-angle=vulkan picks up the real GPU.
+  const GPU_FLAG_SETS = {
+    auto: ['--use-angle=vulkan'],
+    vulkan: ['--use-angle=vulkan'],
+    gl: ['--use-angle=gl'],
+    off: ['--disable-gpu'],
+  };
+  const gpuArgs = args.gpu === 'off'
+    ? GPU_FLAG_SETS.off
+    : [
+      ...(GPU_FLAG_SETS[args.gpu] ?? GPU_FLAG_SETS.auto),
+      '--enable-gpu-rasterization',
+      '--ignore-gpu-blocklist',
+      '--enable-zero-copy',
+    ];
+  let browser;
+  let gpuRenderer = null;
+  if (args.engine === 'webkit') {
+    try {
+      browser = await webkit.launch({ headless: true });
+    } catch (error) {
+      const missing = /lib[a-z0-9.+-]+\.so[.0-9]*/.exec(String(error.message));
+      throw new Error(
+        'webkit is unavailable on this host: '
+        + (missing ? `missing ${missing[0]}; ` : '')
+        + 'install the Playwright host dependencies (libevent-2.1-7t64, libavif16, libmanette-0.2-0 '
+        + 'on Debian/Ubuntu) and retry. Chromium results are unaffected.'
+      );
+    }
+  } else {
+    browser = await chromium.launch({
+      executablePath: chromiumPath,
+      headless: args.headless,
+      args: [...launchArgs, ...gpuArgs],
+    });
+    const probePage = await browser.newPage();
+    gpuRenderer = await probePage.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl');
+      if (!gl) return 'no-webgl';
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : 'no-debug-renderer-info';
+    }).catch((error) => `probe-failed: ${error.message}`);
+    await probePage.close();
+  }
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const label = [
-    args.fixture,
+    args.scenario === 'drag' ? args.fixture : `${args.scenario}-${args.fixture}`,
+    args.scenario === 'jitter' ? args.jitterCase : '',
+    args.scenario === 'zoom' && args.zoomGroup !== 'both' ? `zoom-${args.zoomGroup}` : '',
     `t${args.throttle}`,
     args.floor ? 'floor' : 'real',
-    args.drag,
+    args.scenario === 'drag' ? args.drag : '',
     args.routing,
     args.css ? `css-${args.css}` : '',
+    args.probe ? `probe-${args.probe.replace(/,/g, '+')}` : '',
     args.profileReact ? 'profiling' : '',
+    args.engine === 'webkit' ? 'webkit' : '',
   ].filter(Boolean).join('-');
   const runDir = path.join(args.out, `${label}-${stamp}`);
   await mkdir(runDir, { recursive: true });
@@ -597,17 +1286,27 @@ async function main() {
     `&routing=${encodeURIComponent(args.routing)}` +
     `&floor=${args.floor ? 1 : 0}` +
     (args.css ? `&css=${encodeURIComponent(args.css)}` : '') +
+    (args.probe ? `&probe=${encodeURIComponent(args.probe)}` : '') +
+    (args.scenario === 'zoom' ? '&grid=1' : '') +
     (args.profileReact ? '&profiler=1' : '');
 
   const runs = [];
   try {
+    const scenarioRunner = args.scenario === 'zoom'
+      ? runZoomOnce
+      : args.scenario === 'jitter'
+        ? runJitterOnce
+        : runOnce;
+
     // Warm the HTTP/browser image cache once so run 1 is not the only cold load.
-    await runOnce({ browser, url, args: { ...args, steps: 8 }, index: 99, runDir })
-      .catch((error) => { console.warn('warmup failed:', error.message); });
+    if (args.scenario === 'drag') {
+      await runOnce({ browser, url, args: { ...args, steps: 8 }, index: 99, runDir })
+        .catch((error) => { console.warn('warmup failed:', error.message); });
+    }
 
     for (let index = 0; index < args.runs; index += 1) {
       try {
-        const result = await runOnce({ browser, url, args, index, runDir });
+        const result = await scenarioRunner({ browser, url, args, index, runDir });
         runs.push(result);
         process.stderr.write(`run ${index + 1}/${args.runs} done\n`);
       } catch (error) {
@@ -620,7 +1319,64 @@ async function main() {
     await new Promise((resolve) => server.close(resolve));
   }
 
-  const successful = runs.filter((run) => run.ok && run.analysis);
+  const successfulRuns = runs.filter((run) => run.ok);
+  if (successfulRuns.length === 0) {
+    throw new Error('all runs failed');
+  }
+  if (args.scenario === 'zoom') {
+    const groups = summarizeZoomGroups(collectZoomGroups(runs));
+    const summary = {
+      config: {
+        fixture: args.fixture,
+        scenario: 'zoom',
+        throttle: args.throttle,
+        zoomMin: args.zoomMin,
+        zoomMax: args.zoomMax,
+        probe: args.probe,
+        css: args.css,
+        grid: true,
+        engine: args.engine,
+        gpu: args.gpu,
+        gpuRenderer,
+        display: displayMode,
+        deviceScaleFactor: 2,
+      },
+      runs,
+      groups,
+      createdAt: new Date().toISOString(),
+    };
+    await writeFile(path.join(runDir, 'summary.json'), JSON.stringify(summary, null, 2));
+    printZoomTable(summary);
+    console.log(`\noutput: ${path.relative(repoRoot, runDir)}/summary.json`);
+    return;
+  }
+
+  if (args.scenario === 'jitter') {
+    const summary = {
+      config: {
+        fixture: args.fixture,
+        scenario: 'jitter',
+        jitterCase: args.jitterCase,
+        throttle: args.throttle,
+        steps: args.steps,
+        probe: args.probe,
+        css: args.css,
+        engine: args.engine,
+        gpu: args.gpu,
+        gpuRenderer,
+        display: displayMode,
+      },
+      runs,
+      medians: summarizeJitterRuns(runs),
+      createdAt: new Date().toISOString(),
+    };
+    await writeFile(path.join(runDir, 'summary.json'), JSON.stringify(summary, null, 2));
+    printJitterTable(summary);
+    console.log(`\noutput: ${path.relative(repoRoot, runDir)}/summary.json`);
+    return;
+  }
+
+  const successful = successfulRuns.filter((run) => run.analysis);
   if (successful.length === 0) {
     throw new Error('all runs failed');
   }
@@ -636,6 +1392,8 @@ async function main() {
       stepPx: args.stepPx,
       chromium: path.basename(chromiumPath),
       display: displayMode,
+      engine: args.engine,
+      probe: args.probe,
     },
     runs,
     medians: {

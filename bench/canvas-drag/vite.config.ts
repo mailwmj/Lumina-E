@@ -12,6 +12,8 @@ const stub = (name: string) => path.join(benchDir, 'stubs', name);
 // <Profiler onRender> actually fires; it is slower, so it never feeds the
 // headline numbers.
 const profilingReact = process.env.BENCH_PROFILE_REACT === '1';
+// Source-level A/B probes for the zoom attribution (bench build only).
+const probes = new Set((process.env.BENCH_PROBES ?? '').split(',').filter(Boolean));
 
 /**
  * Replace Canvas.tsx's './nodes' and './edges' imports with bench-only wrappers
@@ -36,7 +38,16 @@ function instrumentPlugin(): Plugin {
       if (source === '@/features/canvas-agent/hooks/CanvasExternalAgentBridge') {
         return path.join(overlays, 'agentBridge.tsx');
       }
+      if (probes.has('no-grid') && source === './ui/CanvasGridBackground') {
+        return path.join(benchDir, 'overrides/noGridBackground.tsx');
+      }
       return null;
+    },
+    transform(code, id) {
+      if (!probes.has('no-visible-only')) return null;
+      if (id.split('?')[0] !== path.join(repoRoot, 'src/features/canvas/Canvas.tsx')) return null;
+      const next = code.replace(/\n(\s*)onlyRenderVisibleElements\n/, '\n$1onlyRenderVisibleElements={false}\n');
+      return next === code ? null : { code: next, map: null };
     },
   };
 }

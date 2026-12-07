@@ -472,3 +472,219 @@ export async function loadTrace(filePath) {
   const parsed = JSON.parse(text);
   return Array.isArray(parsed) ? parsed : parsed.traceEvents ?? parsed;
 }
+
+/**
+ * Zoom/interaction-window analysis: the per-frame total counts the main thread
+ * *and* off-main raster/compositor work, because zooming is dominated by
+ * re-rasterising content rather than by script.
+ */
+export function analyzeInteractionTrace(rawEvents, options = {}) {
+  const windowStartName = options.windowStartName ?? 'bench-zoom-start';
+  const windowEndName = options.windowEndName ?? 'bench-zoom-end';
+
+  const spans = buildSpans(rawEvents);
+  const main = pickMainThread(spans);
+  if (!main) throw new Error('trace has no renderer main thread (no FunctionCall events)');
+
+  const starts = spans.filter((span) => span.name === windowStartName).sort((a, b) => a.ts - b.ts);
+  const ends = spans.filter((span) => span.name === windowEndName).sort((a, b) => b.ts - a.ts);
+  if (starts.length === 0 || ends.length === 0) throw new Error('trace is missing interaction marks');
+  const windowStart = starts[0].ts;
+  const windowEnd = ends[0].ts + (ends[0].dur ?? 0);
+  const windowMs = (windowEnd - windowStart) / 1000;
+
+  const marker = pickFrameMarkers(spans, windowStart, windowEnd);
+  const frames = marker ? buildFrameBuckets(marker.timestamps, windowStart, windowEnd) : [];
+  const frameCount = Math.max(1, frames.length);
+
+  const mainSpans = spans
+    .filter((span) => span.pid === main.pid && span.tid === main.tid && span.dur > 0)
+    .map((span) => {
+      const start = Math.max(span.ts, windowStart);
+      const end = Math.min(span.ts + span.dur, windowEnd);
+      if (end <= start) return null;
+      return {
+        ...span,
+        ts: start,
+        dur: end - start,
+        category: CATEGORY_BY_NAME.get(span.name) ?? 'other',
+      };
+    })
+    .filter(Boolean);
+
+  // Innermost attribution again, but keep every category as part of the total.
+  const events = [];
+  for (const span of mainSpans) {
+    events.push({ t: span.ts, kind: 'start', span });
+    events.push({ t: span.ts + span.dur, kind: 'end', span });
+  }
+  events.sort((a, b) => a.t - b.t || (a.kind === 'end' ? -1 : 1));
+
+  const categoryMs = {
+    script: 0, style: 0, layout: 0, paint: 0, composite: 0, input: 0, other: 0,
+  };
+  const frameMainMs = new Array(frames.length).fill(0);
+  const active = [];
+  let cursor = events.length > 0 ? events[0].t : 0;
+  for (const event of events) {
+    if (event.t > cursor && active.length > 0) {
+      const top = active[active.length - 1];
+      const dtMs = (event.t - cursor) / 1000;
+      categoryMs[top.category] += dtMs;
+      const frameIndex = frames.length > 0 ? frameIndexFor(frames, cursor) : -1;
+      if (frameIndex >= 0 && frameIndex < frameMainMs.length) frameMainMs[frameIndex] += dtMs;
+    }
+    cursor = Math.max(cursor, event.t);
+    if (event.kind === 'start') active.push(event.span);
+    else {
+      const index = active.lastIndexOf(event.span);
+      if (index >= 0) active.splice(index, 1);
+    }
+  }
+
+  // Off-main raster/compositor per frame.
+  const frameOffMs = new Array(frames.length).fill(0);
+  const offMainMs = { raster: 0, compositor: 0 };
+  for (const span of spans) {
+    if (span.pid === main.pid && span.tid === main.tid) continue;
+    const start = Math.max(span.ts, windowStart);
+    const end = Math.min(span.ts + span.dur, windowEnd);
+    if (end <= start) continue;
+    const group = OFF_MAIN_GROUPS.raster.has(span.name)
+      ? 'raster'
+      : OFF_MAIN_GROUPS.compositor.has(span.name)
+        ? 'compositor'
+        : null;
+    if (!group) continue;
+    const ms = (end - start) / 1000;
+    offMainMs[group] += ms;
+    const frameIndex = frames.length > 0 ? frameIndexFor(frames, start) : -1;
+    if (frameIndex >= 0 && frameIndex < frameOffMs.length) frameOffMs[frameIndex] += ms;
+  }
+
+  const totalPerFrame = frameMainMs.map((mainMs, index) => mainMs + frameOffMs[index]);
+  const intervalList = frames.map((frame) => frame.intervalMs);
+
+  return {
+    windowMs,
+    frameCount: frames.length,
+    frameMarker: marker ? { key: marker.key, name: marker.name, medianDeltaMs: marker.medianDelta } : null,
+    totalMs: {
+      p50: quantile(totalPerFrame, 0.5),
+      p95: quantile(totalPerFrame, 0.95),
+      mean: totalPerFrame.length > 0
+        ? totalPerFrame.reduce((sum, value) => sum + value, 0) / totalPerFrame.length
+        : 0,
+      max: totalPerFrame.length > 0 ? Math.max(...totalPerFrame) : 0,
+    },
+    mainMs: {
+      p50: quantile(frameMainMs, 0.5),
+      p95: quantile(frameMainMs, 0.95),
+    },
+    offMainMsPerFrame: {
+      raster: offMainMs.raster / frameCount,
+      compositor: offMainMs.compositor / frameCount,
+    },
+    categoryMsPerFrame: Object.fromEntries(
+      Object.entries(categoryMs).map(([key, value]) => [key, value / frameCount])
+    ),
+    frameIntervalMs: {
+      p50: quantile(intervalList, 0.5),
+      p95: quantile(intervalList, 0.95),
+    },
+    droppedFrames: intervalList.filter((interval) => interval > 20).length,
+    totalPerFrame,
+  };
+}
+
+/**
+ * Longest main-thread tasks inside a window, with the spans/functions that
+ * account for most of their time. Used for the intermittent-jank scenario.
+ */
+export function findLongestTasks(rawEvents, options = {}) {
+  const windowStartName = options.windowStartName ?? 'bench-drag-start';
+  const windowEndName = options.windowEndName ?? 'bench-drag-end';
+  const limit = options.limit ?? 5;
+
+  const spans = buildSpans(rawEvents);
+  const main = pickMainThread(spans);
+  if (!main) throw new Error('trace has no renderer main thread');
+  const starts = spans.filter((span) => span.name === windowStartName).sort((a, b) => a.ts - b.ts);
+  const ends = spans.filter((span) => span.name === windowEndName).sort((a, b) => b.ts - a.ts);
+  if (starts.length === 0 || ends.length === 0) throw new Error('trace is missing window marks');
+  const windowStart = starts[0].ts;
+  const windowEnd = ends[0].ts;
+
+  const mainSpans = spans
+    .filter((span) => span.pid === main.pid && span.tid === main.tid && span.dur > 0)
+    .map((span) => ({
+      ...span,
+      end: span.ts + span.dur,
+      category: CATEGORY_BY_NAME.get(span.name) ?? 'other',
+    }))
+    .filter((span) => span.end > windowStart && span.ts < windowEnd)
+    .sort((a, b) => a.ts - b.ts || b.end - a.end);
+
+  // Top-level tasks: spans whose parent is not a main-thread span.
+  const roots = [];
+  const stack = [];
+  for (const span of mainSpans) {
+    while (stack.length > 0 && stack[stack.length - 1].end <= span.ts) stack.pop();
+    if (stack.length === 0) {
+      roots.push(span);
+    } else {
+      const parent = stack[stack.length - 1];
+      (parent.children ??= []).push(span);
+    }
+    stack.push(span);
+  }
+
+  const describe = (root) => {
+    const children = [...(root.children ?? [])]
+      .sort((a, b) => b.dur - a.dur)
+      .slice(0, 6)
+      .map((child) => ({ name: child.name, category: child.category, ms: child.dur / 1000 }));
+    const functions = [];
+    for (const child of root.children ?? []) {
+      if (child.name !== 'FunctionCall' && child.name !== 'EvaluateScript') continue;
+      const data = child.args?.data ?? {};
+      functions.push({
+        name: data.functionName || '(anonymous)',
+        url: data.url ? String(data.url).replace(/^.*\//, '') : '',
+        line: typeof data.lineNumber === 'number' ? data.lineNumber + 1 : 0,
+        ms: child.dur / 1000,
+      });
+    }
+    functions.sort((a, b) => b.ms - a.ms);
+    return {
+      name: root.name,
+      category: root.category,
+      startMs: (root.ts - windowStart) / 1000,
+      ms: Math.min(root.dur, windowEnd - root.ts) / 1000,
+      children,
+      functions: functions.slice(0, 5),
+    };
+  };
+
+  const tasks = roots
+    .filter((root) => root.ts < windowEnd && root.ts + root.dur > windowStart)
+    .map(describe)
+    .sort((a, b) => b.ms - a.ms);
+
+  // GC / decode anywhere in the window (attribution hints for jank).
+  const gc = spans
+    .filter((span) => /GC|MinorGC|MajorGC/.test(span.name) && span.ts < windowEnd && span.ts + span.dur > windowStart)
+    .reduce((sum, span) => sum + Math.min(span.dur, windowEnd - windowStart) / 1000, 0);
+  const decode = spans
+    .filter((span) => /DecodeImage|ImageDecodeTask|SoftwareImageDecode|DrawImage/.test(span.name)
+      && span.ts < windowEnd && span.ts + span.dur > windowStart)
+    .reduce((sum, span) => sum + Math.min(span.dur, windowEnd - windowStart) / 1000, 0);
+
+  return {
+    windowMs: (windowEnd - windowStart) / 1000,
+    longestTaskMs: tasks[0]?.ms ?? 0,
+    tasks: tasks.slice(0, limit),
+    gcMs: gc,
+    decodeMs: decode,
+  };
+}

@@ -17,10 +17,12 @@ import { Canvas } from '@/features/canvas/Canvas';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useProjectStore } from '@/stores/projectStore';
 import { useSettingsStore, type CanvasEdgeRoutingMode } from '@/stores/settingsStore';
+import { useCanvasImageQualityStore } from '@/features/canvas/application/canvasImageQualityStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { installBenchApi, type ProfileRecord } from './benchApi';
 import { buildFixture, type BenchFixtureId } from './fixtures';
 import { FloorFlow } from './floor/flow';
+import { BenchFlowControls } from './BenchFlowControls';
 
 const PROJECT_ID = 'bench-canvas';
 
@@ -30,6 +32,9 @@ const routingMode = (params.get('routing') ?? 'spline') as CanvasEdgeRoutingMode
 const floorEnabled = params.get('floor') === '1';
 const profilerEnabled = params.get('profiler') === '1';
 const cssOverrides = (params.get('css') ?? '').split(',').filter(Boolean);
+const probes = new Set((params.get('probe') ?? '').split(',').filter(Boolean));
+// snapToGrid is what makes Canvas render CanvasGridBackground (the user's screenshot).
+const gridEnabled = params.get('grid') === '1';
 
 const CSS_RULES: Record<string, string> = {
   // H4 probe: stop the infinite dash animation on highlighted edges.
@@ -39,6 +44,8 @@ const CSS_RULES: Record<string, string> = {
   'no-blur': '* { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }',
   // H8 probe: force a compositor layer hint on nodes.
   'will-change': '.react-flow__node { will-change: transform; }',
+  // Z2 probe: bitmap-scale the whole viewport while zooming.
+  'viewport-will-change': '.react-flow__viewport { will-change: transform; }',
 };
 
 function applyCssOverrides(): void {
@@ -50,6 +57,39 @@ function applyCssOverrides(): void {
 }
 
 const fixture = buildFixture(fixtureId);
+
+/**
+ * Z4 probe: never request the 2048px originals, so zoom start/end cannot swap
+ * image sources or decode during a following drag.
+ */
+/**
+ * Probe `originals`: pretend every image node is focused, so the canvas shows the
+ * 2048px originals instead of the 512px previews (a real project that is zoomed
+ * in keeps originals on screen).
+ */
+function forceOriginalImages(): void {
+  const store = useCanvasImageQualityStore;
+  store.setState({
+    setRequestedOriginalNodes: () => {
+      const ids = useCanvasStore
+        .getState()
+        .nodes.filter((node) => typeof node.data?.imageUrl === 'string')
+        .map((node) => node.id);
+      store.setState({ requestedOriginalNodeIds: ids });
+    },
+  });
+}
+
+function disableOriginalImageRequests(): void {
+  useCanvasImageQualityStore.setState({
+    setRequestedOriginalNodes: () => undefined,
+    retainVisibleOriginalNodes: () => undefined,
+    clearRetainedOriginalNodes: () => undefined,
+    retainOriginalNode: () => undefined,
+    setFocusedNodeId: () => undefined,
+    setOriginalImageMode: () => undefined,
+  });
+}
 
 /** Wraps the store's node-change action so the harness can time H6 directly. */
 function instrumentStoreChanges(): void {
@@ -68,7 +108,7 @@ function instrumentStoreChanges(): void {
 function seedStores(): void {
   useSettingsStore.setState({
     canvasEdgeRoutingMode: routingMode,
-    snapToGridEnabled: false,
+    snapToGridEnabled: gridEnabled,
     useUploadFilenameAsNodeTitle: false,
   });
   useThemeStore.getState().setTheme('dark');
@@ -108,6 +148,14 @@ function CanvasBench() {
       getEdges: () => useCanvasStore.getState().edges,
     });
     profileRef.current = api.profile;
+    api.getSettings = () => {
+      const settings = useSettingsStore.getState();
+      return {
+        snapToGridEnabled: settings.snapToGridEnabled,
+        snapGridSize: settings.snapGridSize,
+        canvasEdgeRoutingMode: settings.canvasEdgeRoutingMode,
+      };
+    };
     // Snapshot updates are what drive canvas re-renders; count them per frame.
     let previousNodes = useCanvasStore.getState().nodes;
     const unsubscribe = useCanvasStore.subscribe((state) => {
@@ -150,6 +198,7 @@ function CanvasBench() {
     <ReactFlowProvider>
       <div style={{ width: '100vw', height: '100vh', position: 'relative' }}>
         <Canvas />
+        <BenchFlowControls />
       </div>
     </ReactFlowProvider>
   );
@@ -183,6 +232,8 @@ async function start(): Promise<void> {
   }
   await i18n.changeLanguage('zh');
   seedStores();
+  if (probes.has('no-image-swap')) disableOriginalImageRequests();
+  if (probes.has('originals')) forceOriginalImages();
   instrumentStoreChanges();
   const container = document.getElementById('root');
   if (!container) throw new Error('missing #root');
