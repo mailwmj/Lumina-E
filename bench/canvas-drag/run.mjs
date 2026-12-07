@@ -56,6 +56,7 @@ function parseArgs(argv) {
     probe: '',
     engine: 'chromium',
     gpu: 'auto',
+    grid: false,
     out: reportsDir,
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -82,6 +83,7 @@ function parseArgs(argv) {
       case '--probe': args.probe = next(); break;
       case '--engine': args.engine = next(); break;
       case '--gpu': args.gpu = next(); break;
+      case '--grid': args.grid = true; break;
       case '--out': args.out = path.resolve(repoRoot, next()); break;
       case '--headed': args.headless = false; break;
       case '--headless': args.headless = true; break;
@@ -91,8 +93,8 @@ function parseArgs(argv) {
       default: throw new Error(`unknown argument: ${arg}`);
     }
   }
-  if (args.drag !== 'single' && args.drag !== 'marquee10') {
-    throw new Error(`--drag must be single or marquee10 (got ${args.drag})`);
+  if (args.drag !== 'single' && args.drag !== 'marquee10' && args.drag !== 'edge-autopan') {
+    throw new Error(`--drag must be single, marquee10 or edge-autopan (got ${args.drag})`);
   }
   if (!['drag', 'zoom', 'jitter'].includes(args.scenario)) {
     throw new Error(`--scenario must be drag, zoom or jitter (got ${args.scenario})`);
@@ -363,6 +365,31 @@ async function performDrag(page, { dragNodeId, steps, stepPx }) {
     // display frame (awaiting after the move costs two frames per step).
     const frame = page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(0))));
     await page.mouse.move(startX + step * stepPx, startY);
+    await frame;
+  }
+  await page.mouse.up();
+}
+
+async function performEdgeAutoPanDrag(page, { dragNodeId, steps }) {
+  const rectBefore = await page.evaluate((id) => window.__bench.getNodeRect(id), dragNodeId);
+  if (!rectBefore) throw new Error('drag node has no on-screen rect');
+  const startX = rectBefore.x + rectBefore.width / 2;
+  const startY = rectBefore.y + 10;
+  const edgeX = 1585;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  const rampSteps = 8;
+  for (let step = 1; step <= rampSteps; step += 1) {
+    const frame = page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(0))));
+    const x = startX + ((edgeX - startX) * step) / rampSteps;
+    await page.mouse.move(x, startY);
+    await frame;
+  }
+  for (let step = 1; step <= steps; step += 1) {
+    const frame = page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(0))));
+    // Small 1px oscillation near the viewport edge keeps pointer events active
+    // while React Flow's autoPan loop pans the viewport every frame.
+    await page.mouse.move(edgeX + (step % 2), startY);
     await frame;
   }
   await page.mouse.up();
@@ -651,8 +678,13 @@ async function runOnce({ browser, url, args, index, runDir }) {
     });
 
     const positionsBefore = await page.evaluate(() => window.__bench.getPositions());
+    const viewportBefore = await page.evaluate(() => window.__bench.getViewport());
     await page.evaluate(() => performance.mark('bench-drag-start'));
-    await performDrag(page, { dragNodeId, steps: args.steps, stepPx: args.stepPx });
+    if (args.drag === 'edge-autopan') {
+      await performEdgeAutoPanDrag(page, { dragNodeId, steps: args.steps });
+    } else {
+      await performDrag(page, { dragNodeId, steps: args.steps, stepPx: args.stepPx });
+    }
     await page.evaluate(() => performance.mark('bench-drag-end'));
     const pageSamples = await page.evaluate(() => ({
       inputLatency: window.__bench.inputLatency.slice(),
@@ -675,6 +707,7 @@ async function runOnce({ browser, url, args, index, runDir }) {
     const traceBuffer = await readCdpStream(cdp, stream);
 
     const positionsAfter = await page.evaluate(() => window.__bench.getPositions());
+    const viewportAfter = await page.evaluate(() => window.__bench.getViewport());
     const movedIds = Object.keys(positionsBefore).filter((id) => {
       const before = positionsBefore[id];
       const after = positionsAfter[id];
@@ -682,6 +715,9 @@ async function runOnce({ browser, url, args, index, runDir }) {
     });
     if (!movedIds.includes(dragNodeId)) {
       throw new Error(`drag did not move ${dragNodeId}`);
+    }
+    if (args.drag === 'edge-autopan' && Math.abs(viewportAfter.x - viewportBefore.x) < 10) {
+      throw new Error(`edge-autopan did not pan viewport (dx=${viewportAfter.x - viewportBefore.x})`);
     }
 
     const profile = args.profileReact
@@ -702,16 +738,32 @@ async function runOnce({ browser, url, args, index, runDir }) {
     }
 
     const events = JSON.parse(traceBuffer.toString('utf8'));
-    const analysis = analyzeTrace(Array.isArray(events) ? events : events.traceEvents, {
+    const eventList = Array.isArray(events) ? events : events.traceEvents;
+    const analysis = analyzeTrace(eventList, {
       topCount: 15,
+    });
+    const interactionAnalysis = analyzeInteractionTrace(eventList, {
+      windowStartName: 'bench-drag-start',
+      windowEndName: 'bench-drag-end',
     });
 
     result.ok = true;
     result.movedNodeCount = movedIds.length;
+    result.viewportDelta = {
+      x: viewportAfter.x - viewportBefore.x,
+      y: viewportAfter.y - viewportBefore.y,
+    };
     result.selectedNodeCount = await page
       .evaluate(() => window.__bench.getSelectedNodeIds().length)
       .catch(() => 0);
     result.analysis = analysis;
+    result.interaction = {
+      totalMs: interactionAnalysis.totalMs,
+      mainMs: interactionAnalysis.mainMs,
+      offMainMsPerFrame: interactionAnalysis.offMainMsPerFrame,
+      droppedFrames: interactionAnalysis.droppedFrames,
+      frameCount: interactionAnalysis.frameCount,
+    };
     result.inputLatencyMs = inputLatency;
     result.pageRecords = summarizePageRecords(pageSamples);
     const storeChange = [...pageSamples.storeChangeMs].sort((a, b) => a - b);
@@ -1287,7 +1339,7 @@ async function main() {
     `&floor=${args.floor ? 1 : 0}` +
     (args.css ? `&css=${encodeURIComponent(args.css)}` : '') +
     (args.probe ? `&probe=${encodeURIComponent(args.probe)}` : '') +
-    (args.scenario === 'zoom' ? '&grid=1' : '') +
+    (args.scenario === 'zoom' || args.grid ? '&grid=1' : '') +
     (args.profileReact ? '&profiler=1' : '');
 
   const runs = [];
@@ -1399,6 +1451,10 @@ async function main() {
     medians: {
       frameMsP50: median(successful.map((run) => run.analysis.inputFrameMs.p50)),
       frameMsP95: median(successful.map((run) => run.analysis.inputFrameMs.p95)),
+      interactionTotalP50: median(successful.map((run) => run.interaction?.totalMs.p50 ?? 0)),
+      interactionTotalP95: median(successful.map((run) => run.interaction?.totalMs.p95 ?? 0)),
+      interactionMainP50: median(successful.map((run) => run.interaction?.mainMs.p50 ?? 0)),
+      interactionMainP95: median(successful.map((run) => run.interaction?.mainMs.p95 ?? 0)),
       allFrameMsP50: median(successful.map((run) => run.analysis.steadyFrameMs.p50)),
       inputFrameCount: median(successful.map((run) => run.analysis.inputFrameMs.count)),
       firstFrameMs: median(successful.map((run) => run.analysis.firstFrameMs)),
@@ -1462,6 +1518,9 @@ async function main() {
     `(p50 ${firstRun.storeChangeMs.p50.toFixed(2)}, p95 ${firstRun.storeChangeMs.p95.toFixed(2)}, n=${firstRun.storeChangeMs.count})`);
   console.log(`off-main raster ${firstRun.analysis.offMainMsPerFrame.raster.toFixed(2)} ms/frame, ` +
     `compositor ${firstRun.analysis.offMainMsPerFrame.compositor.toFixed(2)} ms/frame`);
+  console.log(`main+raster total p50 ${summary.medians.interactionTotalP50.toFixed(2)} ms, ` +
+    `p95 ${summary.medians.interactionTotalP95.toFixed(2)} ms ` +
+    `(main p50 ${summary.medians.interactionMainP50.toFixed(2)} / p95 ${summary.medians.interactionMainP95.toFixed(2)})`);
   void frameCount;
 }
 

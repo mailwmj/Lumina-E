@@ -469,6 +469,34 @@ describe('canvas store measurement history', () => {
     expect(useCanvasStore.getState().redo()).toBe(true);
     expect(useCanvasStore.getState().nodes[0].measured).toEqual({ width: 320, height: 240 });
   });
+
+  it('clears selectedNodeId and activeToolDialog when the referenced node is removed', () => {
+    const first = createNode(CANVAS_NODE_TYPES.upload, 'node-a');
+    const second = createNode(CANVAS_NODE_TYPES.upload, 'node-b');
+    useCanvasStore.getState().setCanvasData([first, second], []);
+    useCanvasStore.getState().setSelectedNode(first.id);
+    useCanvasStore.getState().openToolDialog({ toolType: 'crop', nodeId: first.id });
+
+    // Removing an unrelated node preserves both selection and tool dialog.
+    useCanvasStore.getState().onNodesChange([{ id: second.id, type: 'remove' }]);
+    expect(useCanvasStore.getState().selectedNodeId).toBe(first.id);
+    expect(useCanvasStore.getState().activeToolDialog).toEqual({ toolType: 'crop', nodeId: first.id });
+
+    // Moving the selected node preserves selection and tool dialog.
+    useCanvasStore.getState().onNodesChange([{
+      id: first.id,
+      type: 'position',
+      position: { x: 120, y: 80 },
+      dragging: true,
+    }]);
+    expect(useCanvasStore.getState().selectedNodeId).toBe(first.id);
+    expect(useCanvasStore.getState().activeToolDialog).toEqual({ toolType: 'crop', nodeId: first.id });
+
+    // Removing the referenced node clears both selection and tool dialog.
+    useCanvasStore.getState().onNodesChange([{ id: first.id, type: 'remove' }]);
+    expect(useCanvasStore.getState().selectedNodeId).toBeNull();
+    expect(useCanvasStore.getState().activeToolDialog).toBeNull();
+  });
 });
 
 describe('new text generation node defaults', () => {

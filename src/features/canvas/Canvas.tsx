@@ -121,6 +121,7 @@ import { ImageViewerModal } from './ui/ImageViewerModal';
 import { NodeContextMenu } from './ui/NodeContextMenu';
 import { resolveCanvasConnectionRadius } from './application/connectionSnap';
 import { useCanvasImagePreviewBackfill } from './hooks/useCanvasImagePreviewBackfill';
+import { useCanvasInteractionClass } from './hooks/useCanvasInteractionClass';
 import { logger } from '@/lib/logger';
 import { CanvasExternalAgentBridge } from '@/features/canvas-agent/hooks/CanvasExternalAgentBridge';
 import { CanvasConnectionLine } from './ui/CanvasConnectionLine';
@@ -397,12 +398,11 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const cancelPendingViewportPersist = useProjectStore(
     (state) => state.cancelPendingViewportPersist
   );
-  const isCanvasImageInteractionActive = useCanvasImageQualityStore(
-    (state) => state.isInteractionActive
-  );
-  const setCanvasImageInteractionActive = useCanvasImageQualityStore(
-    (state) => state.setInteractionActive
-  );
+  const {
+    interactionContainerRef,
+    setInteractionKind,
+    resetInteractions,
+  } = useCanvasInteractionClass();
   const setCanvasImageFocusedNodeId = useCanvasImageQualityStore(
     (state) => state.setFocusedNodeId
   );
@@ -422,7 +422,6 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   useCanvasImagePreviewBackfill({
     projectId: currentProjectId,
     workflowNodes,
-    isInteractionActive: isCanvasImageInteractionActive,
     updateNodeDataWithoutHistory,
   });
 
@@ -547,13 +546,13 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       imageQualitySettleTimerRef.current = null;
     }
     setCanvasImageFocusedNodeId(null);
-    setCanvasImageInteractionActive(false);
+    resetInteractions();
     clearRetainedCanvasImageOriginals();
   }, [
     clearRetainedCanvasImageOriginals,
     currentProjectId,
+    resetInteractions,
     setCanvasImageFocusedNodeId,
-    setCanvasImageInteractionActive,
   ]);
 
   useEffect(() => {
@@ -562,13 +561,13 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         window.clearTimeout(imageQualitySettleTimerRef.current);
       }
       setCanvasImageFocusedNodeId(null);
-      setCanvasImageInteractionActive(false);
+      resetInteractions();
       clearRetainedCanvasImageOriginals();
     };
   }, [
     clearRetainedCanvasImageOriginals,
+    resetInteractions,
     setCanvasImageFocusedNodeId,
-    setCanvasImageInteractionActive,
   ]);
 
   useEffect(() => {
@@ -1026,13 +1025,22 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       const hasInteractionMove = hasDragMove || hasResizeMove;
       const hasInteractionEnd = hasDragEnd || hasResizeEnd;
 
+      if (hasDragMove) {
+        setInteractionKind('dragging', true);
+      } else if (hasDragEnd) {
+        setInteractionKind('dragging', false);
+      }
+      if (hasResizeMove) {
+        setInteractionKind('resizing', true);
+      } else if (hasResizeEnd) {
+        setInteractionKind('resizing', false);
+      }
+
       if (hasInteractionMove) {
-        setCanvasImageInteractionActive(true);
         return;
       }
 
       if (hasInteractionEnd) {
-        setCanvasImageInteractionActive(false);
         scheduleCanvasImageFocus(
           undefined,
           resizedNodeId ? { preferredNodeId: resizedNodeId } : undefined
@@ -1047,7 +1055,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       applyNodesChange,
       scheduleCanvasImageFocus,
       scheduleCanvasPersist,
-      setCanvasImageInteractionActive,
+      setInteractionKind,
       snapGridSize,
       snapToGridEnabled,
     ]
@@ -1101,7 +1109,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const handleMoveEnd = useCallback(
     (_event: unknown, viewport: Viewport) => {
       setViewportState(viewport);
-      setCanvasImageInteractionActive(false);
+      setInteractionKind('moving', false);
       const latestZoomFocus = latestZoomFocusPointRef.current;
       latestZoomFocusPointRef.current = null;
       const focusPoint = latestZoomFocus
@@ -1119,20 +1127,20 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       getCurrentProject,
       saveCurrentProjectViewport,
       scheduleCanvasImageFocus,
-      setCanvasImageInteractionActive,
+      setInteractionKind,
       setViewportState,
     ]
   );
 
   const handleMoveStart = useCallback(() => {
     if (!isRestoringCanvasRef.current) {
-      setCanvasImageInteractionActive(true);
+      setInteractionKind('moving', true);
       setRequestedCanvasImageOriginals([]);
     }
     cancelPendingViewportPersist();
   }, [
     cancelPendingViewportPersist,
-    setCanvasImageInteractionActive,
+    setInteractionKind,
     setRequestedCanvasImageOriginals,
   ]);
 
@@ -2120,7 +2128,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
   const handleNodeDragStart = useCallback(
     (event: ReactMouseEvent, node: CanvasNode) => {
-      setCanvasImageInteractionActive(true);
+      setInteractionKind('dragging', true);
       if (!event.altKey) {
         altDragCopyRef.current = null;
         return;
@@ -2195,7 +2203,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         sourceToCopyIdMap: duplicateResult.idMap,
       };
     },
-    [duplicateNodes, nodes, selectedNodeIds, setCanvasImageInteractionActive]
+    [duplicateNodes, nodes, selectedNodeIds, setInteractionKind]
   );
 
   const handleNodeDrag = useCallback(
@@ -2264,7 +2272,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
   const handleNodeDragStop = useCallback(
     (_event: ReactMouseEvent, node: CanvasNode) => {
-      setCanvasImageInteractionActive(false);
+      setInteractionKind('dragging', false);
       scheduleCanvasImageFocus();
       const altCopyState = altDragCopyRef.current;
       if (!altCopyState) {
@@ -2343,7 +2351,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       applyNodesChange,
       scheduleCanvasImageFocus,
       scheduleCanvasPersist,
-      setCanvasImageInteractionActive,
+      setInteractionKind,
       setSelectedNode,
       snapGridSize,
       snapToGridEnabled,
@@ -2506,6 +2514,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   }, [openNodeMenuAtClientPosition]);
 
   return (
+    <div ref={interactionContainerRef} className="h-full w-full">
     <div
       ref={wrapperRef}
       className={`relative h-full w-full canvas-mode-${interactionMode} ${isSpacePanActive ? 'canvas-space-pan-active' : ''} ${hasMultiSelectionConnector ? 'canvas-multi-select-active' : ''}`}
@@ -2660,6 +2669,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         onNavigate={navigateImageViewer}
       />
 
+    </div>
     </div>
   );
 }

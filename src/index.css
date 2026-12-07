@@ -231,15 +231,25 @@ html[data-platform='macos'] #root {
 }
 
 .canvas-grid-background {
-  --canvas-grid-dot-size: 1.05px;
-  --canvas-grid-line-size: 0.45px;
   position: absolute;
   inset: 0;
   z-index: 0;
+  overflow: hidden;
   contain: strict;
   pointer-events: none;
+}
+
+.canvas-grid-background__layer {
+  --canvas-grid-dot-size: 1.05px;
+  --canvas-grid-line-size: 0.45px;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: calc(200% + var(--canvas-grid-size, 72px));
+  height: calc(200% + var(--canvas-grid-size, 72px));
+  transform-origin: 0 0;
   opacity: 0.92;
-  will-change: background-position, background-size;
+  will-change: transform;
   background-image:
     radial-gradient(
       circle,
@@ -402,6 +412,15 @@ html[data-platform='macos'] #root {
 
 .canvas-selected-edge__flow {
   animation: canvas-edge-flow 0.6s linear infinite;
+}
+
+.canvas-interacting.canvas-viewport-moving .react-flow__viewport {
+  will-change: transform;
+}
+
+.canvas-interacting .canvas-processing-edge__flow,
+.canvas-interacting .canvas-selected-edge__flow {
+  animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

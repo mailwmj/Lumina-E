@@ -62,5 +62,6 @@ export function instrumentComponent(key: string, component: ComponentType<never>
       );
     }
     : render;
-  return memo(Instrumented);
+  const compare = (component as unknown as { compare?: (prev: never, next: never) => boolean }).compare;
+  return compare ? memo(Instrumented, compare) : memo(Instrumented);
 }

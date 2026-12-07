@@ -66,6 +66,8 @@ export interface BenchApi {
   /** Viewport control (implemented by the bench control component). */
   setZoom: (zoom: number, center?: { x: number; y: number }) => void;
   getZoom: () => number;
+  getViewport: () => { x: number; y: number; zoom: number };
+  setViewport: (viewport: { x: number; y: number; zoom: number }) => void;
   panBy: (dx: number, dy: number) => void;
   resetSamples: () => void;
   errors: string[];
@@ -144,6 +146,8 @@ export function installBenchApi({ fixture, floor, routing, getNodes, getEdges }:
     getSettings: () => ({}),
     setZoom: () => undefined,
     getZoom: () => 1,
+    getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+    setViewport: () => undefined,
     panBy: () => undefined,
     resetSamples: () => {
       inputLatency.length = 0;

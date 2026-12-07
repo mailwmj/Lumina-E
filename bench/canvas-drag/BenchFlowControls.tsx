@@ -10,6 +10,10 @@ export function BenchFlowControls() {
     const api = window.__bench;
     if (!api) return;
     api.getZoom = () => flow.getViewport().zoom;
+    api.getViewport = () => flow.getViewport();
+    api.setViewport = (viewport: { x: number; y: number; zoom: number }) => {
+      void flow.setViewport(viewport, { duration: 0 });
+    };
     api.setZoom = (zoom: number, center?: { x: number; y: number }) => {
       const viewport = flow.getViewport();
       const point = center ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
