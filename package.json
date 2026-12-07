@@ -17,7 +17,8 @@
     "canvas-agent:test": "npm test --prefix canvas-agent",
     "sync:version": "node scripts/sync-version.mjs",
     "release": "node scripts/release.mjs",
-    "check:white-label": "node scripts/check-white-label.mjs"
+    "check:white-label": "node scripts/check-white-label.mjs",
+    "bench:canvas-drag": "node bench/canvas-drag/run.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.77",
@@ -64,6 +65,7 @@
     "autoprefixer": "^10.4.21",
     "eslint": "^9.39.4",
     "happy-dom": "^20.11.2",
+    "playwright-core": "^1.65.2",
     "postcss": "^8.5.3",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.7.3",
