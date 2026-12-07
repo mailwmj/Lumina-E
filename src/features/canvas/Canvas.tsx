@@ -128,6 +128,9 @@ import { CanvasConnectionLine } from './ui/CanvasConnectionLine';
 
 const DEFAULT_VIEWPORT: Viewport = { x: 0, y: 0, zoom: 1 };
 const DEFAULT_EDGE_OPTIONS = { type: 'disconnectableEdge' };
+// Keep small-to-medium projects (typical <= 30 nodes) mounted so fast wheel
+// zooms avoid mid-gesture mount/raster spikes; virtualize large canvases.
+const CANVAS_VIRTUALIZATION_NODE_THRESHOLD = 48;
 const CONNECTION_LINE_STYLE: CSSProperties = {
   stroke: 'var(--edge)',
   strokeWidth: 2.5,
@@ -379,6 +382,9 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const setViewportState = useCanvasStore((state) => state.setViewportState);
   const setCanvasViewportSize = useCanvasStore((state) => state.setCanvasViewportSize);
   const currentZoom = useCanvasStore((state) => state.currentViewport.zoom);
+  const onlyRenderVisibleElements = useCanvasStore(
+    (state) => state.nodes.length > CANVAS_VIRTUALIZATION_NODE_THRESHOLD
+  );
   const imageViewer = useCanvasStore((state) => state.imageViewer);
   const closeImageViewer = useCanvasStore((state) => state.closeImageViewer);
   const navigateImageViewer = useCanvasStore((state) => state.navigateImageViewer);
@@ -2562,7 +2568,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         nodesConnectable
         elementsSelectable
         deleteKeyCode={null}
-        onlyRenderVisibleElements
+        onlyRenderVisibleElements={onlyRenderVisibleElements}
         zoomOnDoubleClick={false}
         proOptions={REACT_FLOW_PRO_OPTIONS}
         className="canvas-surface"

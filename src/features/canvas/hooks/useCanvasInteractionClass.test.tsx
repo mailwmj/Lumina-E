@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useCanvasImageQualityStore } from '@/features/canvas/application/canvasImageQualityStore';
 import {
+  CANVAS_DRAGGING_CLASS,
   CANVAS_INTERACTING_CLASS,
   CANVAS_VIEWPORT_MOVING_CLASS,
   useCanvasInteractionClass,
@@ -71,13 +72,14 @@ describe('useCanvasInteractionClass', () => {
     expect(useCanvasImageQualityStore.getState().isInteractionActive).toBe(false);
     expect(renderCount).toBe(1);
 
-    // Node drag with overlapping auto-pan keeps canvas-interacting active without viewport-moving.
+    // Node drag with overlapping auto-pan keeps canvas-interacting and canvas-dragging active without viewport-moving.
     act(() => {
       controls?.setInteractionKind('dragging', true);
       controls?.setInteractionKind('moving', true);
       controls?.setInteractionKind('moving', false);
     });
     expect(shell?.classList.contains(CANVAS_INTERACTING_CLASS)).toBe(true);
+    expect(shell?.classList.contains(CANVAS_DRAGGING_CLASS)).toBe(true);
     expect(shell?.classList.contains(CANVAS_VIEWPORT_MOVING_CLASS)).toBe(false);
     expect(useCanvasImageQualityStore.getState().isInteractionActive).toBe(true);
 
@@ -85,6 +87,7 @@ describe('useCanvasInteractionClass', () => {
       controls?.setInteractionKind('dragging', false);
     });
     expect(shell?.classList.contains(CANVAS_INTERACTING_CLASS)).toBe(false);
+    expect(shell?.classList.contains(CANVAS_DRAGGING_CLASS)).toBe(false);
     expect(useCanvasImageQualityStore.getState().isInteractionActive).toBe(false);
 
     // Resize toggles canvas-interacting and restores on end without any host re-render.
@@ -99,5 +102,60 @@ describe('useCanvasInteractionClass', () => {
     });
     expect(shell?.classList.contains(CANVAS_INTERACTING_CLASS)).toBe(false);
     expect(renderCount).toBe(1);
+  });
+
+  it('resets stuck dragging/resizing on window pointerup, pointercancel, and blur without clearing moving', () => {
+    let controls: {
+      setInteractionKind: (kind: CanvasInteractionKind, active: boolean) => void;
+    } | null = null;
+
+    function Host() {
+      const { interactionContainerRef, setInteractionKind } = useCanvasInteractionClass();
+      controls = { setInteractionKind };
+      return <div ref={interactionContainerRef} data-testid="canvas-shell" />;
+    }
+
+    act(() => {
+      root.render(<Host />);
+    });
+
+    const shell = container.querySelector<HTMLDivElement>('[data-testid="canvas-shell"]');
+    expect(shell).not.toBeNull();
+
+    // Dragging stuck without onNodeDragStop -> cleared by window pointerup.
+    act(() => {
+      controls?.setInteractionKind('dragging', true);
+    });
+    expect(shell?.classList.contains(CANVAS_INTERACTING_CLASS)).toBe(true);
+    expect(shell?.classList.contains(CANVAS_DRAGGING_CLASS)).toBe(true);
+    act(() => {
+      window.dispatchEvent(new Event('pointerup'));
+    });
+    expect(shell?.classList.contains(CANVAS_INTERACTING_CLASS)).toBe(false);
+    expect(shell?.classList.contains(CANVAS_DRAGGING_CLASS)).toBe(false);
+    expect(useCanvasImageQualityStore.getState().isInteractionActive).toBe(false);
+
+    // Resizing stuck -> cleared by window pointercancel.
+    act(() => {
+      controls?.setInteractionKind('resizing', true);
+    });
+    expect(shell?.classList.contains(CANVAS_INTERACTING_CLASS)).toBe(true);
+    act(() => {
+      window.dispatchEvent(new Event('pointercancel'));
+    });
+    expect(shell?.classList.contains(CANVAS_INTERACTING_CLASS)).toBe(false);
+
+    // Overlapping dragging + moving -> window blur clears dragging but leaves moving active.
+    act(() => {
+      controls?.setInteractionKind('dragging', true);
+      controls?.setInteractionKind('moving', true);
+    });
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(shell?.classList.contains(CANVAS_DRAGGING_CLASS)).toBe(false);
+    expect(shell?.classList.contains(CANVAS_INTERACTING_CLASS)).toBe(true);
+    expect(shell?.classList.contains(CANVAS_VIEWPORT_MOVING_CLASS)).toBe(true);
+    expect(useCanvasImageQualityStore.getState().isInteractionActive).toBe(true);
   });
 });

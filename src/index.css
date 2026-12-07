@@ -245,8 +245,8 @@ html[data-platform='macos'] #root {
   position: absolute;
   left: 0;
   top: 0;
-  width: calc(200% + var(--canvas-grid-size, 72px));
-  height: calc(200% + var(--canvas-grid-size, 72px));
+  width: calc(150% + var(--canvas-grid-size, 72px));
+  height: calc(150% + var(--canvas-grid-size, 72px));
   transform-origin: 0 0;
   opacity: 0.92;
   will-change: transform;
@@ -418,9 +418,14 @@ html[data-platform='macos'] #root {
   will-change: transform;
 }
 
+.react-flow__node.dragging,
+.canvas-dragging .react-flow__node.selected {
+  will-change: transform;
+}
+
 .canvas-interacting .canvas-processing-edge__flow,
 .canvas-interacting .canvas-selected-edge__flow {
-  animation: none;
+  animation-play-state: paused;
 }
 
 @media (prefers-reduced-motion: reduce) {

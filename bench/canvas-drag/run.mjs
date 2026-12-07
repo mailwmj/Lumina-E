@@ -510,9 +510,9 @@ function summarizeWebkitPhases(pageSamples, { waitStopMs }) {
   const frames = pageSamples.frames;
   const marks = pageSamples.phaseMarks;
   const windowOf = (name) => marks.filter((mark) => mark.name === name).map((mark) => mark.t)[0] ?? 0;
-  const zoomStart = windowOf('zoom-start');
-  const zoomEnd = windowOf('zoom-end');
-  const settleEnd = windowOf('settle-end');
+  const zoomStart = windowOf('bench-zoom-start') || windowOf('zoom-start');
+  const zoomEnd = windowOf('bench-zoom-end') || windowOf('zoom-end');
+  const settleEnd = windowOf('bench-settle-end') || windowOf('settle-end');
   const inWindow = frames.filter((t) => t >= zoomStart && t <= (zoomEnd || settleEnd));
   const intervals = inWindow.slice(1).map((t, index) => t - inWindow[index]);
   const dragMarks = [windowOf('drag-start'), windowOf('drag-end')].filter(Boolean);
@@ -1176,6 +1176,7 @@ function summarizeZoomGroups(groups) {
         swaps: median(wk.map((entry) => entry.image.swaps)),
         decodeCount: median(wk.map((entry) => entry.image.decodeCount)),
         decodeTotalMs: median(wk.map((entry) => entry.image.decodeMs.total)),
+        decodeMaxMs: median(wk.map((entry) => entry.image.decodeMs.max)),
         supportsLongTask: wk[0].webkit.supportsLongTask,
         runP50: wk.map((entry) => Math.round(entry.webkit.zoomIntervalMs.p50 * 100) / 100),
       };

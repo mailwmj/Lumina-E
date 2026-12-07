@@ -24,9 +24,9 @@ export interface CanvasGridTransform {
 }
 
 export const CANVAS_GRID_SETTLE_DELAY_MS = 160;
-// Layer size is `200% + tileSize`, so scale >= 0.5 always covers the viewport
-// without gaps; rebase at 0.52 (subpixel safety) and 4.2 (keeps 0.5->2->0.5 repaint-free).
-export const CANVAS_GRID_REBASE_MIN_SCALE = 0.52;
+// Layer size is `150% + tileSize` (<64MB @ 1600x1000 DPR2), so scale >= 2/3 always
+// covers the viewport without gaps; rebase at 0.68 (subpixel safety) and 4.2.
+export const CANVAS_GRID_REBASE_MIN_SCALE = 0.68;
 export const CANVAS_GRID_REBASE_MAX_SCALE = 4.2;
 
 function normalizeOffset(offset: number, size: number): number {
