@@ -29,14 +29,12 @@ interface PendingPreviewResult {
 interface UseCanvasImagePreviewBackfillInput {
   projectId: string | null;
   workflowNodes: readonly CanvasWorkflowNode[];
-  isInteractionActive?: boolean;
   updateNodeDataWithoutHistory: (nodeId: string, data: Partial<CanvasNodeData>) => void;
 }
 
 export function useCanvasImagePreviewBackfill({
   projectId,
   workflowNodes,
-  isInteractionActive,
   updateNodeDataWithoutHistory,
 }: UseCanvasImagePreviewBackfillInput): void {
   const completedJobKeysRef = useRef(new Set<string>());
@@ -157,9 +155,7 @@ export function useCanvasImagePreviewBackfill({
 
     const schedule = () => {
       clearTimer();
-      const interactionActive = isInteractionActive
-        ?? useCanvasImageQualityStore.getState().isInteractionActive;
-      if (interactionActive) {
+      if (useCanvasImageQualityStore.getState().isInteractionActive) {
         return;
       }
       timer = window.setTimeout(() => {
@@ -170,22 +166,20 @@ export function useCanvasImagePreviewBackfill({
 
     schedule();
 
-    const unsubscribe = isInteractionActive === undefined
-      ? useCanvasImageQualityStore.subscribe((state, previousState) => {
-        if (state.isInteractionActive === previousState.isInteractionActive) {
-          return;
-        }
-        if (state.isInteractionActive) {
-          clearTimer();
-        } else {
-          schedule();
-        }
-      })
-      : null;
+    const unsubscribe = useCanvasImageQualityStore.subscribe((state, previousState) => {
+      if (state.isInteractionActive === previousState.isInteractionActive) {
+        return;
+      }
+      if (state.isInteractionActive) {
+        clearTimer();
+      } else {
+        schedule();
+      }
+    });
 
     return () => {
       clearTimer();
-      unsubscribe?.();
+      unsubscribe();
     };
-  }, [isInteractionActive, projectId, updateNodeDataWithoutHistory, workflowNodes]);
+  }, [projectId, updateNodeDataWithoutHistory, workflowNodes]);
 }
