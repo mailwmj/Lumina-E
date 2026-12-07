@@ -19,7 +19,7 @@ beforeEach(() => {
   fs.mkdirSync(work);
   fs.mkdirSync(path.join(work, 'scripts'));
   fs.mkdirSync(path.join(work, 'src-tauri'));
-  for (const name of ['release.mjs', 'releaseVersion.mjs', 'sync-version.mjs']) {
+  for (const name of ['release.mjs', 'releaseNotes.mjs', 'releaseVersion.mjs', 'sync-version.mjs']) {
     fs.copyFileSync(new URL(name, import.meta.url), path.join(work, 'scripts', name));
   }
   fs.writeFileSync(path.join(work, 'package.json'), JSON.stringify({ name: 'lumina', version: '0.2.56', private: true }));

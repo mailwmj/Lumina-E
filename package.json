@@ -17,7 +17,11 @@
     "canvas-agent:test": "npm test --prefix canvas-agent",
     "sync:version": "node scripts/sync-version.mjs",
     "release": "node scripts/release.mjs",
-    "check:white-label": "node scripts/check-white-label.mjs"
+    "check:white-label": "node scripts/check-white-label.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src --max-warnings=0",
+    "test": "vitest run",
+    "verify": "npm run typecheck && npm run lint && npm run test"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.77",

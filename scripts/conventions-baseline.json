@@ -1,0 +1,31 @@
+{
+  "//": "Legacy debt frozen on 2026-12-07. Numbers may only go down. New files get no entry.",
+  "maxLines": {
+    "src/features/canvas/Canvas.tsx": 2665,
+    "src/features/canvas/domain/nodeRegistry.ts": 1053,
+    "src/features/canvas/nodes/StoryboardGenNode.tsx": 2104,
+    "src/features/canvas/ui/tool-editors/AnnotateToolEditor.tsx": 1210,
+    "src/stores/canvasStore.ts": 2480,
+    "src/stores/projectStore.ts": 1100,
+    "src-tauri/src/ai/providers/openai.rs": 2048,
+    "src-tauri/src/commands/ai.rs": 3888,
+    "src-tauri/src/commands/image.rs": 3986,
+    "src-tauri/src/commands/text.rs": 1528,
+    "src-tauri/src/managed/agent_stream.rs": 3451,
+    "src-tauri/src/managed/state.rs": 2407
+  },
+  "hardcodedCjkLines": {
+    "src/features/canvas/Canvas.tsx": 2,
+    "src/features/canvas/nodes/SD2VideoGenNode.tsx": 14,
+    "src/features/canvas/nodes/StoryboardGenNode.tsx": 13,
+    "src/features/canvas/nodes/StoryboardNode.tsx": 36,
+    "src/features/canvas/nodes/VideoGenNode.tsx": 10,
+    "src/features/canvas/nodes/VideoResultNode.tsx": 3,
+    "src/features/canvas/ui/NodeActionToolbar.tsx": 1,
+    "src/features/canvas/ui/VideoAdvancedOptionsPopover.tsx": 21,
+    "src/features/canvas/ui/tool-editors/AnnotateToolEditor.tsx": 11,
+    "src/features/canvas/ui/tool-editors/CropToolEditor.tsx": 6,
+    "src/features/canvas/ui/tool-editors/SplitStoryboardToolEditor.tsx": 10,
+    "src/features/settings/CanvasAppearanceSettings.tsx": 1
+  }
+}

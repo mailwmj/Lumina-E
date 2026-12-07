@@ -1,6 +1,67 @@
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
+// Files that predate a rule. Remove entries when touching the code; never add to them.
+const LEGACY_LUCIDE_IMPORTS = [
+  'src/components/beui/agents/agent-activity/activity-row.tsx',
+  'src/components/beui/agents/agent-activity/index.tsx',
+  'src/components/beui/agents/approval-card/index.tsx',
+  'src/components/beui/agents/image-generation.tsx',
+  'src/components/beui/agents/message-bubble.tsx',
+  'src/components/beui/agents/prompt-input.tsx',
+  'src/components/beui/motion/button/stateful.tsx',
+  'src/components/beui/motion/select.tsx',
+  'src/features/agent/ui/AgentComposer.tsx',
+  'src/features/agent/ui/AgentConversation.tsx',
+  'src/features/agent/ui/AgentImageGrid.tsx',
+  'src/features/agent/ui/AgentPanel.tsx',
+  'src/features/agent/ui/AgentRefChips.tsx',
+  'src/features/agent/ui/ModelPickers.tsx',
+  'src/features/agent/ui/ThreadSwitcher.tsx',
+  'src/features/canvas/ui/MultiSelectionActionToolbar.tsx',
+  'src/features/canvas/ui/NodeActionToolbar.tsx',
+];
+const LEGACY_UI_TO_COMMANDS = [
+  'src/components/TitleBar.tsx',
+  'src/features/agent/ui/AgentImageGrid.tsx',
+  'src/features/canvas/nodes/ImageEditNode.tsx',
+  'src/features/canvas/nodes/SD2AudioUploadNode.tsx',
+  'src/features/canvas/nodes/SD2VideoUploadNode.tsx',
+  'src/features/canvas/nodes/StoryboardGenNode.tsx',
+  'src/features/canvas/nodes/StoryboardNode.tsx',
+  'src/features/canvas/nodes/TextAnnotationNode.tsx',
+  'src/features/canvas/nodes/TextGenerationNode.tsx',
+  'src/features/canvas/nodes/VideoGenNode.tsx',
+  'src/features/canvas/ui/Model3DViewerModal.tsx',
+  'src/features/canvas/ui/MultiSelectionActionToolbar.tsx',
+  'src/features/canvas/ui/NodeActionToolbar.tsx',
+  'src/features/canvas/ui/NodeToolDialog.tsx',
+];
+
+const UI_LAYER = /^src\/(components\/|features\/[^/]+\/(ui|nodes)\/)/;
+const CANVAS = /^src\/features\/canvas\//;
+const notTests = ['**/*.test.*', '**/__tests__/**'];
+
+const LUCIDE = { name: 'lucide-react', message: 'Use Hugeicons via @/components/ui/icons.' };
+const COMMANDS = {
+  regex: '(^@tauri-apps/|^@/commands/)',
+  allowTypeImports: true,
+  message: 'UI goes through stores/application services, not Tauri or @/commands directly.',
+};
+const AGENT = {
+  regex: '(^@/features/agent/|/features/agent/|^\\.\\./agent/|^\\.\\./\\.\\./agent/)',
+  message: 'Canvas must not depend on the built-in Agent: emit canvasEventBus events or read application/agentCanvasIndex.',
+};
+
+const restrict = ({ lucide = true, commands = false, agent = false }) => ({
+  'no-restricted-imports': ['error', {
+    paths: lucide ? [LUCIDE] : [],
+    patterns: [...(commands ? [COMMANDS] : []), ...(agent ? [AGENT] : [])],
+  }],
+});
+
+const legacyFiles = [...new Set([...LEGACY_LUCIDE_IMPORTS, ...LEGACY_UI_TO_COMMANDS])];
+
 export default [
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -15,6 +76,23 @@ export default [
     },
   },
   {
-    ignores: ['dist/**', 'node_modules/**', 'src-tauri/target/**', 'src/lib/logger/__tests__/**'],
+    // The logger transport is the one sanctioned console sink.
+    files: ['src/lib/logger/transport.ts'],
+    rules: { 'no-console': 'off' },
+  },
+  { files: ['src/**/*.{ts,tsx}'], ignores: notTests, rules: restrict({}) },
+  { files: ['src/components/**/*.{ts,tsx}', 'src/features/*/ui/**/*.{ts,tsx}', 'src/features/*/nodes/**/*.{ts,tsx}'], ignores: notTests, rules: restrict({ commands: true }) },
+  { files: ['src/features/canvas/**/*.{ts,tsx}'], ignores: notTests, rules: restrict({ agent: true }) },
+  { files: ['src/features/canvas/ui/**/*.{ts,tsx}', 'src/features/canvas/nodes/**/*.{ts,tsx}'], ignores: notTests, rules: restrict({ commands: true, agent: true }) },
+  ...legacyFiles.map((file) => ({
+    files: [file],
+    rules: restrict({
+      lucide: !LEGACY_LUCIDE_IMPORTS.includes(file),
+      commands: UI_LAYER.test(file) && !LEGACY_UI_TO_COMMANDS.includes(file),
+      agent: CANVAS.test(file),
+    }),
+  })),
+  {
+    ignores: ['dist/**', 'node_modules/**', 'src-tauri/target/**', 'src/lib/logger/__tests__/**', 'canvas-agent/**', 'designs/**', 'reference/**', 'tmp/**', '.reports/**'],
   },
 ];

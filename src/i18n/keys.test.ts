@@ -19,4 +19,25 @@ describe('translation keys', () => {
     }
     expect([...missing]).toEqual([]);
   });
+
+  it('defines the same keys in zh and en (plural suffixes normalized)', () => {
+    const flatten = (value: unknown, prefix = ''): string[] => (
+      value && typeof value === 'object'
+        ? Object.entries(value).flatMap(([k, v]) => flatten(v, prefix ? `${prefix}.${k}` : k))
+        : [prefix.replace(/_(zero|one|two|few|many|other)$/, '')]
+    );
+    const zhKeys = new Set(flatten(zh));
+    const enKeys = new Set(flatten(en));
+    expect([...zhKeys].filter((key) => !enKeys.has(key)).map((key) => `missing in en: ${key}`)).toEqual([]);
+    expect([...enKeys].filter((key) => !zhKeys.has(key)).map((key) => `missing in zh: ${key}`)).toEqual([]);
+    expect([...zhKeys].filter((key) => !/^[\w.-]+$/.test(key)).map((key) => `non-ASCII key: ${key}`)).toEqual([]);
+  });
+
+  it('never passes a fallback literal to t()', () => {
+    const offenders = Object.entries(sources)
+      .filter(([name]) => !/\.test\./.test(name))
+      .flatMap(([name, source]) => [...String(source).matchAll(/\bt\(\s*['"][^'"]+['"]\s*,\s*['"`]/g)]
+        .map((match) => `${name}: ${match[0]}`));
+    expect(offenders).toEqual([]);
+  });
 });

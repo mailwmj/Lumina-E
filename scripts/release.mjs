@@ -5,6 +5,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import process from "node:process";
+import { releaseNotesProblems } from "./releaseNotes.mjs";
 import { selectReleaseBaseline, validateReleaseVersion } from "./releaseVersion.mjs";
 
 const VALID_BUMPS = new Set(["major", "minor", "patch"]);
@@ -91,7 +92,12 @@ function readNotesFile(notesFile) {
   if (!fs.existsSync(resolvedPath)) {
     fail(`Release notes file does not exist: ${notesFile}`);
   }
-  return fs.readFileSync(resolvedPath, "utf8").trim();
+  const notes = fs.readFileSync(resolvedPath, "utf8").trim();
+  const problems = releaseNotesProblems(notes);
+  if (problems.length > 0) {
+    fail(`Release notes ${notesFile} are malformed:\n${problems.join("\n")}`);
+  }
+  return notes;
 }
 
 function writeTempNotesFile(filePath, notes) {

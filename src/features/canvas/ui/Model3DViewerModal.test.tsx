@@ -225,7 +225,6 @@ function ResultNodeHarness() {
   return (
     <>
       {nodes.map((node) => (
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         <Model3DResultNode key={node.id} {...({ id: node.id, data: node.data, selected: true } as any)} />
       ))}
     </>
