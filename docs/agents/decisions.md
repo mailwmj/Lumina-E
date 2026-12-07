@@ -26,7 +26,7 @@
 
 ## 2026-12-04 3D 模型与组件拆分节点
 
-- 新增画布节点「3D 模型」与「3D 组件拆分」，上游只接腾讯 TokenHub 的 Hy3D（3D 模型用 3.6，拆分用组件模型）；方案见 `docs/plans/2026-12-04-3d-model-nodes.md`。
+- 新增画布节点「3D 模型」与「3D 组件拆分」，上游只接腾讯 TokenHub 的 Hy3D（3D 模型用 3.6，拆分用组件模型）；方案见 `docs/plans/2026-12-04-3d-model-nodes.md`（已交付后删除，见 git `8fd48e9`）。
 - 交互按 UX 重做：支持多视图（8 视角）、去除背景、自动压缩大图等延伸能力，不照搬 Lumina 现有生图节点的紧凑形态。
 - 3D 与去背景 API 统一托管到 tranapi（服务端中转，上游 Key 不下发客户端）。
 - 用户提供的 TokenHub API Key 只放在 `worktrees/Lumina-E/S0/.env.spike`（0600，gitignore），用于上游实测。
@@ -38,7 +38,7 @@
 
 ## 2026-12-06 光锥 3D 作为第二个 3D 上游
 
-- 接入第三方「光锥」3D 服务（用户以为是混元 3.6；lead 实测其账号池标注 `hy-3d-3.1`，且为个人账号池，已告知用户），作为 tranapi 第二个 3D 中转上游，与 TokenHub 并存；方案 `docs/plans/2026-12-06-guangzhui-3d.md`。
+- 接入第三方「光锥」3D 服务（用户以为是混元 3.6；lead 实测其账号池标注 `hy-3d-3.1`，且为个人账号池，已告知用户），作为 tranapi 第二个 3D 中转上游，与 TokenHub 并存；方案 `docs/plans/2026-12-06-guangzhui-3d.md`（已交付后删除，见 git `8fd48e9`）。
 - 客户端显示面数档位，按模型隐藏上游不支持的参数（契约字段 `face_count.choices`、`extra_params`）；不采用服务端就近取整或静默忽略。
 - 光锥生成的模型第一期不支持组件拆分。
 - 计费按次：光锥固定 80 积分/次、仅成功扣费，tranapi 只在上游完成时记 `billable_units=1`，成本价 0.8 元。

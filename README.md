@@ -11,7 +11,7 @@ Lumina-E 基于 Tauri 2 + React + `@xyflow/react` + Rust + SQLite（WAL）构建
 - 协作入口与全局规则：[AGENTS.md](./AGENTS.md)
 - 产品规格与验收标准：[docs/SPEC.md](./docs/SPEC.md)
 - 系统架构与代码地图：[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
-- 开发、验证与发布：[docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)
+- 开发、验证与发布：[AGENTS.md](./AGENTS.md)
 - 设计、交互与 i18n 规范：[docs/DESIGN.md](./docs/DESIGN.md)
 - 领域词表：[CONTEXT.md](./CONTEXT.md)
 - 管理后台配置指南：[docs/admin-guide.md](./docs/admin-guide.md)

@@ -24,10 +24,9 @@ Lumina-E 采用 **Tauri 2（Rust）+ React/TypeScript（WebView）+ SQLite + 本
 
 ## 2. 分层与模块边界
 
-1. **严格单向依赖**：`UI -> Store -> Application -> Infrastructure / Tauri Commands -> Rust -> Persistence / Upstream`。UI 层不直接调用 Tauri 命令或拼装业务持久化；Store 不承担重业务逻辑。
-2. **文件规模控制**：舒适区类 `<= 400` 行、脚本 `<= 300` 行；警戒线 `800` 行评估拆分；超过 `1000` 行强制拆分（纯数据定义除外）。
-3. **画布与 Agent 解耦**：画布模块不反向依赖 `src/features/agent/`；节点工具条仅通过 `canvasEventBus` 发送事件（`agent/add-references`、`agent/open-origin`），引用/来源只读状态经 `src/features/canvas/application/agentCanvasIndex.ts` 读取。
-4. **节点注册单一真相源**：所有节点类型、默认数据、菜单可见性、`connectivity`（端口与 `connectMenu`）和 `agent` 读写白名单统一声明在 [nodeRegistry.ts](../src/features/canvas/domain/nodeRegistry.ts)。菜单与连线推荐列表必须由注册表函数（如 `getConnectMenuNodeTypes`、`getMenuNodeDefinitions`）推导，禁止在 UI 层硬编码类型列表。
+- 依赖方向 `UI -> Store -> Application -> Infrastructure / Tauri Commands -> Rust -> Persistence / Upstream`；Store 不承担重业务逻辑。UI 直连 Tauri/`@/commands`、画布依赖 `src/features/agent/` 由 eslint 拦截，文件 1000 行上限由 `scripts/conventions.test.mjs` 拦截。
+- 画布与内置 Agent 只经 `canvasEventBus` 事件（`agent/add-references`、`agent/open-origin`）与 `application/agentCanvasIndex.ts` 只读索引交互。
+- 菜单与连线推荐列表由注册表函数（`getMenuNodeDefinitions`、`getConnectMenuNodeTypes`）推导，UI 不硬编码节点类型列表。
 
 ## 3. 核心数据流与不变量
 
@@ -52,7 +51,7 @@ Lumina-E 采用 **Tauri 2（Rust）+ React/TypeScript（WebView）+ SQLite + 本
 - **双通道保存**：整量快照（`upsert_project_record`）走防抖 + idle 调度；视口快照（`update_project_viewport_record`）走独立轻量队列与 epsilon 阈值去抖；拖拽过程不写盘。
 - **图片池与分级渲染**：`imagePool + __img_ref__:<index>` 对 `imageUrl`、`previewImageUrl`、`referenceImageUrl` 及分镜帧同步编解码；普通渲染用 `previewImageUrl`，放大/参考优先用 `referenceImageUrl`，查看/导出/编辑用 `imageUrl`。
 - **SQLite 自愈**：修改 `projects` 等表结构时必须在 `ensure_projects_table` 中以 `PRAGMA table_info` + `ALTER TABLE` 自愈。
-- **唯一关闭守卫**：仅 `App.tsx` 注册一个 `onCloseRequested` 监听，放行后统一 flush 项目、画布与 Agent 线程持久化再销毁窗口。
+- **关闭守卫**：`App.tsx` 的唯一 `onCloseRequested` 放行后统一 flush 项目、画布与 Agent 线程持久化再销毁窗口。
 
 ### 3.5 用量上报 Outbox
 - [src-tauri/src/managed/usage.rs](../src-tauri/src/managed/usage.rs) 在本地维护 `managed_usage_outbox` SQLite 表，记录按 `key_id` 归因的图片生图终态用量并批量退避上报控制面。

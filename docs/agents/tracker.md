@@ -12,7 +12,7 @@
 
 ## 最近完成
 
-- **光锥 3D 作为第二个 3D 上游（L6 + tranapi B7，v0.2.67 已发布：Actions run 47681090235 手动触发，macOS universal dmg + Windows x64 安装包）** → 方案 `docs/plans/2026-12-06-guangzhui-3d.md`、卡片 `docs/plans/2026-12-06-guangzhui-3d-cards.md`。L6（`f737f2d`）：目录 `face_count.choices` 显示面数档位、`extra_params` 按模型隐藏参数、切模型按新模型归一化、中转下载超时 300s；lead 看 diff 与截图通过（用户约定不做代码评审）。tranapi B7 已部署东京（见 tranapi tracker）；生产模型 `studio-3d-lite`。G4 真实联调（新 DeepSeek 会话）+ lead 补测：单图 textured GLB、三视图 Geometry FBX 成功，STL/USDZ 上游固定失败 → 光锥只开放 GLB/FBX；白标 0 命中；计费 = 成功次数 × 80。光锥实际为混元 3.1 个人账号池（已告知用户）。
+- **光锥 3D 作为第二个 3D 上游（L6 + tranapi B7，v0.2.67 已发布：Actions run 47681090235 手动触发，macOS universal dmg + Windows x64 安装包）** → 方案 `docs/plans/2026-12-06-guangzhui-3d.md`（已交付后删除，见 git `8fd48e9`）、卡片 `docs/plans/2026-12-06-guangzhui-3d-cards.md`（已交付后删除，见 git `8fd48e9`）。L6（`f737f2d`）：目录 `face_count.choices` 显示面数档位、`extra_params` 按模型隐藏参数、切模型按新模型归一化、中转下载超时 300s；lead 看 diff 与截图通过（用户约定不做代码评审）。tranapi B7 已部署东京（见 tranapi tracker）；生产模型 `studio-3d-lite`。G4 真实联调（新 DeepSeek 会话）+ lead 补测：单图 textured GLB、三视图 Geometry FBX 成功，STL/USDZ 上游固定失败 → 光锥只开放 GLB/FBX；白标 0 命中；计费 = 成功次数 × 80。光锥实际为混元 3.1 个人账号池（已告知用户）。
 - **L3-6 去除背景改为原地替换**（用户决定，v0.2.66，Actions run 47494537573 手动触发）→ 图片节点与 3D 视图条去背景直接换图、不建节点不改连线、一步撤销；分镜等来源的视角不提供入口；Sol 评审两轮。
 - **文档体系重组** → 删除分叉前历史/过期文档，建立 `docs/SPEC.md`、`docs/ARCHITECTURE.md`、`docs/DEVELOPMENT.md`、`docs/DESIGN.md`，精简 `AGENTS.md` 并对齐 `DISPATCH.md`、`issue-tracker.md`（指向 `mailwmj/Lumina-E`）与 `decisions.md`。
 - **v0.2.64 按密钥图片用量上报** → `ab24747` / `d61576e` 新增本地 `managed_usage_outbox` 队列并发布 `v0.2.64`。
@@ -37,4 +37,4 @@
 - L1b 建议：同 epoch 刷新与 `login`/`change_password` 写文件的极端调度用旧快照覆盖（持 `file_lock` 读最新会话或加轮换序号）；Windows 杀软锁文件时 rename 短退避重试；迟到 401 日志准确反映文件是否已删。
 - 登出与刷新竞态：刷新已在服务端轮换、回包未到时登出，服务端旧会话 30 天后过期；可选改进为登出走 `refresh_gate` 等待在途刷新完成后再撤销（L1 第二轮探针）。
 - 发版流程：v0.2.65 推送 tag 后 `Build Lumina` 未被 tag push 触发（近几次发版均为手动），需 `gh workflow run build.yml --ref vX.Y.Z -f release_tag=vX.Y.Z -f release_notes="$(cat docs/releases/vX.Y.Z.md)"` 补触发；原因未查（2026-12-05）。
-- 遗留命名检查：`en.json` 中 `autoVideo`/`sd2VideoGen` 仅用于二期预留节点，暂不影响一期；待建立一键 `verify` 桌面端冒烟脚本与 `npm run lint`（见 `docs/DEVELOPMENT.md`）。
+- 遗留命名检查：`en.json` 中 `autoVideo`/`sd2VideoGen` 仅用于二期预留节点，暂不影响一期；待建立一键 `verify` 桌面端冒烟脚本（`npm run lint` / `npm run verify` 已于 2026-12-07 补齐）。

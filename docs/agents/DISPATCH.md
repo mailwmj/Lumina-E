@@ -55,7 +55,7 @@
 
 - 分支 `card/<卡号>-<slug>`；提交沿用 Conventional Commits（`feat:`/`fix:`/`docs:`/`refactor:`/`test:`），不附加 `Co-Authored-By` 行。
 - 卡号：Lumina-E 功能/修复为 `L<n>`，跨端联调为 `G<n>`。
-- 自检命令：详见 [docs/DEVELOPMENT.md](../DEVELOPMENT.md)（按改动范围执行 `npx tsc --noEmit`、`npx vitest run`、`cd src-tauri && cargo check && cargo test`、`npm run canvas-agent:test`、`npm run build`、`npm run check:white-label -- dist`；有界面改动时截图）。
+- 自检命令：见根 [AGENTS.md](../../AGENTS.md)「验证」（`npm run verify` 等）；有界面改动时截图。
 - 公共条款：[docs/agents/card-clauses.md](card-clauses.md)（每张卡末尾附上）。
 - 报告：详细证据写到 worktree 内 `.reports/<卡号>.md`（已 gitignore），回复只给结论，≤1200 字。
 
