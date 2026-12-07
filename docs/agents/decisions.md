@@ -45,3 +45,11 @@
 - 账号密码只存本机 `~/.config/lumina-e-secrets/guangzhui.env`（仓库外，0600），生产由管理员在后台以「账号:密码」录入。
 - 分工：方案 lead；计划评审与 tranapi 代码评审 `antigravity gemini-4-neon` high；实现与独立测试 `pi tb-ds/deepseek-flash` high（独立测试用新会话）；客户端卡不做代码评审（lead 看 diff 与截图）。
 - 用户授权：本功能推进到 tranapi 部署上线与 Lumina-E 发版，安装包用 GitHub Actions，不再逐次询问。
+
+## 2026-12-07 指令文本以检查替代，按消融结果裁剪
+
+- 用户要求：能机检的规则改成 lint/测试后删掉对应文字，其余文字须经预注册的盲评消融（较大文本集中位数领先 ≥ 2/20 分才保留）。证据在 `.reports/doc-ablation/`（scorecard、预注册、转录、diff、裁判输出）。
+- 结果：A 全量 18.0 / B 仅领域 19.5 / C 最小 19.5；18 次运行无一次打开文档。据此删除 `docs/ARCHITECTURE.md`、`docs/DESIGN.md`、`docs/SPEC.md`、`CONTEXT.md`、`docs/agents/external-agent-mcp.md`（git `4bb1a10` 可取回）；根 `AGENTS.md` 只留检查覆盖不到的规则。
+- 按预注册例外保留：`docs/adr/`、本目录 Lead 文件、`.agents/skills/lumina-canvas`（消费者不是实现 agent，只移出根索引）；`docs/admin-guide.md` 是人用运维手册，不在审计范围。
+- `docs/agents/` 加入 `.ignore`：消融中 2 次失分都检索到 `tracker.md` 的过时备忘。
+

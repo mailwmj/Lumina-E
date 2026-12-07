@@ -44,7 +44,8 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(sandbox, { recursive: true, force: true }));
 
-describe('release preflight and atomic publication', () => {
+// Each case spawns git/node several times; the 5s default times out under parallel load.
+describe('release preflight and atomic publication', { timeout: 30_000 }, () => {
   it.each(['0.2.55', '0.2.56', '0.2.40'])('rejects unavailable version %s before changing files or refs', version => {
     const before = git('rev-parse', 'HEAD');
     const refs = git('ls-remote', 'origin');

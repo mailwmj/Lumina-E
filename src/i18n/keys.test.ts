@@ -33,6 +33,25 @@ describe('translation keys', () => {
     expect([...zhKeys].filter((key) => !/^[\w.-]+$/.test(key)).map((key) => `non-ASCII key: ${key}`)).toEqual([]);
   });
 
+  it('keeps en.json free of Chinese text (only quoted prompt fragments are allowed)', () => {
+    const quotedPromptFragments = new Set([
+      'titleBar.switchToChinese',
+      'settings.storyboardGenKeepStyleConsistentDesc',
+      'settings.storyboardGenDisableTextInImageDesc',
+      'settings.ignoreAtTagWhenCopyingAndGeneratingDesc',
+      'settings.storyboardGenAutoInferEmptyFrameDesc',
+    ]);
+    const entries = (value: unknown, prefix = ''): [string, unknown][] => (
+      value && typeof value === 'object'
+        ? Object.entries(value).flatMap(([k, v]) => entries(v, prefix ? `${prefix}.${k}` : k))
+        : [[prefix, value]]
+    );
+    const offenders = entries(en)
+      .filter(([key, value]) => /[\u3400-\u9fff]/.test(String(value)) && !quotedPromptFragments.has(key))
+      .map(([key]) => key);
+    expect(offenders).toEqual([]);
+  });
+
   it('never passes a fallback literal to t()', () => {
     const offenders = Object.entries(sources)
       .filter(([name]) => !/\.test\./.test(name))

@@ -60,6 +60,21 @@ const restrict = ({ lucide = true, commands = false, agent = false }) => ({
   }],
 });
 
+// Language toggles are the only places allowed to branch on the UI language.
+const LANGUAGE_SWITCHERS = ['src/components/TitleBar.tsx', 'src/features/settings/CanvasAppearanceSettings.tsx'];
+const NO_LOCALE_BRANCHING = {
+  'no-restricted-syntax': ['error',
+    {
+      selector: "CallExpression[callee.property.name='startsWith'][arguments.0.value=/^(zh|en)/]",
+      message: 'Put locale-specific wording/units in zh.json and en.json (or use Intl with i18n.language) instead of branching on the language.',
+    },
+    {
+      selector: "BinaryExpression[operator=/^[!=]==?$/][right.value=/^(zh|en)(-|$)/]",
+      message: 'Put locale-specific wording/units in zh.json and en.json (or use Intl with i18n.language) instead of branching on the language.',
+    },
+  ],
+};
+
 const legacyFiles = [...new Set([...LEGACY_LUCIDE_IMPORTS, ...LEGACY_UI_TO_COMMANDS])];
 
 export default [
@@ -84,6 +99,7 @@ export default [
   { files: ['src/components/**/*.{ts,tsx}', 'src/features/*/ui/**/*.{ts,tsx}', 'src/features/*/nodes/**/*.{ts,tsx}'], ignores: notTests, rules: restrict({ commands: true }) },
   { files: ['src/features/canvas/**/*.{ts,tsx}'], ignores: notTests, rules: restrict({ agent: true }) },
   { files: ['src/features/canvas/ui/**/*.{ts,tsx}', 'src/features/canvas/nodes/**/*.{ts,tsx}'], ignores: notTests, rules: restrict({ commands: true, agent: true }) },
+  { files: ['src/**/*.{ts,tsx}'], ignores: [...notTests, ...LANGUAGE_SWITCHERS, 'src/i18n/**'], rules: NO_LOCALE_BRANCHING },
   ...legacyFiles.map((file) => ({
     files: [file],
     rules: restrict({
