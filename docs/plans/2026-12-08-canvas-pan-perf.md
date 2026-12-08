@@ -1,0 +1,53 @@
+# 画布平移提速 10 倍（L8）
+
+## 用户诉求与终态
+
+- 用户（2026-12-08，macOS 应用内）：手型工具下在画布空白处按住左键拖动（平移），节点跟着移动时一顿一顿；怀疑与 3D 节点有关。目标提速 10 倍。
+- 终态：同一画布（截图同款：9 个 2K 图片结果节点、3 个图片编辑节点、1 个 3D 生成节点、约 16 条虚线连线、网格开、一个图片节点被选中且显示浮动工具条）平移时连续不掉帧；起手第一帧和松手后不出现长任务；用户在 Mac 上手感验收通过。
+- 不在范围：拖节点、缩放（L7 已处理，只要求不退化）；节点内容、外观与交互的任何改变（下文「不变的行为」）。
+
+## 已知事实（来自 L7 与代码阅读）
+
+- L7（v0.2.69）只测了拖节点与缩放，bench 没有「拖空白平移」场景；`--jitter-case after-pan-*` 只把平移当触发源。
+- L7a/L7c 结论：GPU 光栅的 Chromium 里几乎不卡；卡顿出现在**软件光栅**路径（SwiftShader；macOS WKWebView 的图层内容由 CPU 绘制，属同类）。度量以「每帧主线程 + 非主线程光栅/合成」为准。
+- 3D 节点在画布上不跑 WebGL（`useModel3dScene` 只在 `Model3DViewerModal` 里用）；`Model3DViewStrip.tsx:206`、`ImageReferencePromptInput.tsx:862` 的缩略图走预览图。3D 节点疑点只剩「DOM 多、样式重」，由 A/B 探针回答。
+- 平移的每帧路径：d3-zoom → React Flow store `transform` → `.react-flow__viewport` 的 `transform`；`CanvasGridBackground.tsx:99` 订阅 store 直接写网格层 `transform`；`NodeToolbar`（`NodeActionToolbar.tsx:599`、`MultiSelectionActionToolbar.tsx:174`、`GenerationRecordPopover.tsx:47`）随 `transform` 每帧重渲定位；`MultiSelectionConnector.tsx:48`、`StoryboardGenNode.tsx:583` 只订阅 zoom。
+- 平移起止的一次性工作：`Canvas.tsx:1121` `handleMoveStart` 置 `moving`、清空 `requestedOriginalNodeIds`（已显示原图的节点会换回预览）；`useCanvasInteractionClass.ts` 给容器加 `canvas-interacting canvas-viewport-moving`，`index.css:432` 使 `.react-flow__viewport` 在平移期间 `will-change: transform`（起手提升合成层、松手撤层，两次整层重绘）；`Canvas.tsx:1095` `handleMoveEnd` 写 `currentViewport`、按停稳延迟重新请求原图（2K 解码）、`saveCurrentProjectViewport` 持久化。
+
+## 度量
+
+- **场景 PAN（新增 `--scenario pan`）**：F1 夹具，DPR 2，网格开，交互模式 `pan`，选中 `result-1`（浮动工具条可见，截图同款）。从空白处按下左键，按 rAF 每帧 1 次 pointermove，120 步、步长 8px、斜向（先右下后左上回到原位，使屏外节点进出视口），松手后再记录 1.5s。先预热 1 次。
+- **主指标**：平移输入帧每帧耗时 = 主线程（script/style/layout/paint/composite）+ 非主线程光栅/合成，p50/p95；**起手帧**与**松手后 1.5s 内最长任务**单列；掉帧数（帧间隔 > 20ms）。
+- **引擎与光栅**：Chromium SwiftShader（`--gpu off`，主战场）、Chromium GPU（不退化）、WebKit WPE（L7c 的解包 + `LD_PRELOAD` 方法；WebKit 无 CDP，只有帧间隔 p50/p95、掉帧、longtask）。
+- **地板**：`--floor` 的最简受控 `<ReactFlow>` 跑同一平移，得出 React Flow 自身下限。
+- **达标（10 倍）**：SwiftShader F1 PAN 的每帧 p50、p95，以及起手帧、松手后最长任务，四项都 ≤ 基线 1/10；0 掉帧。若地板 > 基线/10，10 倍不可达：如实报告可达倍数与剩余开销归属，不为凑数改行为。WebKit 帧间隔受刷新率封顶（16.7ms），WebKit 的目标是 0 掉帧、帧间隔 p95 ≤ 20ms，不按倍数计。GPU 各场景不劣于基线 +10%。L7 的拖节点、缩放场景不劣于 v0.2.69 +10%。
+- **变体**：F1 不选中节点；F1 去掉 3D 节点（回答用户疑问）；F1 先放大到触发原图再平移（原图已加载态）；F2（150 节点，虚拟化开）4× 降速。
+
+## 待验证的每帧开销（L8a 用数据确认或推翻；不做数据无法证明有收益的改动）
+
+| # | 位置 | 怀疑 | 方向（数据确认后才做） |
+|---|---|---|---|
+| P1 | `index.css:432` + `useCanvasInteractionClass.ts` | 平移起手给 viewport 加 `will-change` → 提升合成层整层光栅；松手撤层再整层重绘 | 纯平移（缩放比例不变）不切换图层：例如 viewport 常驻合成层，只在缩放停稳时按新比例重光栅一次；或平移不加 `will-change`。以起手帧/松手帧与 CDP `LayerTree` 内存定 |
+| P2 | 平移中新进入视口的区域 | 软件光栅下新露出的瓦片要绘制 2K 图、阴影、虚线 SVG | 依 trace 的 RasterTask 归属定（图片降采样、`box-shadow`、`backdrop-filter`、边层） |
+| P3 | `Canvas.tsx:1121-1124`、`:1095-1105` | 每次平移起手清空原图请求（原图→预览换源），松手停稳后再换回原图（2K 解码）；连续平移就来回翻 | 纯平移不清空原图请求，只在缩放起手清空；松手只为新进入视口的节点补请求 |
+| P4 | `NodeActionToolbar.tsx:599` 等 `NodeToolbar` | 选中节点的浮动工具条每帧随 `transform` 重渲并改 `left/top` 触发重排 | 若占比显著：平移中隐藏工具条、松手 120ms 淡入（与拖节点时的既有行为一致，`af91de8`） |
+| P5 | `Canvas.tsx:1095-1115` | 松手：`setViewportState` 引起的根组件重渲、视口持久化（项目序列化/IPC）、原图重新请求 | 量化松手后 1.5s 内最长任务并拆分归属 |
+| P6 | `CanvasGridBackground.tsx:99` | 网格层每帧走 `transform`；平移跨越网格周期时是否触发重绘 | 由 `layer-probe` 的网格层 `paintCount` 判定 |
+| P7 | `Model3DGenNode.tsx`、`Model3DViewStrip.tsx` | 3D 生成节点 DOM 与样式重（用户怀疑） | 去掉 3D 节点的 A/B；若有显著占比，定位到具体元素/样式 |
+| P8 | `index.css:441-444` 边流动动画 | 平移中已 `animation-play-state: paused`；核实边层是否仍重绘 | 依 trace |
+| P9 | 网格层与 viewport 是两条更新路径 | 网格（store 订阅直写）与节点层（React 渲染）是否同帧，避免「节点相对网格一顿一顿」的视觉错位 | 逐帧比对两者的平移量；错位则统一到同一更新路径 |
+
+## 不变的行为（必须有测试守住）
+
+- 手型模式左键拖空白平移；选择模式按住空格平移；选择模式左键框选；滚轮/捏合缩放；缩放停稳后画面清晰（L7c 的停稳像素比对方法）。
+- 缩放放大停稳后对焦节点加载原图；平移后新进入视口且满足条件的节点加载原图；不对不需要的节点请求原图。
+- 松手后视口持久化（`currentProject.viewport` 与 store 一致）；浮动工具条松手后恢复；选中边流动动画恢复且不跳相位；平移后网格与节点对齐（停稳像素比对）；屏外节点平移进入视口后完整显示，不留空白瓦片。
+- L7 的全部不变项（对齐吸附、Alt 复制、多选拖拽、一次拖拽一条撤销、3 种连线路由）。
+
+## 分工与顺序
+
+1. **L8a 基线与归因**（pi `tb-ds/deepseek-flash`，bench-only，不改 `src/`）：加 PAN 场景与变体、地板、探针；三种引擎/光栅测基线；按 P1–P9 给出每帧与起止开销归属，逐条确认或推翻。
+2. **R-L8 方案评审**（agy `gemini-4-neon` high，只读）：与 L8a 并行，评审度量口径、10 倍判据、P1–P9 改法与不变行为清单的漏洞。
+3. **L8b 实现**（agy `gemini-4-neon` high）：lead 按 L8a 数据与评审意见定稿后派发；逐项改、每项跑 bench 记录增益。
+4. **L8c 独立验收**（pi `tb-ds/deepseek-flash` 新会话）：不看 L8b 过程，按本文度量复测 + 不变行为清单 + `npm run verify`；同一提交另开 pi 新会话做只读代码评审，两者并行。
+5. 用户在 Mac 上用分支测试包做手感验收后合并。
