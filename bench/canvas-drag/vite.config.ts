@@ -53,6 +53,9 @@ function instrumentPlugin(): Plugin {
       if (probes.has('no-grid') && source === './ui/CanvasGridBackground') {
         return path.join(benchDir, 'overrides/noGridBackground.tsx');
       }
+      if (probes.has('grid-arch') && source === './ui/CanvasGridBackground') {
+        return path.join(benchDir, 'overrides/gridProbe.tsx');
+      }
       return null;
     },
     transform(code, id) {
@@ -74,6 +77,12 @@ function instrumentPlugin(): Plugin {
         if (probes.has('no-visible-only')) {
           next = next.replace(/\n(\s*)onlyRenderVisibleElements\n/, '\n$1onlyRenderVisibleElements={false}\n');
         }
+        if (probes.has('no-elevate-nodes') || probes.has('no-elevate-both')) {
+          next = next.replace('elementsSelectable', 'elementsSelectable\n        elevateNodesOnSelect={false}');
+        }
+        if (probes.has('no-elevate-edges') || probes.has('no-elevate-both')) {
+          next = next.replace('elementsSelectable', 'elementsSelectable\n        elevateEdgesOnSelect={false}');
+        }
         // P3 probe: pure panning must not drop the requested 2K originals (the
         // Canvas drops them in handleMoveStart).
         if (probes.has('keep-originals-on-pan')) {
@@ -92,6 +101,14 @@ function instrumentPlugin(): Plugin {
           ,
           '$1$2if (sz === anchor.zoom) return;\n$2$3'
         );
+        return next === code ? null : { code: next, map: null };
+      }
+      // L8b edge attribution probe: replace cubic bezier with straight segment to measure bezier length/curve cost.
+      if (probes.has('edge-straight')
+        && file === path.join(repoRoot, 'src/features/canvas/edges/DisconnectableEdge.tsx')) {
+        const next = code
+          .replace('getBezierPath,', 'getBezierPath, getStraightPath,')
+          .replace('getBezierPath({', 'getStraightPath({');
         return next === code ? null : { code: next, map: null };
       }
       return null;

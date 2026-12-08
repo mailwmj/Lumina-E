@@ -1497,8 +1497,8 @@ async function runOnce({ browser, url, args, index, runDir }) {
     // Let selection-driven work (image quality settle timers) finish before tracing.
     await page.waitForTimeout(700);
 
-    const cdp = await context.newCDPSession(page);
-    if (args.throttle > 1) {
+    const cdp = args.engine === 'chromium' ? await context.newCDPSession(page) : null;
+    if (cdp && args.throttle > 1) {
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: args.throttle });
     }
 
@@ -1509,27 +1509,35 @@ async function runOnce({ browser, url, args, index, runDir }) {
     await page.waitForTimeout(300);
     await page.evaluate(() => window.__bench.resetSamples());
 
-    await cdp.send('Profiler.enable');
-    await cdp.send('Profiler.setSamplingInterval', { interval: 250 });
-    await cdp.send('Profiler.start');
+    if (cdp) {
+      await cdp.send('Profiler.enable');
+      await cdp.send('Profiler.setSamplingInterval', { interval: 250 });
+      await cdp.send('Profiler.start');
 
-    await cdp.send('Tracing.start', {
-      traceConfig: {
-        includedCategories: TRACE_CATEGORIES,
-        recordMode: 'recordAsMuchAsPossible',
-      },
-      transferMode: 'ReturnAsStream',
-    });
+      await cdp.send('Tracing.start', {
+        traceConfig: {
+          includedCategories: TRACE_CATEGORIES,
+          recordMode: 'recordAsMuchAsPossible',
+        },
+        transferMode: 'ReturnAsStream',
+      });
+    }
 
     const positionsBefore = await page.evaluate(() => window.__bench.getPositions());
     const viewportBefore = await page.evaluate(() => window.__bench.getViewport());
-    await page.evaluate(() => performance.mark('bench-drag-start'));
+    await page.evaluate(() => {
+      window.__bench.markPhase('drag-start');
+      performance.mark('bench-drag-start');
+    });
     if (args.drag === 'edge-autopan') {
       await performEdgeAutoPanDrag(page, { dragNodeId, steps: args.steps });
     } else {
       await performDrag(page, { dragNodeId, steps: args.steps, stepPx: args.stepPx });
     }
-    await page.evaluate(() => performance.mark('bench-drag-end'));
+    await page.evaluate(() => {
+      window.__bench.markPhase('drag-end');
+      performance.mark('bench-drag-end');
+    });
     const pageSamples = await page.evaluate(() => ({
       inputLatency: window.__bench.inputLatency.slice(),
       frames: window.__bench.frames.slice(),
@@ -1537,18 +1545,25 @@ async function runOnce({ browser, url, args, index, runDir }) {
       storeUpdates: window.__bench.storeUpdates.slice(),
       storeChangeMs: window.__bench.storeChangeMs.slice(),
       componentProfile: window.__bench.componentProfile.slice(),
+      phaseMarks: window.__bench.phaseMarks.slice(),
+      longTasks: window.__bench.longTasks.slice(),
+      supportsLongTask: window.__bench.supportsLongTask,
     }));
     const inputLatency = pageSamples.inputLatency;
 
-    const { profile: cpuProfile } = await cdp.send('Profiler.stop');
-    await cdp.send('Profiler.disable').catch(() => undefined);
+    let cpuProfile = null;
+    let traceBuffer = null;
+    if (cdp) {
+      ({ profile: cpuProfile } = await cdp.send('Profiler.stop'));
+      await cdp.send('Profiler.disable').catch(() => undefined);
 
-    const tracingComplete = new Promise((resolve) => {
-      cdp.once('Tracing.tracingComplete', resolve);
-    });
-    await cdp.send('Tracing.end');
-    const { stream } = await tracingComplete;
-    const traceBuffer = await readCdpStream(cdp, stream);
+      const tracingComplete = new Promise((resolve) => {
+        cdp.once('Tracing.tracingComplete', resolve);
+      });
+      await cdp.send('Tracing.end');
+      const { stream } = await tracingComplete;
+      traceBuffer = await readCdpStream(cdp, stream);
+    }
 
     const positionsAfter = await page.evaluate(() => window.__bench.getPositions());
     const viewportAfter = await page.evaluate(() => window.__bench.getViewport());
@@ -1574,7 +1589,51 @@ async function runOnce({ browser, url, args, index, runDir }) {
       }))
       : null;
 
-    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => undefined);
+    if (cdp) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => undefined);
+
+    if (!cdp) {
+      const wk = summarizeWebkitPhases(pageSamples, { waitStopMs: 0 });
+      const zeroCats = { script: 0, style: 0, layout: 0, paint: 0, composite: 0, input: 0, other: 0 };
+      result.ok = true;
+      result.movedNodeCount = movedIds.length;
+      result.viewportDelta = {
+        x: viewportAfter.x - viewportBefore.x,
+        y: viewportAfter.y - viewportBefore.y,
+      };
+      result.selectedNodeCount = await page
+        .evaluate(() => window.__bench.getSelectedNodeIds().length)
+        .catch(() => 0);
+      result.webkit = wk;
+      result.analysis = {
+        inputFrameMs: { p50: wk.dragIntervalMs.p50, p95: wk.dragIntervalMs.p95, count: wk.dragFrames },
+        steadyFrameMs: { p50: wk.dragIntervalMs.p50, p95: wk.dragIntervalMs.p95 },
+        firstFrameMs: 0,
+        frameIntervalMs: { p50: wk.dragIntervalMs.p50, p95: wk.dragIntervalMs.p95 },
+        droppedFrames: wk.dragDroppedFrames,
+        frameCount: wk.dragFrames,
+        offMainMsPerFrame: { raster: 0, compositor: 0 },
+        categoryMsPerFrame: zeroCats,
+      };
+      result.interaction = {
+        totalMs: { p50: wk.dragIntervalMs.p50, p95: wk.dragIntervalMs.p95 },
+        mainMs: { p50: wk.dragIntervalMs.p50, p95: wk.dragIntervalMs.p95 },
+        offMainMsPerFrame: { raster: 0, compositor: 0 },
+        droppedFrames: wk.dragDroppedFrames,
+        frameCount: wk.dragFrames,
+      };
+      result.inputLatencyMs = inputLatency;
+      result.pageRecords = summarizePageRecords(pageSamples);
+      const storeChange = [...pageSamples.storeChangeMs].sort((a, b) => a - b);
+      result.storeChangeMs = {
+        count: storeChange.length,
+        mean: storeChange.length ? storeChange.reduce((s, v) => s + v, 0) / storeChange.length : 0,
+        p50: quantile(storeChange, 0.5),
+        p95: quantile(storeChange, 0.95),
+      };
+      result.cpuProfile = { top: [] };
+      result.consoleErrors = consoleErrors;
+      return result;
+    }
 
     const tracePath = path.join(runDir, `trace-run${index + 1}.json.gz`);
     if (args.keepTrace) {

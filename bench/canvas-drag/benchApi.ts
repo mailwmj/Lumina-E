@@ -64,6 +64,8 @@ export interface BenchApi {
   markPhase: (name: string) => void;
   /** Live canvas settings as seen by the bench entry (debugging aid). */
   getSettings: () => Record<string, unknown>;
+  /** Switch light/dark theme for visual diff verification. */
+  setTheme?: (theme: 'dark' | 'light') => void;
   /** Viewport control (implemented by the bench control component). */
   setZoom: (zoom: number, center?: { x: number; y: number }) => void;
   getZoom: () => number;
