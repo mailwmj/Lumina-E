@@ -22,10 +22,10 @@ jobs:
       LUMINA_CONTROL_PLANE_URL: ${{ vars.LUMINA_CONTROL_PLANE_URL || 'https://luminae.wmj.lol' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '20'
           cache: 'npm'
@@ -126,10 +126,10 @@ jobs:
       LUMINA_CONTROL_PLANE_URL: ${{ vars.LUMINA_CONTROL_PLANE_URL || 'https://luminae.wmj.lol' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '20'
           cache: 'npm'
@@ -247,7 +247,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
           fetch-tags: true
