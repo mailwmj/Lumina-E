@@ -12,6 +12,7 @@
 
 ## 最近完成
 
+- **节点工具条瘦身（v0.2.68 已发布：Actions run 48017562372 由 tag 推送触发，macOS universal dmg + Windows x64 安装包）** → `af91de8`：拖动任意节点时隐藏单选/多选工具条、松手 120ms 淡入；最多外露 3 个操作，其余进分组「更多」菜单（优先级与分组在 `nodeToolbarConfig.ts`）；工具条 48→40px；加载时清除残留 `dragging`。lead 实现，pi DeepSeek 独立审核并补 33 个测试。
 - **指令文本 → 检查 + 消融裁剪（2026-12-07）** → 新增 `npm run verify`、CI `ci.yml`、`scripts/conventions.test.mjs`、eslint 分层/图标/语言分支规则、i18n 一致性测试；按消融删除 SPEC/ARCHITECTURE/DESIGN/CONTEXT/external-agent-mcp（见 decisions.md 同日条目）。
 - **光锥 3D 作为第二个 3D 上游（L6 + tranapi B7，v0.2.67 已发布：Actions run 47681090235 手动触发，macOS universal dmg + Windows x64 安装包）** → 方案 `docs/plans/2026-12-06-guangzhui-3d.md`（已交付后删除，见 git `8fd48e9`）、卡片 `docs/plans/2026-12-06-guangzhui-3d-cards.md`（已交付后删除，见 git `8fd48e9`）。L6（`f737f2d`）：目录 `face_count.choices` 显示面数档位、`extra_params` 按模型隐藏参数、切模型按新模型归一化、中转下载超时 300s；lead 看 diff 与截图通过（用户约定不做代码评审）。tranapi B7 已部署东京（见 tranapi tracker）；生产模型 `studio-3d-lite`。G4 真实联调（新 DeepSeek 会话）+ lead 补测：单图 textured GLB、三视图 Geometry FBX 成功，STL/USDZ 上游固定失败 → 光锥只开放 GLB/FBX；白标 0 命中；计费 = 成功次数 × 80。光锥实际为混元 3.1 个人账号池（已告知用户）。
 - **L3-6 去除背景改为原地替换**（用户决定，v0.2.66，Actions run 47494537573 手动触发）→ 图片节点与 3D 视图条去背景直接换图、不建节点不改连线、一步撤销；分镜等来源的视角不提供入口；Sol 评审两轮。
