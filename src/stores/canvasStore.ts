@@ -507,11 +507,9 @@ function normalizeNodes(rawNodes: CanvasNode[]): CanvasNode[] {
         }
       }
 
-      return {
-        ...node,
-        type: node.type as CanvasNodeType,
-        data: mergedData,
-      };
+      // A save taken mid-drag must not reload as a node stuck dragging (it hides the toolbars).
+      const { dragging: _dragging, ...restNode } = node;
+      return { ...restNode, type: node.type as CanvasNodeType, data: mergedData };
     })
     .filter((node): node is CanvasNode => Boolean(node));
 }

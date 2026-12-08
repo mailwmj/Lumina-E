@@ -27,7 +27,13 @@ describe('generation info toolbar and popover', () => {
     await i18n.changeLanguage('zh'); container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); useCanvasStore.getState().setCanvasData([], []); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-  function button(label: string) { return Array.from(container.querySelectorAll('button')).find((item) => item.textContent === label)!; }
+  function button(label: string) {
+    const find = () => Array.from(container.querySelectorAll('button')).find((item) => item.textContent === label)!;
+    // Generation info sits in the toolbar's "More" menu on image results.
+    const more = container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('nodeToolbar.more')}"]`);
+    if (!find() && more && more.getAttribute('aria-expanded') !== 'true') act(() => more.click());
+    return find();
+  }
   async function render(withRecord = true, withSource = false) {
     const result = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.exportImage, { x: 700, y: 0 }, { imageUrl: '/output.png', ...(withRecord ? { generationRecord: record } : {}) });
     const source = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, { model: 'current-model' });
@@ -37,10 +43,10 @@ describe('generation info toolbar and popover', () => {
   }
   it('only offers generation info on results with a record and copies the readable prompt', async () => {
     await render(false); expect(button(i18n.t('generationRecord.title'))).toBeUndefined();
-    await render(); await act(async () => button(i18n.t('generationRecord.title')).click());
+    await render(); { const target = button(i18n.t('generationRecord.title')); await act(async () => target.click()); }
     expect(container.querySelector('[role="dialog"]')?.textContent).toContain(record.displayPrompt);
     expect(button(i18n.t('generationRecord.restore')).disabled).toBe(true);
-    await act(async () => button(i18n.t('generationRecord.copyPrompt')).click());
+    { const target = button(i18n.t('generationRecord.copyPrompt')); await act(async () => target.click()); }
     expect(mocks.writeText).toHaveBeenCalledWith(record.displayPrompt);
     expect(mocks.writeText).not.toHaveBeenCalledWith(record.prompt);
     expect(button(i18n.t('nodeToolbar.copied'))).toBeTruthy();
@@ -48,8 +54,8 @@ describe('generation info toolbar and popover', () => {
   it('keeps a model-unavailable notice in the popover after restoring and locating the source', async () => {
     useManagedCatalogStore.getState().clear();
     const { source } = await render(true, true);
-    await act(async () => button(i18n.t('generationRecord.title')).click());
-    await act(async () => button(i18n.t('generationRecord.restore')).click());
+    { const target = button(i18n.t('generationRecord.title')); await act(async () => target.click()); }
+    { const target = button(i18n.t('generationRecord.restore')); await act(async () => target.click()); }
     expect(container.querySelector('[role="status"]')?.textContent).toBe(i18n.t('generationRecord.modelUnavailable'));
     expect(useCanvasStore.getState().nodes.find((node) => node.id === source.id)?.data).toMatchObject({ model: 'current-model', size: '4K', prompt: record.prompt });
     expect(mocks.setCenter).toHaveBeenCalled();

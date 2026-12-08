@@ -38,6 +38,7 @@ import {
   Maximize02Icon,
   Message02Icon,
   MinusSignIcon,
+  MoreHorizontalIcon,
   Moon02Icon,
   MusicNote01Icon,
   PauseIcon,
@@ -113,6 +114,7 @@ export const Loader2 = createNamedIcon(Loading03Icon, 'Loader2');
 export const Maximize2 = createNamedIcon(Maximize02Icon, 'Maximize2');
 export const MessageCircle = createNamedIcon(Message02Icon, 'MessageCircle');
 export const Minus = createNamedIcon(MinusSignIcon, 'Minus');
+export const MoreHorizontal = createNamedIcon(MoreHorizontalIcon, 'MoreHorizontal');
 export const Moon = createNamedIcon(Moon02Icon, 'Moon');
 export const MousePointer2 = createNamedIcon(CursorPointer02Icon, 'MousePointer2');
 export const Music = createNamedIcon(MusicNote01Icon, 'Music');

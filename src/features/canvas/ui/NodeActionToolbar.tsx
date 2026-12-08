@@ -1,6 +1,7 @@
-import { ImageCopyButton } from './ImageCopyButton';
+import { useImageCopy } from './ImageCopyButton';
 import { downloadImage } from '../application/imageDownload';
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -19,6 +20,7 @@ import {
   Eraser,
   Eye,
   FolderOpen,
+  Info,
   Loader2,
   PenLine,
   RefreshCw,
@@ -78,8 +80,11 @@ import {
   NODE_TOOLBAR_ALIGN,
   NODE_TOOLBAR_CLASS,
   NODE_TOOLBAR_OFFSET,
+  NODE_TOOLBAR_PANEL_CLASS,
   NODE_TOOLBAR_POSITION,
+  partitionNodeToolbarActions,
 } from './nodeToolbarConfig';
+import { NodeToolbarOverflowMenu, type NodeToolbarAction } from './NodeToolbarOverflowMenu';
 
 interface NodeActionToolbarProps {
   node: CanvasWorkflowNode;
@@ -115,9 +120,10 @@ function resolveModel3dMenuPosition(anchor: { x: number; y: number }): {
   return { left: `${left}px`, top: `${top}px`, maxHeight: `${maxHeight}px` };
 }
 
-const TOOLBAR_BUTTON_RADIUS_CLASS = 'rounded-full';
-const TOOLBAR_NEUTRAL_BUTTON_CLASS =
-  '!border-transparent !bg-transparent text-text-dark hover:!border-transparent hover:!bg-[var(--ui-hover)]';
+const ICON_CLASS = 'h-3.5 w-3.5';
+const TOOLBAR_CHIP_CLASS =
+  'h-8 gap-1.5 rounded-full px-2.5 text-xs !border-transparent !bg-transparent text-text-dark hover:!border-transparent hover:!bg-[var(--ui-hover)]';
+const COPY_SUCCESS_CLASS = '!border-emerald-400/70 !bg-emerald-500/20 !text-emerald-200 hover:!bg-emerald-500/30';
 
 export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
   const { t, i18n } = useTranslation();
@@ -428,7 +434,9 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     && Boolean(node.data.imageUrl)
     && !node.data.isGenerating
     && !node.data.generationError;
-  const canCopyImage = (isUploadNode(node) || isExportImageNode(node)) && Boolean(node.data.imageUrl);
+  const copyImageSource = (isUploadNode(node) || isExportImageNode(node)) ? node.data.imageUrl || null : null;
+  const canCopyImage = Boolean(copyImageSource);
+  const imageCopy = useImageCopy(copyImageSource);
   const isImageNode = isUploadNode(node) || isExportImageNode(node);
   // Without an image_matting model in the catalog the entry point must not exist at all.
   const managedModels = useManagedCatalogStore((state) => state.models);
@@ -454,30 +462,138 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
       logger.warn('[NodeActionToolbar] background removal failed', { nodeId: node.id, error });
     }
   }, [isRemovingBackground, node.id, t]);
-  const hasVisibleActions = Boolean(
-    canRemoveBackground
-    || canViewModel3d
-    || canSplitModel3d
-    || canDownloadModel3d
-    || canShowGenerationRecord
-    || canCopyImage
-    || canAddNodeToAgentChat(node)
-    || hasOrigin
-    || canContinueFromImage(node)
-    || (!isImageEdit && (
-      tools.length > 0
-      || canReupload
-      || canCopyStoryboardText
-      || canCopyGenerationError
-      || canHandleImage
-      || canHandleVideo
-      || isGroupNode(node)
-    ))
-  );
+  const actions: NodeToolbarAction[] = [];
+  if (canShowGenerationRecord) {
+    actions.push({
+      id: 'generationRecord', icon: <Info className={ICON_CLASS} />, label: t('generationRecord.title'),
+      onSelect: () => canvasEventBus.publish('generation-record/open', { nodeId: node.id }),
+    });
+  }
+  if (canCopyImage) {
+    actions.push({
+      id: 'copyImage', icon: <Copy className={ICON_CLASS} />, label: imageCopy.label, disabled: imageCopy.busy,
+      keepMenuOpen: true, alert: imageCopy.error, onSelect: () => void imageCopy.copy(),
+    });
+  }
+  if (canViewModel3d) {
+    actions.push({
+      id: 'model3dView', icon: <Eye className={ICON_CLASS} />, label: t('model3d.toolbar.view'),
+      onSelect: () => canvasEventBus.publish('model3d-viewer/open', { nodeId: node.id }),
+    });
+  }
+  if (canSplitModel3d) {
+    actions.push({
+      id: 'model3dSplit', icon: <Blocks className={ICON_CLASS} />, label: t('model3d.toolbar.split'),
+      onSelect: () => createModel3dSplitNodeForResult(node.id),
+    });
+  }
+  if (canDownloadModel3d) {
+    actions.push({
+      id: 'download', icon: <Download className={ICON_CLASS} />, label: t('nodeToolbar.download'),
+      onSelect: (event) => {
+        // One artifact (single format, or the parts zip) saves straight away;
+        // formats and preset directories need the menu.
+        const presetRequired = downloadPresetPaths.length > 0;
+        const singleArtifact = model3dPartPaths ? true : model3dDownloadOptions.length === 1;
+        if (!presetRequired && singleArtifact) {
+          void handleModel3dDownload();
+          return;
+        }
+        model3dDownloadTriggerRef.current = event.currentTarget;
+        setModel3dDownloadAnchor({ x: event.clientX, y: event.clientY });
+      },
+    });
+  }
+  if (canAddNodeToAgentChat(node)) {
+    actions.push({
+      id: 'addToChat',
+      icon: isReferenced ? <Check className={ICON_CLASS} /> : <MessageSquarePlus className={ICON_CLASS} />,
+      label: t(isReferenced ? 'agent.toolbar.addedToChat' : 'agent.toolbar.addToChat'),
+      disabled: isReferenced,
+      onSelect: () => canvasEventBus.publish('agent/add-references', { nodeIds: [node.id] }),
+    });
+  }
+  if (hasOrigin) {
+    actions.push({
+      id: 'openConversation', icon: <MessageSquareText className={ICON_CLASS} />, label: t('agent.toolbar.openConversation'),
+      onSelect: () => canvasEventBus.publish('agent/open-origin', { nodeId: node.id }),
+    });
+  }
+  if (canContinueFromImage(node)) {
+    actions.push({
+      id: 'continueFromImage', icon: <Sparkles className={ICON_CLASS} />, label: t('nodeToolbar.continueFromImageShort'),
+      onSelect: () => continueFromImage(node.id),
+    });
+  }
+  if (!isImageEdit) {
+    for (const tool of tools) {
+      const Icon = toolIconMap[tool.icon] ?? Crop;
+      actions.push({
+        id: tool.type, icon: <Icon className={ICON_CLASS} />, label: resolveToolLabel(tool.type),
+        onSelect: () => canvasEventBus.publish('tool-dialog/open', { nodeId: node.id, toolType: tool.type }),
+      });
+    }
+    if (canReupload) {
+      actions.push({
+        id: 'reupload', icon: <RefreshCw className={ICON_CLASS} />, label: t('nodeToolbar.reupload'),
+        onSelect: () => canvasEventBus.publish('upload-node/reupload', { nodeId: node.id }),
+      });
+    }
+    if (canCopyStoryboardText) {
+      actions.push({
+        id: 'copyText', icon: <Copy className={ICON_CLASS} />,
+        label: isCopyTextSuccess ? t('nodeToolbar.copied') : t('nodeToolbar.copyText'),
+        chipClassName: isCopyTextSuccess ? COPY_SUCCESS_CLASS : '', keepMenuOpen: true,
+        onSelect: () => void handleCopyStoryboardText(),
+      });
+    }
+    if (canCopyGenerationError) {
+      actions.push({
+        id: 'copyErrorReport', icon: <Copy className={ICON_CLASS} />,
+        label: isCopyErrorSuccess ? t('nodeToolbar.copied') : t('nodeToolbar.copyErrorReport'),
+        chipClassName: isCopyErrorSuccess ? COPY_SUCCESS_CLASS : '!border-red-500/45 !bg-red-500/15 !text-red-200 hover:!bg-red-500/25',
+        keepMenuOpen: true,
+        onSelect: () => void handleCopyGenerationError(),
+      });
+    }
+    if (canRemoveBackground) {
+      actions.push({
+        id: 'removeBackground',
+        icon: isRemovingBackground ? <Loader2 className={`${ICON_CLASS} animate-spin`} /> : <Eraser className={ICON_CLASS} />,
+        label: t(isRemovingBackground ? 'nodeToolbar.removeBackgroundRunning' : 'nodeToolbar.removeBackground'),
+        disabled: isRemovingBackground,
+        onSelect: () => void handleRemoveBackground(),
+      });
+    }
+    if (canHandleImage || canHandleVideo) {
+      actions.push({
+        id: 'download', icon: <Download className={ICON_CLASS} />, label: t('nodeToolbar.download'),
+        onSelect: (event) => {
+          if (downloadPresetPaths.length === 0) {
+            void (canHandleVideo ? handleVideoDownloadSaveAs() : handleDownloadSaveAs());
+            return;
+          }
+          setDownloadMenu({ x: event.clientX, y: event.clientY });
+          setIsDownloadMenuVisible(false);
+        },
+      });
+    }
+    if (isGroupNode(node)) {
+      actions.push({
+        id: 'ungroup', icon: <Unlink2 className={ICON_CLASS} />, label: t('nodeToolbar.ungroup'), danger: true,
+        chipClassName: 'hover:!border-amber-400/60 hover:!bg-amber-500/20 hover:!text-amber-200',
+        onSelect: () => {
+          closeDownloadMenu();
+          ungroupNode(node.id);
+        },
+      });
+    }
+  }
 
-  if (!hasVisibleActions) {
+  if (actions.length === 0) {
     return null;
   }
+  const { inline, overflowSections } = partitionNodeToolbarActions(actions);
 
   return (
     <ReactFlowNodeToolbar
@@ -488,225 +604,25 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
       offset={NODE_TOOLBAR_OFFSET}
       className={NODE_TOOLBAR_CLASS}
     >
-      <UiPanel className="no-scrollbar flex h-12 max-w-[calc(100vw-24px)] items-center gap-0.5 overflow-x-auto rounded-full px-1.5 py-1 shadow-[var(--ui-shadow-toolbar)]">
-        {isExportImageNode(node) && node.data.generationRecord && node.data.imageUrl && !node.data.isGenerating && !node.data.generationError && (
-          <UiChipButton className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-            onClick={() => canvasEventBus.publish('generation-record/open', { nodeId: node.id })}>
-            <PenLine className="h-3.5 w-3.5" />{t('generationRecord.title')}
-          </UiChipButton>
-        )}
-        {(isUploadNode(node) || isExportImageNode(node)) && node.data.imageUrl && (
-          <ImageCopyButton source={node.data.imageUrl}
-            className={`inline-flex h-8 items-center gap-1.5 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`} />
-        )}
-        {canViewModel3d && (
-          <UiChipButton
-            key="model3d-view"
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-            onClick={() => canvasEventBus.publish('model3d-viewer/open', { nodeId: node.id })}
-          >
-            <Eye className="h-3.5 w-3.5" />
-            {t('model3d.toolbar.view')}
-          </UiChipButton>
-        )}
-        {canSplitModel3d && (
-          <UiChipButton
-            key="model3d-split"
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-            onClick={() => createModel3dSplitNodeForResult(node.id)}
-          >
-            <Blocks className="h-3.5 w-3.5" />
-            {t('model3d.toolbar.split')}
-          </UiChipButton>
-        )}
-        {canDownloadModel3d && (
-          <UiChipButton
-            key="model3d-download"
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              // One artifact (single format, or the parts zip) saves straight away;
-              // formats and preset directories need the menu.
-              const presetRequired = downloadPresetPaths.length > 0;
-              const singleArtifact = model3dPartPaths ? true : model3dDownloadOptions.length === 1;
-              if (!presetRequired && singleArtifact) {
-                void handleModel3dDownload();
-                return;
-              }
-              model3dDownloadTriggerRef.current = event.currentTarget;
-              setModel3dDownloadAnchor({ x: event.clientX, y: event.clientY });
-            }}
-          >
-            <Download className="h-3.5 w-3.5" />
-            {t('nodeToolbar.download')}
-          </UiChipButton>
-        )}
-        {canAddNodeToAgentChat(node) && (
-          <UiChipButton
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-            disabled={isReferenced}
-            onClick={() => canvasEventBus.publish('agent/add-references', { nodeIds: [node.id] })}
-          >
-            {isReferenced ? <Check className="h-3.5 w-3.5" /> : <MessageSquarePlus className="h-3.5 w-3.5" />}
-            {t(isReferenced ? 'agent.toolbar.addedToChat' : 'agent.toolbar.addToChat')}
-          </UiChipButton>
-        )}
-        {hasOrigin && (
-          <UiChipButton
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-            onClick={() => canvasEventBus.publish('agent/open-origin', { nodeId: node.id })}
-          >
-            <MessageSquareText className="h-3.5 w-3.5" />
-            {t('agent.toolbar.openConversation')}
-          </UiChipButton>
-        )}
-        {canContinueFromImage(node) && (
-          <UiChipButton
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-            onClick={() => continueFromImage(node.id)}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            {t('nodeToolbar.continueFromImage')}
-          </UiChipButton>
-        )}
-        {!isImageEdit && tools.map((tool) => {
-          const Icon = toolIconMap[tool.icon] ?? Crop;
-
-          return (
+      <UiPanel className={NODE_TOOLBAR_PANEL_CLASS}>
+        {inline.map((action) => (
+          <Fragment key={action.id}>
             <UiChipButton
-              key={tool.type}
-              className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-              onClick={() =>
-                canvasEventBus.publish('tool-dialog/open', {
-                  nodeId: node.id,
-                  toolType: tool.type,
-                })
-              }
+              className={`${TOOLBAR_CHIP_CLASS} ${action.chipClassName ?? ''}`}
+              disabled={action.disabled}
+              onClick={(event) => {
+                event.stopPropagation();
+                action.onSelect(event);
+              }}
             >
-              <Icon className="h-3.5 w-3.5" />
-              {resolveToolLabel(tool.type)}
+              {action.icon}
+              {action.label}
             </UiChipButton>
-          );
-        })}
-        {!isImageEdit && canReupload && (
-          <UiChipButton
-            key="upload-reupload"
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-            onClick={() =>
-              canvasEventBus.publish('upload-node/reupload', {
-                nodeId: node.id,
-              })
-            }
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            {t('nodeToolbar.reupload')}
-          </UiChipButton>
-        )}
-        {!isImageEdit && canCopyStoryboardText && (
-          <UiChipButton
-            key="storyboard-text-copy"
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS} ${
-              isCopyTextSuccess
-                ? '!border-emerald-400/70 !bg-emerald-500/20 !text-emerald-200 hover:!bg-emerald-500/30'
-                : ''
-            }`}
-            onClick={() => {
-              void handleCopyStoryboardText();
-            }}
-          >
-            <Copy className="h-3.5 w-3.5" />
-            {t('nodeToolbar.copyText')}
-          </UiChipButton>
-        )}
-        {!isImageEdit && canCopyGenerationError && (
-          <UiChipButton
-            key="generation-error-copy"
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS} ${
-              isCopyErrorSuccess
-                ? '!border-emerald-400/70 !bg-emerald-500/20 !text-emerald-200 hover:!bg-emerald-500/30'
-                : '!border-red-500/45 !bg-red-500/15 !text-red-200 hover:!bg-red-500/25'
-            }`}
-            onClick={() => {
-              void handleCopyGenerationError();
-            }}
-          >
-            <Copy className="h-3.5 w-3.5" />
-            {isCopyErrorSuccess ? t('nodeToolbar.copied') : t('nodeToolbar.copyErrorReport')}
-          </UiChipButton>
-        )}
-        {!isImageEdit && canRemoveBackground && (
-          <UiChipButton
-            key="image-remove-background"
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-            disabled={isRemovingBackground}
-            onClick={(event) => {
-              event.stopPropagation();
-              void handleRemoveBackground();
-            }}
-          >
-            {isRemovingBackground ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Eraser className="h-3.5 w-3.5" />
-            )}
-            {t(isRemovingBackground ? 'nodeToolbar.removeBackgroundRunning' : 'nodeToolbar.removeBackground')}
-          </UiChipButton>
-        )}
-        {!isImageEdit && canHandleImage && (
-          <UiChipButton
-            key="image-download"
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (downloadPresetPaths.length === 0) {
-                void handleDownloadSaveAs();
-                return;
-              }
-              setDownloadMenu({
-                x: event.clientX,
-                y: event.clientY,
-              });
-              setIsDownloadMenuVisible(false);
-            }}
-          >
-            <Download className="h-3.5 w-3.5" />
-            {t('nodeToolbar.download')}
-          </UiChipButton>
-        )}
-        {!isImageEdit && canHandleVideo && (
-          <UiChipButton
-            key="video-download"
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (downloadPresetPaths.length === 0) {
-                void handleVideoDownloadSaveAs();
-                return;
-              }
-              setDownloadMenu({
-                x: event.clientX,
-                y: event.clientY,
-              });
-              setIsDownloadMenuVisible(false);
-            }}
-          >
-            <Download className="h-3.5 w-3.5" />
-            {t('nodeToolbar.download')}
-          </UiChipButton>
-        )}
-        {!isImageEdit && isGroupNode(node) && (
-          <UiChipButton
-            key="group-ungroup"
-            className={`h-8 ${TOOLBAR_BUTTON_RADIUS_CLASS} px-2.5 text-xs ${TOOLBAR_NEUTRAL_BUTTON_CLASS} hover:!border-amber-400/60 hover:!bg-amber-500/20 hover:!text-amber-200`}
-            onClick={(event) => {
-              event.stopPropagation();
-              closeDownloadMenu();
-              ungroupNode(node.id);
-            }}
-          >
-            <Unlink2 className="h-3.5 w-3.5" />
-            {t('nodeToolbar.ungroup')}
-          </UiChipButton>
+            {action.alert && <span role="alert" className="max-w-xs text-xs text-red-500">{action.alert}</span>}
+          </Fragment>
+        ))}
+        {overflowSections.length > 0 && (
+          <NodeToolbarOverflowMenu sections={overflowSections} triggerClassName={`${TOOLBAR_CHIP_CLASS} w-8 justify-center !px-0`} />
         )}
       </UiPanel>
 

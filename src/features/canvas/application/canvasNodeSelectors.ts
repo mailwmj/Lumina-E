@@ -66,6 +66,8 @@ export function createSelectedNodeIdsSelector() {
 }
 
 export const selectWorkflowNodes = createWorkflowNodesSelector();
+// Boolean so subscribers re-render on drag start/end, not on every drag frame.
+export const selectIsNodeDragging = ({ nodes }: CanvasNodesState): boolean => nodes.some((node) => node.dragging === true);
 export const selectSelectedNodeIds = createSelectedNodeIdsSelector();
 
 // Weak keys release old snapshots after history drops them. All node selectors

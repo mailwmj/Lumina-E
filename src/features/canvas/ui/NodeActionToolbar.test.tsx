@@ -59,7 +59,7 @@ describe('NodeActionToolbar', () => {
   const render = async (type: CanvasNodeType, data: Partial<CanvasNodeData>) => {
     const node = canvasNodeFactory.createNode(type, { x: 0, y: 0 }, data);
     await act(async () => root.render(<NodeActionToolbar node={node} />));
-    return Array.from(container.querySelectorAll('button')).find((button) => button.textContent === i18n.t('nodeToolbar.continueFromImage'));
+    return Array.from(container.querySelectorAll('button')).find((button) => button.textContent === i18n.t('nodeToolbar.continueFromImageShort'));
   };
   it.each([CANVAS_NODE_TYPES.exportImage, CANVAS_NODE_TYPES.upload])('shows the action on an available image: %s', async (type) => {
     expect(await render(type, { imageUrl: '/image.png' })).toBeTruthy();
@@ -69,17 +69,22 @@ describe('NodeActionToolbar', () => {
   ])('hides the action on an unavailable result: %j', async (data) => {
     expect(await render(CANVAS_NODE_TYPES.exportImage, data)).toBeUndefined();
   });
+  // Lower-priority actions live in the "More" menu; open it when the action is not inline.
+  const findButton = (key: string) => {
+    const find = () => Array.from(container.querySelectorAll('button')).find((button) => button.textContent === i18n.t(key));
+    const more = container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('nodeToolbar.more')}"]`);
+    if (!find() && more && more.getAttribute('aria-expanded') !== 'true') act(() => more.click());
+    return find();
+  };
   it('offers image copy on uploads and passes the original image source to the application service', async () => {
     await render(CANVAS_NODE_TYPES.upload, { imageUrl: '/original.png', previewImageUrl: '/preview.jpg' });
-    const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('nodeToolbar.copyImage')}"]`)!;
+    const button = findButton('nodeToolbar.copyImage')!;
     expect(button).toBeTruthy();
     await act(async () => button.click());
     expect(copy).toHaveBeenCalledWith('/original.png');
   });
 
 
-  const findButton = (key: string) => Array.from(container.querySelectorAll('button'))
-    .find((button) => button.textContent === i18n.t(key));
 
   it.each(['zh', 'en'])('publishes the image reference intent in %s', async (language) => {
     await i18n.changeLanguage(language);
@@ -329,7 +334,7 @@ describe('NodeActionToolbar', () => {
     }
     await act(async () => root.render(<Harness showToolbar />));
 
-    await act(async () => { findButton('nodeToolbar.removeBackground')!.click(); await Promise.resolve(); });
+    { const target = findButton('nodeToolbar.removeBackground')!; await act(async () => { target.click(); await Promise.resolve(); }); }
 
     // Unmount toolbar (simulating deselection) before the async job fails.
     await act(async () => root.render(<Harness showToolbar={false} />));

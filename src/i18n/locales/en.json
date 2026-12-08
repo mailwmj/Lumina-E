@@ -237,6 +237,8 @@
     "copyImage": "Copy image",
     "copyImageFailed": "Could not copy image: {{message}}",
     "continueFromImage": "Generate from this image",
+    "continueFromImageShort": "Continue",
+    "more": "More",
     "removeBackground": "Remove background",
     "removeBackgroundRunning": "Removing background…",
     "removeBackgroundFailed": "Background removal failed. Try again.",

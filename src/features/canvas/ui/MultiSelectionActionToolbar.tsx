@@ -21,6 +21,7 @@ import {
   NODE_TOOLBAR_ALIGN,
   NODE_TOOLBAR_CLASS,
   NODE_TOOLBAR_OFFSET,
+  NODE_TOOLBAR_PANEL_CLASS,
   NODE_TOOLBAR_POSITION,
 } from './nodeToolbarConfig';
 
@@ -178,7 +179,7 @@ export const MultiSelectionActionToolbar = memo(({
       offset={NODE_TOOLBAR_OFFSET}
       className={NODE_TOOLBAR_CLASS}
     >
-      <UiPanel className="no-scrollbar flex h-12 max-w-[calc(100vw-24px)] items-center gap-0.5 overflow-x-auto rounded-full px-1.5 py-1 shadow-[var(--ui-shadow-toolbar)]">
+      <UiPanel className={NODE_TOOLBAR_PANEL_CLASS}>
         {agentNodeIds.length > 0 && (
           <UiChipButton
             className={TOOLBAR_CHIP_CLASS}

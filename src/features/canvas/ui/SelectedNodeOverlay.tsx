@@ -2,6 +2,7 @@ import { GenerationRecordPopover } from './GenerationRecordPopover';
 import { memo, useMemo } from 'react';
 
 import {
+  selectIsNodeDragging,
   selectSelectedNodeIds,
   selectWorkflowNodes,
 } from '@/features/canvas/application/canvasNodeSelectors';
@@ -14,6 +15,7 @@ export const SelectedNodeOverlay = memo(() => {
   const workflowNodes = useCanvasStore(selectWorkflowNodes);
   const selectedNodeIds = useCanvasStore(selectSelectedNodeIds);
   const selectedNodeId = useCanvasStore((state) => state.selectedNodeId);
+  const isDragging = useCanvasStore(selectIsNodeDragging);
 
   const workflowNodesById = useMemo(
     () => new Map(workflowNodes.map((node) => [node.id, node] as const)),
@@ -33,7 +35,8 @@ export const SelectedNodeOverlay = memo(() => {
 
   return <>
     <GenerationRecordPopover />
-    {selectedNodes.length > 1 ? <MultiSelectionActionToolbar selectedNodes={selectedNodes} />
+    {/* Toolbars stay out of the way while nodes move and fade back in on drop. */}
+    {isDragging ? null : selectedNodes.length > 1 ? <MultiSelectionActionToolbar selectedNodes={selectedNodes} />
       : selectedNode && canShowNodeActionToolbar(selectedNode) ? <NodeActionToolbar node={selectedNode} /> : null}
   </>;
 });
