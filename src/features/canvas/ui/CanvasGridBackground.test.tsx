@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+// @ts-expect-error node builtins are outside the app type program (see vite.config.ts).
+import { readFileSync } from 'node:fs';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -201,10 +203,8 @@ describe('CanvasGridBackground', () => {
     expect(layer?.style.getPropertyValue('--canvas-grid-size')).toBe('72px');
   });
 
-  it('tracks light/dark theme color variables without baking static colors onto the layer', async () => {
-    const { readFileSync } = await import('node:fs');
-    const path = await import('node:path');
-    const css = readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  it('tracks light/dark theme color variables without baking static colors onto the layer', () => {
+    const css = readFileSync('src/index.css', 'utf8');
     const rootBlock = css.match(/:root\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
     const darkBlock = css.match(/\.dark\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
     const layerBlock = css.match(/\.canvas-grid-background__layer\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
