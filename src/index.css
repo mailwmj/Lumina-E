@@ -231,6 +231,12 @@ html[data-platform='macos'] #root {
   background-color: var(--canvas-bg);
 }
 
+/* Remove the redundant stacking context on the renderer wrapper so WebKit does
+   not composite an extra full-viewport overlap layer over the grid. */
+.canvas-surface .react-flow__renderer {
+  z-index: auto;
+}
+
 .canvas-grid-background {
   position: absolute;
   inset: 0;
