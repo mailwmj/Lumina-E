@@ -29,14 +29,12 @@ interface PendingPreviewResult {
 interface UseCanvasImagePreviewBackfillInput {
   projectId: string | null;
   workflowNodes: readonly CanvasWorkflowNode[];
-  isInteractionActive: boolean;
   updateNodeDataWithoutHistory: (nodeId: string, data: Partial<CanvasNodeData>) => void;
 }
 
 export function useCanvasImagePreviewBackfill({
   projectId,
   workflowNodes,
-  isInteractionActive,
   updateNodeDataWithoutHistory,
 }: UseCanvasImagePreviewBackfillInput): void {
   const completedJobKeysRef = useRef(new Set<string>());
@@ -62,97 +60,126 @@ export function useCanvasImagePreviewBackfill({
   }, [projectId]);
 
   useEffect(() => {
-    if (!projectId || isInteractionActive) {
+    if (!projectId) {
       return;
     }
 
-    const timer = window.setTimeout(() => {
-      const run = async () => {
-        if (runningRef.current) {
-          return;
-        }
-        const runToken = projectRunTokenRef.current;
-        runningRef.current = true;
+    let timer: number | null = null;
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
 
-        try {
-          while (
-            runToken === projectRunTokenRef.current
-            && !useCanvasImageQualityStore.getState().isInteractionActive
-          ) {
-            for (const [key, pending] of pendingResultsRef.current) {
-              const node = useCanvasStore.getState().nodes.find((item) => item.id === pending.job.nodeId);
-              if (node) {
-                const patch = createCanvasImagePreviewPatch(
-                  node,
-                  pending.job,
-                  pending
-                );
-                if (patch) {
-                  updateNodeDataWithoutHistory(pending.job.nodeId, patch);
-                }
+    const run = async () => {
+      if (runningRef.current) {
+        return;
+      }
+      const runToken = projectRunTokenRef.current;
+      runningRef.current = true;
+
+      try {
+        while (
+          runToken === projectRunTokenRef.current
+          && !useCanvasImageQualityStore.getState().isInteractionActive
+        ) {
+          for (const [key, pending] of pendingResultsRef.current) {
+            const node = useCanvasStore.getState().nodes.find((item) => item.id === pending.job.nodeId);
+            if (node) {
+              const patch = createCanvasImagePreviewPatch(
+                node,
+                pending.job,
+                pending
+              );
+              if (patch) {
+                updateNodeDataWithoutHistory(pending.job.nodeId, patch);
               }
-              completedJobKeysRef.current.add(key);
-              pendingResultsRef.current.delete(key);
             }
+            completedJobKeysRef.current.add(key);
+            pendingResultsRef.current.delete(key);
+          }
 
-            const jobs = collectCanvasImagePreviewJobs(workflowNodesRef.current);
-            const job = jobs.find((candidate) => !completedJobKeysRef.current.has(
-              getCanvasImagePreviewJobKey(candidate)
-            ));
-            if (!job) {
+          const jobs = collectCanvasImagePreviewJobs(workflowNodesRef.current);
+          const job = jobs.find((candidate) => !completedJobKeysRef.current.has(
+            getCanvasImagePreviewJobKey(candidate)
+          ));
+          if (!job) {
+            return;
+          }
+
+          const key = getCanvasImagePreviewJobKey(job);
+          try {
+            const prepared = await createNodeImagePreview(
+              job.imageUrl,
+              CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
+              projectId
+            );
+            if (runToken !== projectRunTokenRef.current) {
+              return;
+            }
+            if (useCanvasImageQualityStore.getState().isInteractionActive) {
+              pendingResultsRef.current.set(key, {
+                job,
+                previewImageUrl: prepared.previewImageUrl,
+                referenceImageUrl: prepared.referenceImageUrl,
+              });
               return;
             }
 
-            const key = getCanvasImagePreviewJobKey(job);
-            try {
-              const prepared = await createNodeImagePreview(
-                job.imageUrl,
-                CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
-                projectId
-              );
-              if (runToken !== projectRunTokenRef.current) {
-                return;
+            const node = useCanvasStore.getState().nodes.find((item) => item.id === job.nodeId);
+            if (node) {
+              const patch = createCanvasImagePreviewPatch(node, job, prepared);
+              if (patch) {
+                updateNodeDataWithoutHistory(job.nodeId, patch);
               }
-              if (useCanvasImageQualityStore.getState().isInteractionActive) {
-                pendingResultsRef.current.set(key, {
-                  job,
-                  previewImageUrl: prepared.previewImageUrl,
-                  referenceImageUrl: prepared.referenceImageUrl,
-                });
-                return;
-              }
-
-              const node = useCanvasStore.getState().nodes.find((item) => item.id === job.nodeId);
-              if (node) {
-                const patch = createCanvasImagePreviewPatch(node, job, prepared);
-                if (patch) {
-                  updateNodeDataWithoutHistory(job.nodeId, patch);
-                }
-              }
-              completedJobKeysRef.current.add(key);
-            } catch (error) {
-              if (runToken !== projectRunTokenRef.current) {
-                return;
-              }
-              completedJobKeysRef.current.add(key);
-              logger.warn('[canvas-image-preview] unable to create preview', {
-                nodeId: job.nodeId,
-                error,
-              });
             }
-          }
-        } finally {
-          if (runToken === projectRunTokenRef.current) {
-            runningRef.current = false;
+            completedJobKeysRef.current.add(key);
+          } catch (error) {
+            if (runToken !== projectRunTokenRef.current) {
+              return;
+            }
+            completedJobKeysRef.current.add(key);
+            logger.warn('[canvas-image-preview] unable to create preview', {
+              nodeId: job.nodeId,
+              error,
+            });
           }
         }
-      };
+      } finally {
+        if (runToken === projectRunTokenRef.current) {
+          runningRef.current = false;
+        }
+      }
+    };
 
-      void run();
-    }, BACKFILL_IDLE_DELAY_MS);
+    const schedule = () => {
+      clearTimer();
+      if (useCanvasImageQualityStore.getState().isInteractionActive) {
+        return;
+      }
+      timer = window.setTimeout(() => {
+        timer = null;
+        void run();
+      }, BACKFILL_IDLE_DELAY_MS);
+    };
+
+    schedule();
+
+    const unsubscribe = useCanvasImageQualityStore.subscribe((state, previousState) => {
+      if (state.isInteractionActive === previousState.isInteractionActive) {
+        return;
+      }
+      if (state.isInteractionActive) {
+        clearTimer();
+      } else {
+        schedule();
+      }
+    });
 
     return () => {
-      window.clearTimeout(timer);
+      clearTimer();
+      unsubscribe();
     };
-  }, [isInteractionActive, projectId, updateNodeDataWithoutHistory, workflowNodes]);
+  }, [projectId, updateNodeDataWithoutHistory, workflowNodes]);
 }

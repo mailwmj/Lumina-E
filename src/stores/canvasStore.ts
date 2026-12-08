@@ -1,5 +1,6 @@
 import { closedImageViewer, openedImageViewer, navigatedImageViewer, type ImageViewerItem, type ImageViewerState } from '@/features/canvas/application/imageViewerState';
 import { create } from 'zustand';
+import { classifyNodeChanges } from './canvasNodeChanges';
 import { logger } from '@/lib/logger';
 import {
   Connection,
@@ -821,43 +822,16 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   onNodesChange: (changes) => {
     set((state) => {
-      const removedNodeIds = new Set(
-        changes
-          .filter((change): change is NodeChange<CanvasNode> & { id: string } =>
-            change.type === 'remove' && typeof change.id === 'string'
-          )
-          .map((change) => change.id)
-      );
-      const removedEdges = removedNodeIds.size > 0
+      const {
+        removedNodeIds, resizedNodeIds, contextAwareGenerationResizeIds, hasMeaningfulChange,
+        hasDragMove, hasDragEnd, hasResizeMove, hasResizeEnd, hasReplaceChange,
+      } = classifyNodeChanges(changes);
+      const hasRemovedNodes = removedNodeIds !== null && removedNodeIds.size > 0;
+      const removedEdges = hasRemovedNodes
         ? state.edges.filter(
-          (edge) => removedNodeIds.has(edge.source) || removedNodeIds.has(edge.target)
+          (edge) => removedNodeIds!.has(edge.source) || removedNodeIds!.has(edge.target)
         )
         : [];
-      const resizedNodeIds = new Set(
-        changes
-          .filter(
-            (change): change is NodeChange<CanvasNode> & { id: string } =>
-              change.type === 'dimensions'
-              && 'resizing' in change
-              && change.resizing === false
-              && typeof change.id === 'string'
-          )
-          .map((change) => change.id)
-      );
-      const contextAwareGenerationResizeIds = new Set(
-        changes
-          .filter(
-            (change): change is NodeChange<CanvasNode> & { id: string } =>
-              change.type === 'dimensions'
-              && 'resizing' in change
-              && (
-                change.resizing === true
-                || (change.resizing === false && change.setAttributes !== true)
-              )
-              && typeof change.id === 'string'
-          )
-          .map((change) => change.id)
-      );
 
       let nextNodes = applyNodeChanges<CanvasNode>(changes, state.nodes);
       if (removedEdges.length > 0) {
@@ -867,49 +841,22 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         );
       }
       const nextEdges = removedEdges.length > 0
-        ? state.edges.filter((edge) => !removedNodeIds.has(edge.source) && !removedNodeIds.has(edge.target))
+        ? state.edges.filter((edge) => !removedNodeIds!.has(edge.source) && !removedNodeIds!.has(edge.target))
         : state.edges;
-      if (resizedNodeIds.size > 0 || contextAwareGenerationResizeIds.size > 0) {
+      if (resizedNodeIds !== null || contextAwareGenerationResizeIds !== null) {
         nextNodes = nextNodes.map((node) => {
-          const shouldLockImageSize = resizedNodeIds.has(node.id) && isImageAutoResizableType(node.type);
+          const shouldLockImageSize =
+            (resizedNodeIds?.has(node.id) ?? false) && isImageAutoResizableType(node.type);
           const shouldLockContextAwareGenerationSize =
-            contextAwareGenerationResizeIds.has(node.id) && isContextAwareGenerationNode(node.type);
+            (contextAwareGenerationResizeIds?.has(node.id) ?? false)
+            && isContextAwareGenerationNode(node.type);
           if (!shouldLockImageSize && !shouldLockContextAwareGenerationSize) {
             return node;
           }
           return withManualSizeLock(node);
         });
       }
-      // React Flow measurements carry no `resizing` flag and repeat whenever a
-      // restored snapshot lacks `measured`, so recording them trapped undo.
-      const hasMeaningfulChange = changes.some((change) =>
-        change.type !== 'select'
-        && !(change.type === 'dimensions' && change.resizing === undefined)
-      );
-      const hasDragMove = changes.some(
-        (change) =>
-          change.type === 'position' &&
-          'dragging' in change &&
-          Boolean(change.dragging)
-      );
-      const hasDragEnd = changes.some(
-        (change) =>
-          change.type === 'position' &&
-          'dragging' in change &&
-          change.dragging === false
-      );
-      const hasResizeMove = changes.some(
-        (change) =>
-          change.type === 'dimensions' &&
-          'resizing' in change &&
-          Boolean(change.resizing)
-      );
-      const hasResizeEnd = changes.some(
-        (change) =>
-          change.type === 'dimensions' &&
-          'resizing' in change &&
-          change.resizing === false
-      );
+
       const hasInteractionMove = hasDragMove || hasResizeMove;
       const hasInteractionEnd = hasDragEnd || hasResizeEnd;
 
@@ -935,11 +882,17 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         nextDragHistorySnapshot = null;
       }
 
+      const shouldResolveNodeRefs = hasRemovedNodes || hasReplaceChange;
+
       return {
         nodes: nextNodes,
         edges: nextEdges,
-        selectedNodeId: resolveSelectedNodeId(state.selectedNodeId, nextNodes),
-        activeToolDialog: resolveActiveToolDialog(state.activeToolDialog, nextNodes),
+        selectedNodeId: shouldResolveNodeRefs
+          ? resolveSelectedNodeId(state.selectedNodeId, nextNodes)
+          : state.selectedNodeId,
+        activeToolDialog: shouldResolveNodeRefs
+          ? resolveActiveToolDialog(state.activeToolDialog, nextNodes)
+          : state.activeToolDialog,
         history: nextHistory,
         dragHistorySnapshot: nextDragHistorySnapshot,
       };

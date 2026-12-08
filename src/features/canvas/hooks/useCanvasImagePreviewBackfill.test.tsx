@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANVAS_NODE_TYPES, type CanvasNode } from '../domain/canvasNodes';
 import { selectWorkflowNodes } from '../application/canvasNodeSelectors';
+import { useCanvasImageQualityStore } from '../application/canvasImageQualityStore';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useCanvasImagePreviewBackfill } from './useCanvasImagePreviewBackfill';
 
@@ -28,7 +29,6 @@ function Harness() {
   useCanvasImagePreviewBackfill({
     projectId: 'project',
     workflowNodes,
-    isInteractionActive: false,
     updateNodeDataWithoutHistory,
   });
   return null;
@@ -41,12 +41,14 @@ describe('useCanvasImagePreviewBackfill', () => {
     vi.useFakeTimers();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     createNodeImagePreview.mockReset();
+    useCanvasImageQualityStore.getState().setInteractionActive(false);
     useCanvasStore.setState({ nodes: [imageNode('a'), imageNode('b')] });
     root = createRoot(document.createElement('div'));
   });
 
   afterEach(() => {
     act(() => root.unmount());
+    useCanvasImageQualityStore.getState().setInteractionActive(false);
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -67,6 +69,43 @@ describe('useCanvasImagePreviewBackfill', () => {
       });
     }
 
+    const data = useCanvasStore.getState().nodes.map((node) => node.data.previewImageUrl);
+    expect(data).toEqual(['a.png.preview', 'b.png.preview']);
+    expect(createNodeImagePreview).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels the pending backfill timer on interaction start and reschedules after interaction ends', async () => {
+    createNodeImagePreview.mockImplementation(async (imageUrl: string) => ({
+      previewImageUrl: `${imageUrl}.preview`,
+      referenceImageUrl: `${imageUrl}.reference`,
+    }));
+
+    act(() => root.render(<Harness />));
+
+    // Before the 700ms idle delay elapses, interaction starts and must clear the pending timer.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    act(() => {
+      useCanvasImageQualityStore.getState().setInteractionActive(true);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(createNodeImagePreview).not.toHaveBeenCalled();
+
+    // Ending interaction reschedules a fresh 700ms idle timer.
+    act(() => {
+      useCanvasImageQualityStore.getState().setInteractionActive(false);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(createNodeImagePreview).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
     const data = useCanvasStore.getState().nodes.map((node) => node.data.previewImageUrl);
     expect(data).toEqual(['a.png.preview', 'b.png.preview']);
     expect(createNodeImagePreview).toHaveBeenCalledTimes(2);

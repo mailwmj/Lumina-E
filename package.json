@@ -21,7 +21,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --max-warnings=0",
     "test": "vitest run",
-    "verify": "npm run typecheck && npm run lint && npm run test"
+    "verify": "npm run typecheck && npm run lint && npm run test",
+    "bench:canvas-drag": "node bench/canvas-drag/run.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.77",
@@ -68,6 +69,7 @@
     "autoprefixer": "^10.4.21",
     "eslint": "^9.39.4",
     "happy-dom": "^20.11.2",
+    "playwright-core": "^1.65.2",
     "postcss": "^8.5.3",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.7.3",

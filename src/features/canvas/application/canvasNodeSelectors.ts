@@ -66,6 +66,11 @@ export function createSelectedNodeIdsSelector() {
 }
 
 export const selectWorkflowNodes = createWorkflowNodesSelector();
+// Keep small-to-medium projects (typical <= 30 nodes) mounted so fast wheel
+// zooms avoid mid-gesture mount/raster spikes; virtualize large canvases.
+export const CANVAS_VIRTUALIZATION_NODE_THRESHOLD = 48;
+export const selectShouldVirtualizeCanvas = ({ nodes }: CanvasNodesState): boolean =>
+  nodes.length > CANVAS_VIRTUALIZATION_NODE_THRESHOLD;
 // Boolean so subscribers re-render on drag start/end, not on every drag frame.
 export const selectIsNodeDragging = ({ nodes }: CanvasNodesState): boolean => nodes.some((node) => node.dragging === true);
 export const selectSelectedNodeIds = createSelectedNodeIdsSelector();
