@@ -46,17 +46,31 @@ const CSS_RULES: Record<string, string> = {
   'will-change': '.react-flow__node { will-change: transform; }',
   // Z2 probe: bitmap-scale the whole viewport while zooming.
   'viewport-will-change': '.react-flow__viewport { will-change: transform; }',
+  // P1 probes: the pan-time `will-change` rule in src/index.css:432, removed or
+  // made permanent. Both are `!important` so they win over the app stylesheet.
+  'no-viewport-will-change':
+    '.canvas-interacting.canvas-viewport-moving .react-flow__viewport { will-change: auto !important; }',
+  'viewport-will-change-always': '.react-flow__viewport { will-change: transform !important; }',
+  // Attribution probes (they change appearance on purpose, never a fix): keep the
+  // layout, drop the pixels. `no-images` hides node <img>s, `no-edges` the edge layer.
+  'no-images': '.react-flow__node img { visibility: hidden !important; }',
+  'no-edges': '.react-flow__edges { display: none !important; }',
+  // Attribution probe: keep the selected node's 1px ring, drop its 18px glow.
+  'no-selected-shadow': '.react-flow__node.selected { --node-selected-shadow: 0 0 0 1px rgb(var(--accent-rgb) / 0.4) !important; }',
 };
 
 function applyCssOverrides(): void {
-  const rules = cssOverrides.map((name) => CSS_RULES[name]).filter(Boolean);
+  // `--probe` shares the probe namespace with the build-time probes; the ones
+  // that are pure CSS rules are applied here as well so one flag list drives all.
+  const names = [...cssOverrides, ...probes].filter((name) => CSS_RULES[name]);
+  const rules = names.map((name) => CSS_RULES[name]);
   if (rules.length === 0) return;
   const style = document.createElement('style');
   style.textContent = rules.join('\n');
   document.head.appendChild(style);
 }
 
-const fixture = buildFixture(fixtureId);
+const fixture = buildFixture(fixtureId, { without3d: probes.has('no-3d') });
 
 /**
  * Z4 probe: never request the 2048px originals, so zoom start/end cannot swap

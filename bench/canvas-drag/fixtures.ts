@@ -10,7 +10,7 @@ import {
   type CanvasNodeType,
 } from '@/features/canvas/domain/canvasNodes';
 
-export type BenchFixtureId = 'F1' | 'F2';
+export type BenchFixtureId = 'F1' | 'F2' | 'F3';
 
 /** Ten-node cluster in F2 used by the marquee multi-select drag (hub first). */
 const F2_MARQUEE_NODE_IDS = [
@@ -256,6 +256,55 @@ function buildF2(): BenchFixture {
   };
 }
 
-export function buildFixture(id: BenchFixtureId): BenchFixture {
-  return id === 'F2' ? buildF2() : buildF1();
+/** Small canvas (5 nodes): the "few nodes, same DPR" control for the pan bench. */
+function buildF3(): BenchFixture {
+  const editA = editNode('edit-a', 0, 0, 520, 360, 1, LONG_PROMPT);
+  const editMain = editNode('edit-main', 700, 300, 560, 380, 2, LONG_PROMPT);
+  const nodes = [
+    editA,
+    editMain,
+    resultNode('result-1', 1500, 40, 340, 4),
+    resultNode('result-2', 1500, 440, 340, 5),
+    resultNode('result-3', 1500, 840, 340, 6),
+  ];
+  const edges = [
+    edge('edit-a', 'edit-main', { valueType: 'image', inputOrder: 0 }),
+    edge('edit-main', 'result-1', { valueType: 'image', inputOrder: 0 }),
+    edge('edit-main', 'result-2', { valueType: 'image', inputOrder: 0 }),
+    edge('edit-main', 'result-3', { valueType: 'image', inputOrder: 0 }),
+  ];
+  return {
+    id: 'F3',
+    nodes,
+    edges,
+    viewport: { x: 40, y: 40, zoom: 0.62 },
+    dragNodeId: 'edit-main',
+    dragMode: 'single',
+    marqueeNodeIds: ['edit-main'],
+  };
+}
+
+export interface BenchFixtureOptions {
+  /** A/B probe `no-3d`: drop the 3D generation node and every edge touching it. */
+  without3d?: boolean;
+}
+
+function without3dNodes(fixture: BenchFixture): BenchFixture {
+  const dropped = new Set(
+    fixture.nodes
+      .filter((node) => node.type === CANVAS_NODE_TYPES.model3dGen)
+      .map((node) => node.id)
+  );
+  if (dropped.size === 0) return fixture;
+  return {
+    ...fixture,
+    nodes: fixture.nodes.filter((node) => !dropped.has(node.id)),
+    edges: fixture.edges.filter((edge) => !dropped.has(edge.source) && !dropped.has(edge.target)),
+    marqueeNodeIds: fixture.marqueeNodeIds.filter((id) => !dropped.has(id)),
+  };
+}
+
+export function buildFixture(id: BenchFixtureId, options: BenchFixtureOptions = {}): BenchFixture {
+  const fixture = id === 'F2' ? buildF2() : id === 'F3' ? buildF3() : buildF1();
+  return options.without3d ? without3dNodes(fixture) : fixture;
 }

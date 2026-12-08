@@ -15,6 +15,8 @@ import {
 } from '@xyflow/react';
 import { installBenchApi } from '../benchApi';
 import type { BenchFixture } from '../fixtures';
+import { CANVAS_VIRTUALIZATION_NODE_THRESHOLD } from '@/features/canvas/application/canvasNodeSelectors';
+import { BenchFlowControls } from '../BenchFlowControls';
 import { FloorEdge, nodeTypes } from './nodes';
 
 interface FloorFlowProps {
@@ -99,9 +101,11 @@ function FloorFlowInner({ fixture, routing }: FloorFlowProps) {
       multiSelectionKeyCode="Shift"
       selectionKeyCode={null}
       deleteKeyCode={null}
-      onlyRenderVisibleElements
+      onlyRenderVisibleElements={fixture.nodes.length > CANVAS_VIRTUALIZATION_NODE_THRESHOLD}
       proOptions={{ hideAttribution: true }}
-    />
+    >
+      <BenchFlowControls />
+    </ReactFlow>
   );
 }
 
