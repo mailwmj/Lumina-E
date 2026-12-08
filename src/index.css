@@ -439,11 +439,11 @@ html[data-platform='macos'] #root {
   will-change: transform;
 }
 
-/* Disable node/handle transitions while panning, dragging, or resizing so WebKit
-   avoids a ~75ms per-frame compositing cliff after selecting a node. */
-.canvas-interacting .react-flow__nodes,
-.canvas-interacting .react-flow__nodes *,
-.canvas-interacting .react-flow__node .react-flow__handle {
+/* Disable handle transitions while dragging the pane so WebKit avoids a ~75ms
+   per-frame compositing cliff after selecting a node. Keying off React Flow's
+   .react-flow__pane.dragging stays constant for the whole pan gesture, never
+   toggles during edge-start panning, and preserves idle hover fade transitions. */
+.react-flow__pane.dragging .react-flow__node .react-flow__handle {
   transition: none;
 }
 
