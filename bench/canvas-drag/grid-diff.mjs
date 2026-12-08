@@ -130,6 +130,34 @@ async function freezeAnimationsForShot(page) {
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
+async function waitForVisualSettle(page) {
+  await page.waitForTimeout(600);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const prevSrcs = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('img')).map((img) => img.currentSrc || img.getAttribute('src') || '')
+    );
+    await page.waitForFunction(
+      () => Array.from(document.querySelectorAll('img')).every((img) => {
+        const src = img.getAttribute('src');
+        return !src || (img.complete && img.naturalWidth > 0);
+      }),
+      null,
+      { timeout: 10_000 }
+    );
+    await page.evaluate(async () => {
+      const imgs = Array.from(document.querySelectorAll('img')).filter((img) => img.getAttribute('src'));
+      await Promise.all(imgs.map((img) => (typeof img.decode === 'function' ? img.decode().catch(() => {}) : Promise.resolve())));
+    });
+    await page.waitForTimeout(200);
+    const nextSrcs = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('img')).map((img) => img.currentSrc || img.getAttribute('src') || '')
+    );
+    if (prevSrcs.length === nextSrcs.length && prevSrcs.every((s, i) => s === nextSrcs[i])) {
+      break;
+    }
+  }
+}
+
 async function openSelectedPage(browser, port) {
   const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: DPR });
   const page = await context.newPage();
@@ -202,7 +230,7 @@ async function capture(outDir) {
       for (const zoom of ZOOMS) {
         const vp = viewportForZoom(zoom);
         await page.evaluate((v) => window.__bench.setViewport(v), vp);
-        await page.waitForTimeout(450);
+        await waitForVisualSettle(page);
         await freezeAnimationsForShot(page);
         const key = `${theme}-z${zoom}`;
         const file = path.join(absOut, `full-${key}.png`);
@@ -267,10 +295,11 @@ async function compare(dirA, dirB, outDir = dirB) {
           const isOccupied = new Uint8Array(width * height);
           const markRect = (rect, padCss = 0) => {
             if (!rect || rect.width <= 0 || rect.height <= 0) return;
-            const x0 = Math.max(0, Math.floor((rect.x - padCss) * dpr));
-            const y0 = Math.max(0, Math.floor((rect.y - padCss) * dpr));
-            const x1 = Math.min(width, Math.ceil((rect.x + rect.width + padCss) * dpr));
-            const y1 = Math.min(height, Math.ceil((rect.y + rect.height + padCss) * dpr));
+            const x0 = Math.max(0, Math.min(width, Math.floor((rect.x - padCss) * dpr)));
+            const y0 = Math.max(0, Math.min(height, Math.floor((rect.y - padCss) * dpr)));
+            const x1 = Math.max(0, Math.min(width, Math.ceil((rect.x + rect.width + padCss) * dpr)));
+            const y1 = Math.max(0, Math.min(height, Math.ceil((rect.y + rect.height + padCss) * dpr)));
+            if (x1 <= x0 || y1 <= y0) return;
             for (let py = y0; py < y1; py += 1) {
               isOccupied.fill(1, py * width + x0, py * width + x1);
             }
@@ -279,10 +308,11 @@ async function compare(dirA, dirB, outDir = dirB) {
           const isNodeInterior = new Uint8Array(width * height);
           const markInterior = (rect) => {
             if (!rect || rect.width <= 8 || rect.height <= 8) return;
-            const x0 = Math.max(0, Math.ceil((rect.x + 2) * dpr));
-            const y0 = Math.max(0, Math.ceil((rect.y + 2) * dpr));
-            const x1 = Math.min(width, Math.floor((rect.x + rect.width - 2) * dpr));
-            const y1 = Math.min(height, Math.floor((rect.y + rect.height - 2) * dpr));
+            const x0 = Math.max(0, Math.min(width, Math.ceil((rect.x + 2) * dpr)));
+            const y0 = Math.max(0, Math.min(height, Math.ceil((rect.y + 2) * dpr)));
+            const x1 = Math.max(0, Math.min(width, Math.floor((rect.x + rect.width - 2) * dpr)));
+            const y1 = Math.max(0, Math.min(height, Math.floor((rect.y + rect.height - 2) * dpr)));
+            if (x1 <= x0 || y1 <= y0) return;
             for (let py = y0; py < y1; py += 1) {
               isNodeInterior.fill(1, py * width + x0, py * width + x1);
             }
@@ -466,7 +496,7 @@ async function rapidZoomCheck(outDir, refDir) {
     const { context, page } = await openSelectedPage(browser, port);
     // Capture clean settled reference at 0.62
     await page.evaluate(() => window.__bench.setViewport({ x: 40, y: 40, zoom: 0.62 }));
-    await page.waitForTimeout(450);
+    await waitForVisualSettle(page);
     await freezeAnimationsForShot(page);
     const refFile = path.join(absOut, 'rapid-zoom-ref.png');
     await page.screenshot({ path: refFile });
@@ -477,7 +507,7 @@ async function rapidZoomCheck(outDir, refDir) {
       await page.evaluate((zoom) => window.__bench.setViewport({ x: 40, y: 40, zoom }), z);
       await page.waitForTimeout(30);
     }
-    await page.waitForTimeout(450);
+    await waitForVisualSettle(page);
     await freezeAnimationsForShot(page);
     const afterFile = path.join(absOut, 'rapid-zoom-after.png');
     await page.screenshot({ path: afterFile });
