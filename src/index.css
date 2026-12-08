@@ -433,6 +433,14 @@ html[data-platform='macos'] #root {
   will-change: transform;
 }
 
+/* Disable node/handle transitions while panning, dragging, or resizing so WebKit
+   avoids a ~75ms per-frame compositing cliff after selecting a node. */
+.canvas-interacting .react-flow__nodes,
+.canvas-interacting .react-flow__nodes *,
+.canvas-interacting .react-flow__node .react-flow__handle {
+  transition: none;
+}
+
 .react-flow__node.dragging,
 .canvas-dragging .react-flow__node.selected {
   will-change: transform;
