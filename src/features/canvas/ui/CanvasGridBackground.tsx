@@ -123,6 +123,10 @@ export const CanvasGridBackground = memo(({ gap }: CanvasGridBackgroundProps) =>
         ? `translate3d(${gridTransform.tx}px, ${gridTransform.ty}px, 0px)`
         : `translate3d(${gridTransform.tx}px, ${gridTransform.ty}px, 0px) scale(${gridTransform.scale})`;
       clearSettle();
+      // Pure panning keeps scale === 1 and wraps modulo tile size, so no post-gesture settle repaint is needed.
+      if (gridTransform.scale === 1) {
+        return;
+      }
       settleTimerRef.current = setTimeout(() => {
         settleTimerRef.current = null;
         const target = layerRef.current;

@@ -27,8 +27,9 @@
   --success-rgb: 5 150 105;
   --ui-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --canvas-bg: #f4f4f5;
-  --canvas-grid-dot: rgba(9, 9, 11, 0.2);
-  --canvas-grid-line: rgba(9, 9, 11, 0.06);
+  /* Pre-multiplied by the former 0.92 layer opacity so the grid layer stays at opacity: 1. */
+  --canvas-grid-dot: rgba(9, 9, 11, 0.184);
+  --canvas-grid-line: rgba(9, 9, 11, 0.0552);
   --ui-surface-panel: #ffffff;
   --ui-surface-elevated: #ffffff;
   --ui-surface-field: #fafafa;
@@ -75,8 +76,8 @@
   --success-rgb: 52 211 153;
   --canvas-handle-border: #18181b;
   --canvas-bg: #030303;
-  --canvas-grid-dot: rgba(255, 255, 255, 0.2);
-  --canvas-grid-line: rgba(255, 255, 255, 0.043);
+  --canvas-grid-dot: rgba(255, 255, 255, 0.184);
+  --canvas-grid-line: rgba(255, 255, 255, 0.03956);
   --ui-surface-panel: #18181b;
   --ui-surface-elevated: #202024;
   --ui-surface-field: #111113;
@@ -248,7 +249,6 @@ html[data-platform='macos'] #root {
   width: calc(150% + var(--canvas-grid-size, 72px));
   height: calc(150% + var(--canvas-grid-size, 72px));
   transform-origin: 0 0;
-  opacity: 0.92;
   will-change: transform;
   background-image:
     radial-gradient(

@@ -170,4 +170,65 @@ describe('CanvasGridBackground', () => {
     expect(layer?.style.getPropertyValue('--canvas-grid-y')).toBe(`${expected.y}px`);
     expect(layer?.style.transform).toBe('translate3d(0px, 0px, 0px)');
   });
+
+  it('skips post-gesture settle repaint after a pure pan (scale === 1)', () => {
+    act(() => {
+      root.render(<CanvasGridBackground gap={72} />);
+    });
+
+    const layer = container.querySelector<HTMLDivElement>('.canvas-grid-background__layer');
+    expect(layer).not.toBeNull();
+
+    act(() => {
+      storeState.setTransform([-120, -45, 1]);
+      storeState.setTransform([-240, -90, 1]);
+    });
+
+    const panTransform = layer?.style.transform;
+    expect(panTransform).toMatch(/^translate3d\(/);
+    expect(panTransform).not.toContain('scale(');
+    expect(layer?.style.getPropertyValue('--canvas-grid-x')).toBe('0px');
+    expect(layer?.style.getPropertyValue('--canvas-grid-y')).toBe('0px');
+
+    // Advancing well past settle delay must not reset transform or rewrite CSS grid vars.
+    act(() => {
+      vi.advanceTimersByTime(CANVAS_GRID_SETTLE_DELAY_MS * 3);
+    });
+
+    expect(layer?.style.transform).toBe(panTransform);
+    expect(layer?.style.getPropertyValue('--canvas-grid-x')).toBe('0px');
+    expect(layer?.style.getPropertyValue('--canvas-grid-y')).toBe('0px');
+    expect(layer?.style.getPropertyValue('--canvas-grid-size')).toBe('72px');
+  });
+
+  it('tracks light/dark theme color variables without baking static colors onto the layer', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const css = readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+    const rootBlock = css.match(/:root\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    const darkBlock = css.match(/\.dark\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    const layerBlock = css.match(/\.canvas-grid-background__layer\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+
+    const lightDot = rootBlock.match(/--canvas-grid-dot:\s*([^;]+);/)?.[1]?.trim();
+    const darkDot = darkBlock.match(/--canvas-grid-dot:\s*([^;]+);/)?.[1]?.trim();
+    const lightLine = rootBlock.match(/--canvas-grid-line:\s*([^;]+);/)?.[1]?.trim();
+    const darkLine = darkBlock.match(/--canvas-grid-line:\s*([^;]+);/)?.[1]?.trim();
+
+    expect(lightDot).toBeTruthy();
+    expect(darkDot).toBeTruthy();
+    expect(lightDot).not.toBe(darkDot);
+    expect(lightLine).toBeTruthy();
+    expect(darkLine).toBeTruthy();
+    expect(lightLine).not.toBe(darkLine);
+    expect(layerBlock).toContain('var(--canvas-grid-dot)');
+    expect(layerBlock).toContain('var(--canvas-grid-line)');
+    expect(layerBlock).not.toMatch(/\bopacity\s*:/);
+
+    act(() => {
+      root.render(<CanvasGridBackground gap={72} />);
+    });
+    const layer = container.querySelector<HTMLDivElement>('.canvas-grid-background__layer');
+    expect(layer?.style.backgroundImage).toBe('');
+    expect(layer?.style.opacity).toBe('');
+  });
 });
