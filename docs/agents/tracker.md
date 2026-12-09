@@ -41,5 +41,5 @@
 - L3-5 建议：重试等待中结果节点改连后，错误回包仍覆盖结果（`model3dSplitRun.ts:296`）；白模格式回落取 GLB 而非目录首个非 OBJ 格式（`model3dGenerationRun.ts:139`）。
 - L1b 建议：同 epoch 刷新与 `login`/`change_password` 写文件的极端调度用旧快照覆盖（持 `file_lock` 读最新会话或加轮换序号）；Windows 杀软锁文件时 rename 短退避重试；迟到 401 日志准确反映文件是否已删。
 - 登出与刷新竞态：刷新已在服务端轮换、回包未到时登出，服务端旧会话 30 天后过期；可选改进为登出走 `refresh_gate` 等待在途刷新完成后再撤销（L1 第二轮探针）。
-- 发版流程：v0.2.65 推送 tag 后 `Build Lumina` 未被 tag push 触发（近几次发版均为手动），需 `gh workflow run build.yml --ref vX.Y.Z -f release_tag=vX.Y.Z -f release_notes="$(cat docs/releases/vX.Y.Z.md)"` 补触发；原因未查（2026-12-05）。
+- 发版流程：v0.2.65 推送 tag 后 `Build Lumina` 未被 tag push 触发（近几次发版均为手动），需 `gh workflow run build.yml --ref vX.Y.Z -f release_tag=vX.Y.Z -f release_notes="$(cat docs/releases/vX.Y.Z.md)"` 补触发；原因未查（2026-12-05）。v0.2.68/v0.2.69/v0.2.70 三次 tag 推送均自动触发，问题未复现（2026-12-09 复核）。
 - 遗留命名检查：`en.json` 中 `autoVideo`/`sd2VideoGen` 仅用于二期预留节点，暂不影响一期；待建立一键 `verify` 桌面端冒烟脚本（`npm run lint` / `npm run verify` 已于 2026-12-07 补齐）。
