@@ -1,5 +1,6 @@
 // Shared bench/public bridge between the bench page and the Playwright runner.
 // Bench-only module; never imported by src/.
+import { useCanvasImageQualityStore } from '@/features/canvas/application/canvasImageQualityStore';
 import type { BenchFixture, BenchFixtureId } from './fixtures';
 import {
   profilerRecords,
@@ -63,14 +64,87 @@ export interface BenchApi {
   markPhase: (name: string) => void;
   /** Live canvas settings as seen by the bench entry (debugging aid). */
   getSettings: () => Record<string, unknown>;
+  /** Switch light/dark theme for visual diff verification. */
+  setTheme?: (theme: 'dark' | 'light') => void;
   /** Viewport control (implemented by the bench control component). */
   setZoom: (zoom: number, center?: { x: number; y: number }) => void;
   getZoom: () => number;
   getViewport: () => { x: number; y: number; zoom: number };
   setViewport: (viewport: { x: number; y: number; zoom: number }) => void;
   panBy: (dx: number, dy: number) => void;
+  /**
+   * P9 sampler: within one rAF tick, read the inline transforms of the node
+   * viewport (React-rendered) and the grid layer (store-subscriber written), so
+   * a frame where one moved and the other did not is visible as-is.
+   */
+  panFrames: PanFrameSample[];
+  startPanFrames: () => void;
+  stopPanFrames: () => void;
+  /** Inline `style` writes on `.react-flow__node-toolbar` (it positions itself per frame). */
+  toolbarStyleMutations: number[];
+  /** Timestamps of `.canvas-viewport-moving` class switches (the will-change layer flip). */
+  viewportMovingToggles: number[];
+  /** `<img src>` removed / restored by the viewport intersection observer. */
+  imageSrcRemovals: number[];
+  imageSrcRestores: number[];
+  /**
+   * `<img>` elements added/removed from the DOM. CanvasNodeImage keys the image by
+   * src and drops `src` when it leaves the 320px overscan, which unmounts the
+   * element, so these are the "image was released / re-decoded" events.
+   */
+  imageElementAdds: number[];
+  imageElementRemoves: number[];
+  getImageQuality: () => {
+    requestedOriginalNodeIds: string[];
+    retainedOriginalNodeIds: string[];
+    focusedNodeId: string | null;
+    isOriginalImageMode: boolean;
+    isInteractionActive: boolean;
+  };
+  /** Canvas onMoveStart / onMoveEnd calls (bench-only wrappers in Canvas.tsx). */
+  moveStartTimes: number[];
+  moveEndTimes: number[];
+  recordMoveStart: () => void;
+  recordMoveEnd: () => void;
   resetSamples: () => void;
   errors: string[];
+}
+
+export interface PanFrameSample {
+  t: number;
+  /** Inline transform strings as the frame composited them. */
+  viewport: string;
+  grid: string;
+  /** Parsed translation/scale (CSS px); NaN when the element is missing. */
+  viewportX: number;
+  viewportY: number;
+  viewportScale: number;
+  gridX: number;
+  gridY: number;
+  gridScale: number;
+  /** `--canvas-grid-size` (CSS px) read once when the sampler started; 0 = no grid. */
+  gridPattern: number;
+  /** `.canvas-viewport-moving` present: the CSS will-change layer switch is on. */
+  viewportMoving: boolean;
+}
+
+const NUMBER = '(-?[0-9.]+)';
+
+/** Parse `translate(x,y) scale(s)`, `translate3d(x,y,z) scale(s)` or `matrix(...)`. */
+export function parseTransform(value: string): { x: number; y: number; scale: number } | null {
+  if (!value) return null;
+  const matrix = value.match(new RegExp(`^matrix\\(${NUMBER}, *${NUMBER}, *${NUMBER}, *${NUMBER}, *${NUMBER}, *${NUMBER}\\)$`));
+  if (matrix) {
+    return { x: Number(matrix[5]), y: Number(matrix[6]), scale: Number(matrix[1]) };
+  }
+  const translate = value.match(new RegExp(`^translate(?:3d)?\\(${NUMBER}px, *${NUMBER}px(?:, *${NUMBER}px)?\\)`));
+  if (!translate) return null;
+  const scaleMatch = value.match(new RegExp(`scale\\(${NUMBER}\\)`));
+  return {
+    x: Number(translate[1]),
+    y: Number(translate[2]),
+    scale: scaleMatch ? Number(scaleMatch[1]) : 1,
+  };
 }
 
 export interface InstallBenchApiArgs {
@@ -103,6 +177,42 @@ export function installBenchApi({ fixture, floor, routing, getNodes, getEdges }:
   const phaseMarks: { name: string; t: number }[] = [];
   let supportsLongTask = false;
   const profile: ProfileRecord[] = [];
+  const panFrames: PanFrameSample[] = [];
+  const toolbarStyleMutations: number[] = [];
+  const viewportMovingToggles: number[] = [];
+  const imageSrcRemovals: number[] = [];
+  const imageSrcRestores: number[] = [];
+  const imageElementAdds: number[] = [];
+  const imageElementRemoves: number[] = [];
+  const moveStartTimes: number[] = [];
+  const moveEndTimes: number[] = [];
+  const imageRemoved = new WeakMap<Element, boolean>();
+  let panFrameHandle = 0;
+  let panGridPattern = 0;
+
+  const readPanFrame = () => {
+    const viewportEl = document.querySelector<HTMLElement>('.react-flow__viewport');
+    const gridEl = document.querySelector<HTMLElement>('.canvas-grid-background__layer');
+    const viewport = viewportEl?.style.transform ?? '';
+    const grid = gridEl?.style.transform ?? '';
+    const parsedViewport = parseTransform(viewport);
+    const parsedGrid = parseTransform(grid);
+    panFrames.push({
+      t: performance.now(),
+      viewport,
+      grid,
+      viewportX: parsedViewport?.x ?? NaN,
+      viewportY: parsedViewport?.y ?? NaN,
+      viewportScale: parsedViewport?.scale ?? NaN,
+      gridX: parsedGrid?.x ?? NaN,
+      gridY: parsedGrid?.y ?? NaN,
+      gridScale: parsedGrid?.scale ?? NaN,
+      gridPattern: panGridPattern,
+      viewportMoving: document.querySelector('.canvas-viewport-moving') !== null,
+    });
+    if (panFrames.length > 20_000) panFrames.splice(0, 10_000);
+    panFrameHandle = requestAnimationFrame(readPanFrame);
+  };
   const api: BenchApi = {
     ready: false,
     fixture: fixture.id,
@@ -149,6 +259,44 @@ export function installBenchApi({ fixture, floor, routing, getNodes, getEdges }:
     getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
     setViewport: () => undefined,
     panBy: () => undefined,
+    panFrames,
+    toolbarStyleMutations,
+    viewportMovingToggles,
+    imageSrcRemovals,
+    imageSrcRestores,
+    imageElementAdds,
+    imageElementRemoves,
+    getImageQuality: () => {
+      const quality = useCanvasImageQualityStore.getState();
+      return {
+        requestedOriginalNodeIds: [...quality.requestedOriginalNodeIds],
+        retainedOriginalNodeIds: [...quality.retainedOriginalNodeIds],
+        focusedNodeId: quality.focusedNodeId,
+        isOriginalImageMode: quality.isOriginalImageMode,
+        isInteractionActive: quality.isInteractionActive,
+      };
+    },
+    moveStartTimes,
+    moveEndTimes,
+    recordMoveStart: () => {
+      moveStartTimes.push(performance.now());
+    },
+    recordMoveEnd: () => {
+      moveEndTimes.push(performance.now());
+    },
+    startPanFrames: () => {
+      if (panFrameHandle !== 0) return;
+      panFrames.length = 0;
+      const gridEl = document.querySelector<HTMLElement>('.canvas-grid-background__layer');
+      panGridPattern = gridEl
+        ? Number.parseFloat(getComputedStyle(gridEl).getPropertyValue('--canvas-grid-size')) || 0
+        : 0;
+      panFrameHandle = requestAnimationFrame(readPanFrame);
+    },
+    stopPanFrames: () => {
+      if (panFrameHandle !== 0) cancelAnimationFrame(panFrameHandle);
+      panFrameHandle = 0;
+    },
     resetSamples: () => {
       inputLatency.length = 0;
       storeUpdates.length = 0;
@@ -158,6 +306,15 @@ export function installBenchApi({ fixture, floor, routing, getNodes, getEdges }:
       gridStyleMutations.length = 0;
       longTasks.length = 0;
       phaseMarks.length = 0;
+      panFrames.length = 0;
+      toolbarStyleMutations.length = 0;
+      viewportMovingToggles.length = 0;
+      imageSrcRemovals.length = 0;
+      imageSrcRestores.length = 0;
+      imageElementAdds.length = 0;
+      imageElementRemoves.length = 0;
+      moveStartTimes.length = 0;
+      moveEndTimes.length = 0;
       performance.clearMarks();
       profile.length = 0;
       resetRenderRecords();
@@ -186,18 +343,60 @@ export function installBenchApi({ fixture, floor, routing, getNodes, getEdges }:
   };
 
   // Source swaps show up as `src` attribute mutations on the node <img>.
+  const MOVING_CLASS = 'canvas-viewport-moving';
+  const hasMovingClass = (value: string | null) => Boolean(value && value.split(/\s+/).includes(MOVING_CLASS));
+
   const observer = new MutationObserver((records) => {
     for (const record of records) {
+      if (record.attributeName === 'class') {
+        const target = record.target as Element;
+        if (!target.classList?.contains('canvas-interacting')
+          && !target.classList?.contains(MOVING_CLASS)) continue;
+        if (hasMovingClass(record.oldValue) !== target.classList.contains(MOVING_CLASS)) {
+          viewportMovingToggles.push(performance.now());
+        }
+        continue;
+      }
       if (record.attributeName === 'style') {
+        const target = record.target as HTMLElement;
         // The grid element rewrites its CSS variables on every viewport change.
-        if ((record.target as HTMLElement).classList?.contains('canvas-grid-background')) {
+        if (target.classList?.contains('canvas-grid-background')
+          || target.classList?.contains('canvas-grid-background__layer')) {
           gridStyleMutations.push(performance.now());
+        }
+        // NodeToolbar positions itself with a transform write per frame (P4).
+        if (target.classList?.contains('react-flow__node-toolbar')) {
+          toolbarStyleMutations.push(performance.now());
+        }
+        continue;
+      }
+      if (record.type === 'childList') {
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          const element = node as HTMLElement;
+          if (element.tagName === 'IMG') imageElementAdds.push(performance.now());
+          else if (element.querySelector?.('img')) imageElementAdds.push(performance.now());
+        }
+        for (const node of record.removedNodes) {
+          if (node.nodeType !== 1) continue;
+          const element = node as HTMLElement;
+          if (element.tagName === 'IMG') imageElementRemoves.push(performance.now());
+          else if (element.querySelector?.('img')) imageElementRemoves.push(performance.now());
         }
         continue;
       }
       if (record.attributeName !== 'src') continue;
       const target = record.target as HTMLImageElement;
       const src = String(target.getAttribute('src') ?? '');
+      if (src === '' || target.getAttribute('src') === null) {
+        if (!imageRemoved.get(target)) {
+          imageRemoved.set(target, true);
+          imageSrcRemovals.push(performance.now());
+        }
+      } else if (imageRemoved.get(target)) {
+        imageRemoved.set(target, false);
+        imageSrcRestores.push(performance.now());
+      }
       if (imageSwaps.length < 20_000) {
         imageSwaps.push({ t: performance.now(), src: src.replace(/^.*\//, '') });
       }
@@ -205,7 +404,9 @@ export function installBenchApi({ fixture, floor, routing, getNodes, getEdges }:
   });
   observer.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ['src', 'style'],
+    attributeOldValue: true,
+    attributeFilter: ['src', 'style', 'class'],
+    childList: true,
     subtree: true,
   });
 

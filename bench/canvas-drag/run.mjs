@@ -16,7 +16,12 @@ import { fileURLToPath } from 'node:url';
 import { chromium, webkit } from 'playwright-core';
 import { build } from 'vite';
 import { ensureAssets } from './assets.mjs';
-import { analyzeInteractionTrace, analyzeTrace, findLongestTasks } from './trace.mjs';
+import {
+  analyzeInteractionTrace,
+  analyzeTrace,
+  findLongestTasks,
+  findWindowFunctions,
+} from './trace.mjs';
 
 const benchDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(benchDir, '../..');
@@ -57,8 +62,15 @@ function parseArgs(argv) {
     engine: 'chromium',
     gpu: 'auto',
     grid: false,
+    panSelect: 'result-1',
+    panStart: 'blank',
+    panDir: null,
+    panZoom: null,
+    panOriginals: false,
+    panSettleMs: 1500,
     out: reportsDir,
   };
+  let stepPxGiven = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const next = () => {
@@ -71,7 +83,7 @@ function parseArgs(argv) {
       case '--floor': args.floor = true; break;
       case '--runs': args.runs = Number(next()); break;
       case '--steps': args.steps = Number(next()); break;
-      case '--step-px': args.stepPx = Number(next()); break;
+      case '--step-px': args.stepPx = Number(next()); stepPxGiven = true; break;
       case '--drag': args.drag = next(); break;
       case '--routing': args.routing = next(); break;
       case '--css': args.css = next(); break;
@@ -84,6 +96,12 @@ function parseArgs(argv) {
       case '--engine': args.engine = next(); break;
       case '--gpu': args.gpu = next(); break;
       case '--grid': args.grid = true; break;
+      case '--pan-select': args.panSelect = next(); break;
+      case '--pan-start': args.panStart = next(); break;
+      case '--pan-dir': args.panDir = next(); break;
+      case '--pan-zoom': args.panZoom = Number(next()); break;
+      case '--pan-originals': args.panOriginals = true; break;
+      case '--pan-settle-ms': args.panSettleMs = Number(next()); break;
       case '--out': args.out = path.resolve(repoRoot, next()); break;
       case '--headed': args.headless = false; break;
       case '--headless': args.headless = true; break;
@@ -96,9 +114,29 @@ function parseArgs(argv) {
   if (args.drag !== 'single' && args.drag !== 'marquee10' && args.drag !== 'edge-autopan') {
     throw new Error(`--drag must be single, marquee10 or edge-autopan (got ${args.drag})`);
   }
-  if (!['drag', 'zoom', 'jitter'].includes(args.scenario)) {
-    throw new Error(`--scenario must be drag, zoom or jitter (got ${args.scenario})`);
+  if (!['drag', 'zoom', 'jitter', 'pan'].includes(args.scenario)) {
+    throw new Error(`--scenario must be drag, zoom, jitter or pan (got ${args.scenario})`);
   }
+  if (args.panSelect !== 'none' && !/^[a-zA-Z0-9_-]+$/.test(args.panSelect)) {
+    throw new Error(`--pan-select must be none or a node id (got ${args.panSelect})`);
+  }
+  if (!['blank', 'edge'].includes(args.panStart)) {
+    throw new Error(`--pan-start must be blank or edge (got ${args.panStart})`);
+  }
+  if (args.panDir !== null && !['right-up', 'left-down'].includes(args.panDir)) {
+    throw new Error(`--pan-dir must be right-up or left-down (got ${args.panDir})`);
+  }
+  // pan-originals settles at zoom 1.2, where the result nodes sit just off the
+  // right edge; panning left first brings them into the 320px overscan so the
+  // out-and-back leg exercises an <img> release and restore.
+  if (args.scenario === 'pan' && args.panDir === null) {
+    args.panDir = args.panOriginals ? 'left-down' : 'right-up';
+  }
+  if (args.floor && args.panStart === 'edge') {
+    throw new Error('--pan-start edge needs Canvas.tsx; it is not available with --floor');
+  }
+  // The PAN scenario is specified as 8px per frame; drag keeps the historical 4px.
+  if (args.scenario === 'pan' && !stepPxGiven) args.stepPx = 8;
   if (!['chromium', 'webkit'].includes(args.engine)) {
     throw new Error(`--engine must be chromium or webkit (got ${args.engine})`);
   }
@@ -396,10 +434,10 @@ async function performEdgeAutoPanDrag(page, { dragNodeId, steps }) {
 }
 
 
-async function startTrace(cdp) {
+async function startTrace(cdp, categories = TRACE_CATEGORIES) {
   await cdp.send('Tracing.start', {
     traceConfig: {
-      includedCategories: TRACE_CATEGORIES,
+      includedCategories: categories,
       recordMode: 'recordAsMuchAsPossible',
     },
     transferMode: 'ReturnAsStream',
@@ -413,6 +451,15 @@ async function stopTrace(cdp) {
   await cdp.send('Tracing.end');
   const { stream } = await tracingComplete;
   return readCdpStream(cdp, stream);
+}
+
+/**
+ * CPU-throttled runs produce a trace several times larger; the V8 sampling
+ * category is most of it and JS function attribution is not needed there (the
+ * pan verdict is main + off-main time), so it is dropped above 2x throttle.
+ */
+function panTraceCategories(throttle) {
+  return throttle > 2 ? TRACE_CATEGORIES.filter((name) => name !== 'v8') : TRACE_CATEGORIES;
 }
 
 /** One rAF-paced wheel step. `direction` 1 = zoom in, -1 = zoom out. */
@@ -550,10 +597,12 @@ function summarizeRenderWindow(pageSamples, startMs, endMs) {
   const counts = new Map();
   for (const record of renders) counts.set(record.key, (counts.get(record.key) ?? 0) + 1);
   const gridStyles = pageSamples.gridStyleMutations.filter((t) => t >= startMs && t <= endMs).length;
+  const storeUpdates = pageSamples.storeUpdates.filter((t) => t >= startMs && t <= endMs).length;
   return {
     frameCount,
     gridStyleMutations: gridStyles,
     gridPerFrame: gridStyles / frameCount,
+    storeUpdatesPerFrame: storeUpdates / frameCount,
     rendersPerFrame: renders.length / frameCount,
     components: [...counts.entries()]
       .map(([key, count]) => ({ key, count, perFrame: count / frameCount }))
@@ -562,8 +611,8 @@ function summarizeRenderWindow(pageSamples, startMs, endMs) {
   };
 }
 
-function summarizeImageWork(pageSamples, sinceMs) {
-  const swaps = pageSamples.imageSwaps.filter((swap) => swap.t >= sinceMs);
+function summarizeImageWork(pageSamples, sinceMs, untilMs = Infinity) {
+  const swaps = pageSamples.imageSwaps.filter((swap) => swap.t >= sinceMs && swap.t <= untilMs);
   const decodes = pageSamples.decodeMs;
   return {
     swaps: swaps.length,
@@ -578,10 +627,795 @@ function summarizeImageWork(pageSamples, sinceMs) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Scenario PAN: drag empty pane space (the user's "拖空白平移").
+// ---------------------------------------------------------------------------
+const PAN_MARK_START = 'bench-pan-start';
+const PAN_MARK_END = 'bench-pan-end';
+const PAN_MARK_SETTLE = 'bench-pan-settle-end';
+// The out leg must cross more than one 1600px-wide screen, so the verdict is
+// about panning, not about a small nudge.
+const PAN_MIN_OUT_PX = 900;
+
+/** Blank pane point that leaves room for the whole out leg of the pan. */
+async function findBlankPanStart(page, { steps, dx, dy }) {
+  const point = await page.evaluate(({ steps: count, dx: stepX, dy: stepY }) => {
+    const needX = count * stepX;
+    const needY = count * stepY;
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    const isBlank = (x, y) => {
+      const element = document.elementFromPoint(x, y);
+      if (!element || !element.closest('.react-flow__pane')) return false;
+      return !element.closest('.react-flow__node')
+        && !element.closest('.react-flow__edge')
+        && !element.closest('.react-flow__panel')
+        && !element.closest('.react-flow__node-toolbar');
+    };
+    const fits = (x, y) => x + needX <= width - 8 && x + needX >= 8
+      && y + needY <= height - 8 && y + needY >= 8;
+    const blanks = [];
+    for (let y = 32; y <= height - 32; y += 16) {
+      for (let x = 32; x <= width - 32; x += 16) {
+        if (isBlank(x, y)) blanks.push({ x, y, fits: fits(x, y) });
+      }
+    }
+    const chosen = blanks.find((candidate) => candidate.fits) ?? blanks[0] ?? null;
+    return chosen ? { x: chosen.x, y: chosen.y, blankPoints: blanks.length } : null;
+  }, { steps, dx, dy });
+  if (!point) throw new Error('no blank pane point to start the pan from');
+  return point;
+}
+
+/**
+ * Left-press on blank pane, one pointermove per display frame along (dx, dy) for
+ * `steps`, then the same path back, then release. `onTurn` runs at the far end
+ * (used by the layer pass to snapshot composited layers mid-pan).
+ */
+async function performPan(page, { start, steps, dx, dy, onTurn }) {
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  for (let step = 1; step <= steps; step += 1) {
+    const frame = page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(0))));
+    await page.mouse.move(start.x + step * dx, start.y + step * dy);
+    await frame;
+  }
+  const turnViewport = onTurn ? await onTurn() : null;
+  for (let step = steps - 1; step >= 0; step -= 1) {
+    const frame = page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(0))));
+    await page.mouse.move(start.x + step * dx, start.y + step * dy);
+    await frame;
+  }
+  await page.mouse.up();
+  return { turnViewport };
+}
+
+/**
+ * P9: compare the two per-frame update paths from samples taken inside one rAF
+ * tick (benchApi.startPanFrames). The grid layer normalises its translation into
+ * [0, pattern), so a frame delta is compared modulo the pattern size.
+ */
+function summarizePanFrames(samples, { start: startMs, end: endMs }) {
+  const windowSamples = samples.filter((sample) => (
+    sample.t >= startMs && sample.t <= endMs && Number.isFinite(sample.viewportX)
+  ));
+  const pattern = windowSamples.find((sample) => sample.gridPattern > 0)?.gridPattern ?? 0;
+  const wrapError = (delta) => {
+    if (pattern <= 0) return Math.abs(delta);
+    const wrapped = ((delta % pattern) + pattern) % pattern;
+    return Math.min(wrapped, pattern - wrapped);
+  };
+  let viewportMoves = 0;
+  let gridMoves = 0;
+  let staleGridFrames = 0;
+  let mismatchFrames = 0;
+  let maxMismatchPx = 0;
+  let scaleChanges = 0;
+  for (let index = 1; index < windowSamples.length; index += 1) {
+    const prev = windowSamples[index - 1];
+    const next = windowSamples[index];
+    const dvx = next.viewportX - prev.viewportX;
+    const dvy = next.viewportY - prev.viewportY;
+    if (next.viewportScale !== prev.viewportScale) scaleChanges += 1;
+    const viewportMoved = Math.abs(dvx) > 0.01 || Math.abs(dvy) > 0.01;
+    if (viewportMoved) viewportMoves += 1;
+    if (pattern <= 0 || !Number.isFinite(next.gridX) || !Number.isFinite(prev.gridX)) continue;
+    const dgx = next.gridX - prev.gridX;
+    const dgy = next.gridY - prev.gridY;
+    const gridMoved = Math.abs(dgx) > 0.01 || Math.abs(dgy) > 0.01;
+    if (gridMoved) gridMoves += 1;
+    if (viewportMoved && !gridMoved) staleGridFrames += 1;
+    if (!viewportMoved) continue;
+    const mismatch = Math.max(wrapError(dgx - dvx), wrapError(dgy - dvy));
+    if (mismatch > 1) mismatchFrames += 1;
+    maxMismatchPx = Math.max(maxMismatchPx, mismatch);
+  }
+  return {
+    sampledFrames: windowSamples.length,
+    gridPresent: pattern > 0,
+    gridPattern: pattern,
+    viewportMoves,
+    gridMoves,
+    staleGridFrames,
+    mismatchFrames,
+    maxMismatchPx,
+    scaleChanges,
+  };
+}
+
+/** CDP LayerTree probe: composited layers, paint counts and layer memory. */
+async function createLayerProbe(cdp) {
+  await cdp.send('DOM.enable');
+  await cdp.send('DOM.getDocument', { depth: 0 });
+  let latest = [];
+  cdp.on('LayerTree.layerTreeDidChange', (event) => {
+    if (event.layers) latest = event.layers;
+  });
+  await cdp.send('LayerTree.enable');
+  const snapshot = async () => {
+    const layers = [];
+    for (const layer of latest) {
+      let owner = '(none)';
+      if (layer.backendNodeId) {
+        try {
+          const { node } = await cdp.send('DOM.describeNode', { backendNodeId: layer.backendNodeId });
+          const attributes = node.attributes ?? [];
+          const attribute = (name) => {
+            const index = attributes.indexOf(name);
+            return index >= 0 ? attributes[index + 1] : null;
+          };
+          const classes = attribute('class');
+          owner = `<${node.localName || node.nodeName}`
+            + (attribute('id') ? `#${attribute('id')}` : '')
+            + (classes ? `.${classes.split(/\s+/).slice(0, 3).join('.')}` : '')
+            + (attribute('data-id') ? `[data-id=${attribute('data-id')}]` : '')
+            + '>';
+        } catch {
+          owner = `backendNodeId=${layer.backendNodeId}`;
+        }
+      }
+      layers.push({
+        id: String(layer.layerId),
+        owner,
+        width: Math.round(layer.width),
+        height: Math.round(layer.height),
+        paintCount: layer.paintCount,
+        drawsContent: layer.drawsContent,
+      });
+    }
+    return layers;
+  };
+  return {
+    snapshot,
+    close: async () => cdp.send('LayerTree.disable').catch(() => undefined),
+  };
+}
+
+function summarizeLayers(before, during, after, dpr) {
+  const memoryOf = (layer) => (layer.width * dpr * layer.height * dpr * 4) / (1024 * 1024);
+  const find = (list, id) => list.find((layer) => layer.id === id);
+  const hasViewportLayer = (list) => list.some((layer) => /react-flow__viewport/.test(layer.owner));
+  const deltas = during
+    .map((layer) => {
+      const start = find(before, layer.id);
+      const end = find(after, layer.id);
+      return {
+        id: layer.id,
+        owner: layer.owner,
+        size: `${layer.width}x${layer.height}`,
+        paintDeltaDuringPan: layer.paintCount - (start?.paintCount ?? 0),
+        paintDeltaAfterRelease: (end?.paintCount ?? layer.paintCount) - (start?.paintCount ?? 0),
+        appearedDuringPan: !start,
+        memoryMB: layer.drawsContent ? memoryOf(layer) : 0,
+      };
+    })
+    .sort((a, b) => b.paintDeltaDuringPan - a.paintDeltaDuringPan);
+  const grid = deltas.find((layer) => /canvas-grid-background/.test(layer.owner)) ?? null;
+  return {
+    dpr,
+    layersBefore: before.length,
+    layersDuring: during.length,
+    layersAfter: after.length,
+    drawsContentBefore: before.filter((layer) => layer.drawsContent).length,
+    persistentLayerMemoryMB: before
+      .filter((layer) => layer.drawsContent)
+      .reduce((sum, layer) => sum + memoryOf(layer), 0),
+    viewportLayer: {
+      before: hasViewportLayer(before),
+      during: hasViewportLayer(during),
+      after: hasViewportLayer(after),
+    },
+    gridLayer: grid,
+    topPaintDeltas: deltas.slice(0, 8),
+  };
+}
+
+/**
+ * Layer pass: a short untraced pan with LayerTree snapshots before / mid-pan /
+ * after release. It runs outside the measured window so CDP snapshot calls do
+ * not become a long frame inside the trace.
+ */
+async function measurePanLayers(page, probe, { start, steps, dx, dy, viewport, dpr }) {
+  const before = await probe.snapshot();
+  const { turnViewport } = await performPan(page, {
+    start,
+    steps,
+    dx,
+    dy,
+    onTurn: () => probe.snapshot(),
+  });
+  const during = turnViewport ?? before;
+  await page.waitForTimeout(250);
+  const after = await probe.snapshot();
+  await page.evaluate((target) => window.__bench.setViewport(target), viewport);
+  await page.waitForTimeout(300);
+  return summarizeLayers(before, during, after, dpr);
+}
+
+/** How many node images currently show the 2048px original instead of the preview. */
+async function sampleImageState(page) {
+  return page.evaluate(() => {
+    const images = Array.from(document.querySelectorAll('.react-flow__node img'));
+    const withSrc = images.filter((image) => image.getAttribute('src') !== null);
+    const quality = window.__bench.getImageQuality();
+    const nodes = Array.from(document.querySelectorAll('.react-flow__node')).map((node) => {
+      const nodeImages = Array.from(node.querySelectorAll('img'));
+      return {
+        id: node.getAttribute('data-id'),
+        imgs: nodeImages.length,
+        withSrc: nodeImages.filter((image) => image.getAttribute('src') !== null).length,
+        visibleSrc: nodeImages.map((image) => (image.getAttribute('src') ?? '').replace(/^.*\//, '')),
+      };
+    });
+    return {
+      nodes,
+      images: images.length,
+      withSrc: withSrc.length,
+      requestedOriginals: quality.requestedOriginalNodeIds.length,
+      retainedOriginals: quality.retainedOriginalNodeIds.length,
+      originalMode: quality.isOriginalImageMode,
+    };
+  });
+}
+
+function panWindows(pageSamples) {
+  const mark = (name) => pageSamples.phaseMarks.find((entry) => entry.name === name)?.t ?? 0;
+  return {
+    start: mark(PAN_MARK_START),
+    end: mark(PAN_MARK_END),
+    settle: mark(PAN_MARK_SETTLE),
+  };
+}
+
+/** Edge-pan start point: the middle of a connection path (Canvas.tsx:1158-1218). */
+async function findEdgePanStart(page) {
+  const point = await page.evaluate(() => {
+    const paths = Array.from(document.querySelectorAll('.react-flow__edge-path'));
+    for (const path of paths) {
+      const matrix = path.getScreenCTM();
+      if (!matrix) continue;
+      const length = path.getTotalLength();
+      for (const ratio of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+        const local = path.getPointAtLength(length * ratio);
+        const screen = new DOMPoint(local.x, local.y).matrixTransform(matrix);
+        const element = document.elementFromPoint(screen.x, screen.y);
+        if (element && element.closest('.react-flow__edge-path, .react-flow__edge-interaction')) {
+          return { x: screen.x, y: screen.y, ratio };
+        }
+      }
+    }
+    return null;
+  });
+  if (!point) throw new Error('no edge path point to start the pan from');
+  return point;
+}
+
+function countBetween(times, startMs, endMs) {
+  return times.filter((t) => t >= startMs && t <= endMs).length;
+}
+
+/**
+ * Longest-task attribution for the window after release. Grid settle work shows
+ * up as a `setTimeout` callback (settleAt/applySettledGridStyle), which is why
+ * every descendant function of a task is listed, not just direct children.
+ */
+function summarizeSettleAttribution(settle, pageSamples, windows) {
+  const gridFunctions = [];
+  for (const task of settle?.tasks ?? []) {
+    for (const fn of task.functions ?? []) {
+      if (/grid|settle/i.test(fn.name) || /grid|settle/i.test(fn.url ?? '')) {
+        gridFunctions.push({ task: task.name, taskMs: task.ms, name: fn.name, ms: fn.ms });
+      }
+    }
+  }
+  return {
+    longestTaskMs: settle?.longestTaskMs ?? 0,
+    tasks: settle?.tasks ?? [],
+    gridFunctions,
+    gridFunctionMs: gridFunctions.reduce((sum, entry) => sum + entry.ms, 0),
+    gridWritesAfterRelease: countBetween(pageSamples.gridStyleMutations, windows.end, windows.settle),
+  };
+}
+
+/**
+ * One measured pan: reset samples, mark the mousedown frame, pan out and back,
+ * release, keep recording for `settleMs`, then read everything back.
+ */
+async function measurePanPass(page, {
+  cdp,
+  args,
+  dx,
+  dy,
+  startKind,
+  settleMs,
+  marks,
+  keepTracePath,
+}) {
+  await page.evaluate(() => window.__bench.resetSamples());
+  const start = startKind === 'edge'
+    ? await findEdgePanStart(page)
+    : await findBlankPanStart(page, { steps: args.steps, dx, dy });
+  const viewportBefore = await page.evaluate(() => window.__bench.getViewport());
+  // Image nodes mounted before the pan: at the far end of the leg, the ones that
+  // left the viewport are gone (virtualization) or have no <img src> (overscan).
+  const imageNodeIdsAtStart = await page.evaluate(() => (
+    Array.from(document.querySelectorAll('.react-flow__node'))
+      .filter((node) => node.querySelector('img'))
+      .map((node) => node.getAttribute('data-id'))
+  ));
+  if (cdp) await startTrace(cdp, panTraceCategories(args.throttle));
+  await page.evaluate(() => window.__bench.startPanFrames());
+  await page.evaluate((name) => window.__bench.markPhase(name), marks.start);
+  const pan = await performPan(page, {
+    start,
+    steps: args.steps,
+    dx,
+    dy,
+    // At the far end of the out leg: how far the content actually travelled, and
+    // how many image nodes are completely outside the 320px overscan there.
+    onTurn: async () => ({
+      viewport: await page.evaluate(() => window.__bench.getViewport()),
+      turnMark: await page.evaluate(() => {
+        window.__bench.markPhase('bench-pan-turn');
+        return true;
+      }),
+      released: await page.evaluate((ids) => {
+        const gone = [];
+        for (const id of ids) {
+          const node = document.querySelector(`.react-flow__node[data-id="${id}"]`);
+          const image = node?.querySelector('img');
+          if (!node || !image || image.getAttribute('src') === null) gone.push(id);
+        }
+        const margin = 320;
+        const width = window.innerWidth;
+        const height = window.innerHeight;
+        const outside = [];
+        for (const node of document.querySelectorAll('.react-flow__node')) {
+          if (!node.querySelector('img')) continue;
+          const rect = node.getBoundingClientRect();
+          if (rect.right < -margin || rect.left > width + margin
+            || rect.bottom < -margin || rect.top > height + margin) {
+            outside.push(node.getAttribute('data-id'));
+          }
+        }
+        return {
+          gone,
+          outside,
+          mounted: document.querySelectorAll('.react-flow__node').length,
+        };
+      }, imageNodeIdsAtStart),
+    }),
+  });
+  await page.evaluate((name) => window.__bench.markPhase(name), marks.end);
+  await page.waitForTimeout(settleMs);
+  await page.evaluate((name) => window.__bench.markPhase(name), marks.settle);
+  await page.evaluate(() => window.__bench.stopPanFrames());
+  const traceBuffer = cdp ? await stopTrace(cdp) : null;
+  const pageSamples = await samplePage(page);
+  const viewportEnd = await page.evaluate(() => window.__bench.getViewport());
+  const windows = {
+    start: pageSamples.phaseMarks.find((entry) => entry.name === marks.start)?.t ?? 0,
+    end: pageSamples.phaseMarks.find((entry) => entry.name === marks.end)?.t ?? 0,
+    settle: pageSamples.phaseMarks.find((entry) => entry.name === marks.settle)?.t ?? 0,
+  };
+  if (windows.start === 0 || windows.end === 0 || windows.settle === 0) {
+    throw new Error(`missing pan phase marks (${marks.start}/${marks.end}/${marks.settle})`);
+  }
+
+  const result = {
+    start,
+    viewportBefore,
+    viewportEnd,
+    turnViewport: pan.turnViewport?.viewport ?? null,
+    releasedAtTurn: pan.turnViewport?.released ?? null,
+    windows,
+    pageSamples,
+    align: summarizePanFrames(pageSamples.panFrames ?? [], windows),
+    renderWindow: summarizeRenderWindow(pageSamples, windows.start, windows.end),
+    imageDuringPan: summarizeImageWork(pageSamples, windows.start, windows.end),
+    imageDuringSettle: summarizeImageWork(pageSamples, windows.end, windows.settle),
+    srcRemovalsDuringPan: countBetween(pageSamples.imageSrcRemovals, windows.start, windows.end),
+    srcRestoresDuringPan: countBetween(pageSamples.imageSrcRestores, windows.start, windows.end),
+    imgAddsDuringPan: countBetween(pageSamples.imageElementAdds, windows.start, windows.end),
+    imgRemovesDuringPan: countBetween(pageSamples.imageElementRemoves, windows.start, windows.end),
+    toolbarWrites: countBetween(pageSamples.toolbarStyleMutations, windows.start, windows.end),
+    viewportMovingToggles: pageSamples.viewportMovingToggles,
+    moveStarts: pageSamples.moveStartTimes,
+    moveEnds: pageSamples.moveEndTimes,
+  };
+  if (keepTracePath) await writeFile(keepTracePath, gzipSync(traceBuffer));
+
+  if (!cdp) {
+    const panFrames = pageSamples.frames.filter((t) => t >= windows.start && t <= windows.end);
+    const intervals = panFrames.slice(1).map((t, index) => t - panFrames[index]);
+    const settleLongTasks = pageSamples.longTasks
+      .filter((task) => task.t >= windows.end && task.t <= windows.settle);
+    result.webkit = {
+      panFrames: panFrames.length,
+      intervalP50: quantile(intervals, 0.5),
+      intervalP95: quantile(intervals, 0.95),
+      intervals,
+      droppedFrames: intervals.filter((interval) => interval > 20).length,
+      over8ms3Share: intervals.length > 0
+        ? intervals.filter((interval) => interval > 8.3).length / intervals.length
+        : 0,
+      longestTaskMs: settleLongTasks.reduce((max, task) => Math.max(max, task.duration), 0),
+      longTaskCount: settleLongTasks.length,
+      supportsLongTask: pageSamples.supportsLongTask,
+    };
+    // Out leg vs return leg: the same pointer path in both directions, so any
+    // difference is direction/turn-around work rather than distance.
+    const turn = pageSamples.phaseMarks.find((mark) => mark.name === 'bench-pan-turn')?.t ?? 0;
+    const segment = (from, to) => {
+      const segmentFrames = pageSamples.frames.filter((t) => t >= from && t <= to);
+      const segmentIntervals = segmentFrames.slice(1).map((t, i) => t - segmentFrames[i]);
+      return {
+        frames: segmentFrames.length,
+        intervalP50: quantile(segmentIntervals, 0.5),
+        intervalP95: quantile(segmentIntervals, 0.95),
+        over8ms3Share: segmentIntervals.length > 0
+          ? segmentIntervals.filter((interval) => interval > 8.3).length / segmentIntervals.length
+          : 0,
+        droppedFrames: segmentIntervals.filter((interval) => interval > 20).length,
+      };
+    };
+    result.webkit.outLeg = segment(windows.start, turn || windows.end);
+    result.webkit.backLeg = turn > 0 ? segment(turn, windows.end) : null;
+    result.settle = {
+      longestTaskMs: result.webkit.longestTaskMs,
+      tasks: [],
+      gridFunctions: [],
+      gridFunctionMs: 0,
+      gridWritesAfterRelease: countBetween(pageSamples.gridStyleMutations, windows.end, windows.settle),
+    };
+    return result;
+  }
+
+  const events = JSON.parse(traceBuffer.toString('utf8'));
+  const eventList = Array.isArray(events) ? events : events.traceEvents;
+  result.analysis = analyzeInteractionTrace(eventList, {
+    windowStartName: marks.start,
+    windowEndName: marks.end,
+  });
+  result.traceAnalysis = analyzeTrace(eventList, {
+    windowStartName: marks.start,
+    windowEndName: marks.end,
+    topCount: 8,
+  });
+  const longest = findLongestTasks(eventList, {
+    windowStartName: marks.end,
+    windowEndName: marks.settle,
+    limit: 5,
+  });
+  const settleFunctions = findWindowFunctions(eventList, {
+    windowStartName: marks.end,
+    windowEndName: marks.settle,
+    pattern: /grid|settle/i,
+  });
+  result.settle = summarizeSettleAttribution(longest, pageSamples, windows);
+  // The grid settle is a tiny setTimeout callback, usually far below the longest
+  // task, so it is attributed by span rather than by task.
+  result.settle.gridFunctions = settleFunctions;
+  result.settle.gridFunctionMs = settleFunctions.reduce((sum, entry) => sum + entry.ms, 0);
+  result.longTasksAfterPan = pageSamples.longTasks.filter(
+    (task) => task.t >= windows.end && task.t <= windows.settle
+  );
+  result.supportsLongTask = pageSamples.supportsLongTask;
+  return result;
+}
+
+function metricsOfPanRun({ pass, layerProbe, zIndex }) {
+  const analysis = pass.analysis;
+  const traceAnalysis = pass.traceAnalysis;
+  const frameCount = analysis?.frameCount ?? pass.webkit?.panFrames ?? 0;
+  const toolbarWrites = pass.toolbarWrites ?? 0;
+  return {
+    zIndex,
+    frameP50: analysis?.inputFrameTotalMs.p50 ?? pass.webkit?.intervalP50 ?? null,
+    frameP95: analysis?.inputFrameTotalMs.p95 ?? pass.webkit?.intervalP95 ?? null,
+    mainP50: analysis?.inputFrameMainMs.p50 ?? null,
+    mainP95: analysis?.inputFrameMainMs.p95 ?? null,
+    rasterP50: analysis?.inputFrameRasterMs.p50 ?? null,
+    rasterP95: analysis?.inputFrameRasterMs.p95 ?? null,
+    compositorP50: analysis?.inputFrameCompositorMs.p50 ?? null,
+    compositorP95: analysis?.inputFrameCompositorMs.p95 ?? null,
+    allFrameP50: analysis?.totalMs.p50 ?? null,
+    allFrameP95: analysis?.totalMs.p95 ?? null,
+    inputFrameCount: analysis?.inputFrameTotalMs.count ?? null,
+    firstFrameMs: analysis?.firstFrame.total ?? null,
+    firstFrameMainMs: analysis?.firstFrame.main ?? null,
+    inputP50: traceAnalysis?.inputFrameMs.p50 ?? null,
+    inputP95: traceAnalysis?.inputFrameMs.p95 ?? null,
+    droppedFrames: analysis?.droppedFrames ?? pass.webkit?.droppedFrames ?? null,
+    over8ms3Share: analysis?.over8ms3Share ?? pass.webkit?.over8ms3Share ?? null,
+    frameCount,
+    intervalP50: analysis?.frameIntervalMs.p50 ?? pass.webkit?.intervalP50 ?? null,
+    intervalP95: analysis?.frameIntervalMs.p95 ?? pass.webkit?.intervalP95 ?? null,
+    outLegP50: pass.webkit?.outLeg?.intervalP50 ?? null,
+    outLegP95: pass.webkit?.outLeg?.intervalP95 ?? null,
+    backLegP50: pass.webkit?.backLeg?.intervalP50 ?? null,
+    backLegP95: pass.webkit?.backLeg?.intervalP95 ?? null,
+    rendersPerFrame: pass.renderWindow?.rendersPerFrame ?? null,
+    gridPerFrame: pass.renderWindow?.gridPerFrame ?? null,
+    storeUpdatesPerFrame: pass.renderWindow?.storeUpdatesPerFrame ?? null,
+    toolbarWritesPerFrame: frameCount > 0 ? toolbarWrites / frameCount : null,
+    willChangeToggles: countBetween(pass.viewportMovingToggles, pass.windows.start, pass.windows.settle),
+    movingClassFrames: pass.align ? countWillChangeToggles(pass) : null,
+    moveStarts: countBetween(pass.moveStarts, pass.windows.start, pass.windows.end),
+    moveEnds: countBetween(pass.moveEnds, pass.windows.start, pass.windows.settle),
+    srcRemovals: pass.srcRemovalsDuringPan ?? null,
+    srcRestores: pass.srcRestoresDuringPan ?? null,
+    imgAdds: pass.imgAddsDuringPan ?? null,
+    imgRemoves: pass.imgRemovesDuringPan ?? null,
+    releasedNodesAtTurn: pass.releasedAtTurn?.gone.length ?? null,
+    outsideOverscanAtTurn: pass.releasedAtTurn?.outside.length ?? null,
+    swapsDuringPan: pass.imageDuringPan?.swaps ?? null,
+    decodesDuringPan: pass.imageDuringPan?.decodeCount ?? null,
+    swapsDuringSettle: pass.imageDuringSettle?.swaps ?? null,
+    decodeTotalMs: pass.imageDuringPan?.decodeMs.total ?? null,
+    settleLongestMs: pass.settle?.longestTaskMs ?? null,
+    settleGridFunctionMs: pass.settle?.gridFunctionMs ?? null,
+    settleGridWrites: pass.settle?.gridWritesAfterRelease ?? null,
+    gridPaintDelta: layerProbe?.gridLayer?.paintDeltaDuringPan ?? null,
+    gridPaintDeltaAfterRelease: layerProbe?.gridLayer?.paintDeltaAfterRelease ?? null,
+    staleGridFrames: pass.align?.staleGridFrames ?? null,
+    mismatchFrames: pass.align?.mismatchFrames ?? null,
+    maxMismatchPx: pass.align?.maxMismatchPx ?? null,
+  };
+}
+
+function countWillChangeToggles(pass) {
+  const samples = (pass.pageSamples.panFrames ?? []).filter(
+    (sample) => sample.t >= pass.windows.start && sample.t <= pass.windows.end
+  );
+  let toggles = 0;
+  for (let index = 1; index < samples.length; index += 1) {
+    if (samples[index].viewportMoving !== samples[index - 1].viewportMoving) toggles += 1;
+  }
+  return toggles;
+}
+
+const PAN_MARK_COLD = {
+  start: 'bench-pan-cold-start',
+  end: 'bench-pan-cold-end',
+  settle: 'bench-pan-cold-settle-end',
+};
+
+/** Scenario PAN: F1/F2/F3 on DPR 2, grid on, one pointermove per frame, out and back. */
+async function runPanOnce({ browser, url, args, index, runDir }) {
+  const { context, page, consoleErrors } = await createPage(browser, args, url);
+  const result = { run: index + 1, ok: false, scenario: 'pan' };
+  const dpr = 2;
+  const direction = args.panDir === 'left-down' ? -1 : 1;
+  const dx = direction * args.stepPx;
+  // 8px across and 5px down per frame: the diagonal stays inside 1600x1000.
+  const dy = -direction * Math.max(1, Math.round(args.stepPx * 0.6));
+  const floor = args.floor;
+  const startKind = floor ? 'blank' : args.panStart;
+  try {
+    if (!floor) {
+      const panMode = await page.evaluate(() => document.querySelector('.canvas-mode-pan') !== null);
+      if (!panMode) throw new Error('canvas is not in pan interaction mode');
+      if (args.panSelect !== 'none') {
+        const selectedId = args.panSelect;
+        await selectNodes(page, [selectedId]);
+        const selected = await page.evaluate(() => window.__bench.getSelectedNodeIds());
+        if (!selected.includes(selectedId)) throw new Error(`${selectedId} did not stay selected`);
+        const toolbarProbed = args.probe.split(',').includes('no-toolbar');
+        const toolbarOwner = await page.evaluate(() => (
+          document.querySelector('.react-flow__node-toolbar')?.getAttribute('data-id') ?? null
+        ));
+        if (toolbarOwner === null && !toolbarProbed) {
+          throw new Error('selected node toolbar is not in the DOM');
+        }
+        if (toolbarOwner !== null && !toolbarOwner.split(/\s+/).includes(selectedId)) {
+          throw new Error(`node toolbar belongs to "${toolbarOwner}", not ${selectedId}`);
+        }
+        if (toolbarOwner !== null) result.toolbarNodeIds = toolbarOwner.trim().split(/\s+/);
+      }
+    }
+    // Selection-driven work (image quality settle timers) must be done before tracing.
+    await page.waitForTimeout(700);
+    result.toolbarDomCount = await page.evaluate(
+      () => document.querySelectorAll('.react-flow__node-toolbar').length
+    );
+    if (args.probe.split(',').includes('no-toolbar') && result.toolbarDomCount > 0) {
+      const html = await page.evaluate(
+        () => document.querySelector('.react-flow__node-toolbar')?.outerHTML.slice(0, 300) ?? ''
+      );
+      throw new Error(`no-toolbar probe left ${result.toolbarDomCount} node toolbars in the DOM: ${html}`);
+    }
+    if (args.panSelect !== 'none' && !floor && !args.probe.split(',').includes('no-toolbar')
+      && result.toolbarDomCount < 1) {
+      throw new Error('expected a floating node toolbar for the selected node');
+    }
+
+    const cdp = args.engine === 'chromium' ? await context.newCDPSession(page) : null;
+    if (cdp && args.throttle > 1) {
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: args.throttle });
+    }
+
+    if (args.panZoom !== null) {
+      await page.evaluate((zoom) => {
+        const viewport = window.__bench.getViewport();
+        window.__bench.setViewport({ ...viewport, zoom });
+      }, args.panZoom);
+      await page.waitForTimeout(400);
+    }
+    if (args.panOriginals && !floor) {
+      // Variant: settle at zoom 1.2 first (a 340px result node is 816 device px
+      // there, above the 768px original-image threshold), then pan from there.
+      await page.evaluate(() => window.__bench.setZoom(1.2));
+      await page.waitForTimeout(900);
+      result.panOriginalsApplied = true;
+    }
+    result.imageStateAtPanStart = await sampleImageState(page);
+    if (args.panOriginals && !floor && result.imageStateAtPanStart.requestedOriginals < 1) {
+      throw new Error('pan-originals: the canvas has not requested any 2048px original before the pan');
+    }
+    result.baseViewport = await page.evaluate(() => window.__bench.getViewport());
+
+    // Cold start: the first pan after page load (before any warmup).
+    // The cold pass only needs the first (mousedown) frame, so it pans a short
+    // leg: a full-length cold trace at 4x throttle is large enough that the
+    // tracing stream is lost before it can be read back.
+    const coldSteps = Math.min(args.steps, 8);
+    const cold = await measurePanPass(page, {
+      cdp,
+      args: { ...args, steps: coldSteps },
+      dx,
+      dy,
+      startKind,
+      settleMs: args.panSettleMs,
+      marks: PAN_MARK_COLD,
+    });
+    assertPanGeometry(cold, { minOutX: 40, minOutY: 20, label: 'cold' });
+    result.cold = {
+      metrics: metricsOfPanRun({ pass: cold, layerProbe: null, zIndex: 'cold' }),
+      pan: { start: cold.start, outDelta: deltaOf(cold), returnDelta: deltaReturn(cold) },
+      settle: cold.settle.tasks?.slice(0, 3) ?? [],
+    };
+
+    // One untraced warmup pan (same shape, shorter).
+    await page.evaluate(() => window.__bench.resetSamples());
+    const warmStart = await findBlankPanStart(page, { steps: 20, dx, dy });
+    await performPan(page, { start: warmStart, steps: 20, dx, dy });
+    await page.waitForTimeout(500);
+
+    let layerProbe = null;
+    if (cdp) {
+      const probe = await createLayerProbe(cdp);
+      layerProbe = await measurePanLayers(page, probe, {
+        start: await findBlankPanStart(page, { steps: 24, dx, dy }),
+        steps: 24,
+        dx,
+        dy,
+        viewport: await page.evaluate(() => window.__bench.getViewport()),
+        dpr,
+      });
+      await probe.close();
+      result.layerProbe = layerProbe;
+    }
+
+    const hot = await measurePanPass(page, {
+      cdp,
+      args,
+      dx,
+      dy,
+      startKind,
+      settleMs: args.panSettleMs,
+      marks: { start: PAN_MARK_START, end: PAN_MARK_END, settle: PAN_MARK_SETTLE },
+      keepTracePath: args.keepTrace && cdp
+        ? path.join(runDir, `trace-run${index + 1}-pan.json.gz`)
+        : null,
+    });
+    assertPanGeometry(hot, { minOutX: PAN_MIN_OUT_PX, minOutY: 300, label: 'hot' });
+    if (!floor) {
+      const released = hot.releasedAtTurn?.gone ?? [];
+      const srcCycle = hot.srcRemovalsDuringPan >= 1 && hot.srcRestoresDuringPan >= 1;
+      if (released.length < 1 && !srcCycle) {
+        throw new Error('pan released no image node: nothing left the 320px overscan '
+          + `(gone=${released.length}, src -${hot.srcRemovalsDuringPan}/+${hot.srcRestoresDuringPan}, `
+          + `mountedAtTurn=${hot.releasedAtTurn?.mounted ?? 'n/a'}, `
+          + `zoom=${result.baseViewport.zoom}, dir=${args.panDir})`);
+      }
+    }
+    if (cdp) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => undefined);
+
+    result.pan = {
+      start: hot.start,
+      stepPx: { x: dx, y: dy },
+      stepsPerLeg: args.steps,
+      outDelta: deltaOf(hot),
+      returnDelta: deltaReturn(hot),
+      startKind,
+    };
+    result.panWindow = {
+      ...hot.windows,
+      samples: hot.pageSamples.panFrames?.length ?? 0,
+    };
+    result.panAlignment = hot.align;
+    result.renderWindow = hot.renderWindow;
+    result.image = {
+      duringPan: hot.imageDuringPan,
+      duringSettle: hot.imageDuringSettle,
+    };
+    result.metrics = metricsOfPanRun({ pass: hot, layerProbe, zIndex: 'hot' });
+    // Per-frame detail for the report (kept out of `metrics`, which is medianed).
+    result.detail = {
+      categoryMsPerFrame: hot.analysis?.categoryMsPerFrame ?? null,
+      offMainFrameMs: hot.analysis?.offMainFrameMs ?? null,
+      inputFrameTotalMs: hot.analysis?.inputFrameTotalMs ?? null,
+      totalPerFrame: hot.analysis?.totalPerFrame.map((value) => Math.round(value * 100) / 100) ?? [],
+      settleTasks: (hot.settle.tasks ?? []).slice(0, 4),
+      settleGridFunctions: (hot.settle.gridFunctions ?? []).slice(0, 5),
+      settleGridFunctionMs: hot.settle.gridFunctionMs ?? 0,
+      topFunctions: hot.traceAnalysis?.topFunctions ?? [],
+      toolbarWrites: hot.toolbarWrites,
+      moveStarts: hot.moveStarts.length,
+      moveEnds: hot.moveEnds.length,
+    };
+    result.webkit = hot.webkit ?? null;
+    result.supportsLongTask = hot.supportsLongTask ?? false;
+    result.consoleErrors = consoleErrors;
+    result.ok = true;
+    return result;
+  } finally {
+    await context.close().catch(() => undefined);
+  }
+}
+
+function deltaOf(pass) {
+  return {
+    x: (pass.turnViewport?.x ?? 0) - pass.viewportBefore.x,
+    y: (pass.turnViewport?.y ?? 0) - pass.viewportBefore.y,
+  };
+}
+
+function deltaReturn(pass) {
+  return { x: pass.viewportEnd.x - pass.viewportBefore.x, y: pass.viewportEnd.y - pass.viewportBefore.y };
+}
+
+function assertPanGeometry(pass, { minOutX, minOutY, label }) {
+  const out = deltaOf(pass);
+  const back = deltaReturn(pass);
+  if (Math.abs(out.x) < minOutX) {
+    throw new Error(`pan ${label} out leg moved ${out.x.toFixed(1)}px, expected |dx| >= ${minOutX}px`);
+  }
+  if (Math.abs(out.y) < minOutY) {
+    throw new Error(`pan ${label} out leg moved ${out.y.toFixed(1)}px vertically, expected |dy| >= ${minOutY}px`);
+  }
+  if (Math.abs(back.x) > 2 || Math.abs(back.y) > 2) {
+    throw new Error(
+      `pan ${label} did not return to the start: ${back.x.toFixed(2)}/${back.y.toFixed(2)}px`
+    );
+  }
+}
+
 async function createPage(browser, args, url) {
   const context = await browser.newContext({
     viewport: { width: 1600, height: 1000 },
-    deviceScaleFactor: args.scenario === 'zoom' ? 2 : 1,
+    deviceScaleFactor: args.scenario === 'zoom' || args.scenario === 'pan' ? 2 : 1,
   });
   const page = await context.newPage();
   const consoleErrors = [];
@@ -605,6 +1439,16 @@ async function samplePage(page) {
     componentProfile: window.__bench.componentProfile.slice(),
     phaseMarks: window.__bench.phaseMarks.slice(),
     gridStyleMutations: window.__bench.gridStyleMutations.slice(),
+    panFrames: window.__bench.panFrames.slice(),
+    toolbarStyleMutations: window.__bench.toolbarStyleMutations.slice(),
+    viewportMovingToggles: window.__bench.viewportMovingToggles.slice(),
+    imageSrcRemovals: window.__bench.imageSrcRemovals.slice(),
+    imageSrcRestores: window.__bench.imageSrcRestores.slice(),
+    imageElementAdds: window.__bench.imageElementAdds.slice(),
+    imageElementRemoves: window.__bench.imageElementRemoves.slice(),
+    imageQuality: window.__bench.getImageQuality(),
+    moveStartTimes: window.__bench.moveStartTimes.slice(),
+    moveEndTimes: window.__bench.moveEndTimes.slice(),
     decodeMs: window.__bench.decodeMs.slice(),
     imageSwaps: window.__bench.imageSwaps.slice(),
     longTasks: window.__bench.longTasks.slice(),
@@ -653,8 +1497,8 @@ async function runOnce({ browser, url, args, index, runDir }) {
     // Let selection-driven work (image quality settle timers) finish before tracing.
     await page.waitForTimeout(700);
 
-    const cdp = await context.newCDPSession(page);
-    if (args.throttle > 1) {
+    const cdp = args.engine === 'chromium' ? await context.newCDPSession(page) : null;
+    if (cdp && args.throttle > 1) {
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: args.throttle });
     }
 
@@ -665,27 +1509,35 @@ async function runOnce({ browser, url, args, index, runDir }) {
     await page.waitForTimeout(300);
     await page.evaluate(() => window.__bench.resetSamples());
 
-    await cdp.send('Profiler.enable');
-    await cdp.send('Profiler.setSamplingInterval', { interval: 250 });
-    await cdp.send('Profiler.start');
+    if (cdp) {
+      await cdp.send('Profiler.enable');
+      await cdp.send('Profiler.setSamplingInterval', { interval: 250 });
+      await cdp.send('Profiler.start');
 
-    await cdp.send('Tracing.start', {
-      traceConfig: {
-        includedCategories: TRACE_CATEGORIES,
-        recordMode: 'recordAsMuchAsPossible',
-      },
-      transferMode: 'ReturnAsStream',
-    });
+      await cdp.send('Tracing.start', {
+        traceConfig: {
+          includedCategories: TRACE_CATEGORIES,
+          recordMode: 'recordAsMuchAsPossible',
+        },
+        transferMode: 'ReturnAsStream',
+      });
+    }
 
     const positionsBefore = await page.evaluate(() => window.__bench.getPositions());
     const viewportBefore = await page.evaluate(() => window.__bench.getViewport());
-    await page.evaluate(() => performance.mark('bench-drag-start'));
+    await page.evaluate(() => {
+      window.__bench.markPhase('drag-start');
+      performance.mark('bench-drag-start');
+    });
     if (args.drag === 'edge-autopan') {
       await performEdgeAutoPanDrag(page, { dragNodeId, steps: args.steps });
     } else {
       await performDrag(page, { dragNodeId, steps: args.steps, stepPx: args.stepPx });
     }
-    await page.evaluate(() => performance.mark('bench-drag-end'));
+    await page.evaluate(() => {
+      window.__bench.markPhase('drag-end');
+      performance.mark('bench-drag-end');
+    });
     const pageSamples = await page.evaluate(() => ({
       inputLatency: window.__bench.inputLatency.slice(),
       frames: window.__bench.frames.slice(),
@@ -693,18 +1545,25 @@ async function runOnce({ browser, url, args, index, runDir }) {
       storeUpdates: window.__bench.storeUpdates.slice(),
       storeChangeMs: window.__bench.storeChangeMs.slice(),
       componentProfile: window.__bench.componentProfile.slice(),
+      phaseMarks: window.__bench.phaseMarks.slice(),
+      longTasks: window.__bench.longTasks.slice(),
+      supportsLongTask: window.__bench.supportsLongTask,
     }));
     const inputLatency = pageSamples.inputLatency;
 
-    const { profile: cpuProfile } = await cdp.send('Profiler.stop');
-    await cdp.send('Profiler.disable').catch(() => undefined);
+    let cpuProfile = null;
+    let traceBuffer = null;
+    if (cdp) {
+      ({ profile: cpuProfile } = await cdp.send('Profiler.stop'));
+      await cdp.send('Profiler.disable').catch(() => undefined);
 
-    const tracingComplete = new Promise((resolve) => {
-      cdp.once('Tracing.tracingComplete', resolve);
-    });
-    await cdp.send('Tracing.end');
-    const { stream } = await tracingComplete;
-    const traceBuffer = await readCdpStream(cdp, stream);
+      const tracingComplete = new Promise((resolve) => {
+        cdp.once('Tracing.tracingComplete', resolve);
+      });
+      await cdp.send('Tracing.end');
+      const { stream } = await tracingComplete;
+      traceBuffer = await readCdpStream(cdp, stream);
+    }
 
     const positionsAfter = await page.evaluate(() => window.__bench.getPositions());
     const viewportAfter = await page.evaluate(() => window.__bench.getViewport());
@@ -730,7 +1589,51 @@ async function runOnce({ browser, url, args, index, runDir }) {
       }))
       : null;
 
-    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => undefined);
+    if (cdp) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => undefined);
+
+    if (!cdp) {
+      const wk = summarizeWebkitPhases(pageSamples, { waitStopMs: 0 });
+      const zeroCats = { script: 0, style: 0, layout: 0, paint: 0, composite: 0, input: 0, other: 0 };
+      result.ok = true;
+      result.movedNodeCount = movedIds.length;
+      result.viewportDelta = {
+        x: viewportAfter.x - viewportBefore.x,
+        y: viewportAfter.y - viewportBefore.y,
+      };
+      result.selectedNodeCount = await page
+        .evaluate(() => window.__bench.getSelectedNodeIds().length)
+        .catch(() => 0);
+      result.webkit = wk;
+      result.analysis = {
+        inputFrameMs: { p50: wk.dragIntervalMs.p50, p95: wk.dragIntervalMs.p95, count: wk.dragFrames },
+        steadyFrameMs: { p50: wk.dragIntervalMs.p50, p95: wk.dragIntervalMs.p95 },
+        firstFrameMs: 0,
+        frameIntervalMs: { p50: wk.dragIntervalMs.p50, p95: wk.dragIntervalMs.p95 },
+        droppedFrames: wk.dragDroppedFrames,
+        frameCount: wk.dragFrames,
+        offMainMsPerFrame: { raster: 0, compositor: 0 },
+        categoryMsPerFrame: zeroCats,
+      };
+      result.interaction = {
+        totalMs: { p50: wk.dragIntervalMs.p50, p95: wk.dragIntervalMs.p95 },
+        mainMs: { p50: wk.dragIntervalMs.p50, p95: wk.dragIntervalMs.p95 },
+        offMainMsPerFrame: { raster: 0, compositor: 0 },
+        droppedFrames: wk.dragDroppedFrames,
+        frameCount: wk.dragFrames,
+      };
+      result.inputLatencyMs = inputLatency;
+      result.pageRecords = summarizePageRecords(pageSamples);
+      const storeChange = [...pageSamples.storeChangeMs].sort((a, b) => a - b);
+      result.storeChangeMs = {
+        count: storeChange.length,
+        mean: storeChange.length ? storeChange.reduce((s, v) => s + v, 0) / storeChange.length : 0,
+        p50: quantile(storeChange, 0.5),
+        p95: quantile(storeChange, 0.95),
+      };
+      result.cpuProfile = { top: [] };
+      result.consoleErrors = consoleErrors;
+      return result;
+    }
 
     const tracePath = path.join(runDir, `trace-run${index + 1}.json.gz`);
     if (args.keepTrace) {
@@ -1245,6 +2148,174 @@ function printJitterTable(summary) {
   }
 }
 
+function medianOf(values) {
+  const finite = values.filter((value) => typeof value === 'number' && Number.isFinite(value));
+  return finite.length === 0 ? null : median(finite);
+}
+
+const PAN_MEDIAN_KEYS = [
+  'frameP50', 'frameP95', 'mainP50', 'mainP95', 'rasterP50', 'rasterP95',
+  'compositorP50', 'compositorP95', 'allFrameP50', 'allFrameP95', 'inputFrameCount',
+  'firstFrameMs', 'firstFrameMainMs', 'inputP50', 'inputP95', 'droppedFrames',
+  'over8ms3Share', 'frameCount', 'intervalP50', 'intervalP95', 'settleLongestMs',
+  'settleGridFunctionMs', 'settleGridWrites', 'rendersPerFrame', 'gridPerFrame',
+  'storeUpdatesPerFrame', 'toolbarWritesPerFrame', 'willChangeToggles', 'movingClassFrames',
+  'moveStarts',
+  'moveEnds', 'srcRemovals', 'srcRestores', 'imgAdds', 'imgRemoves', 'releasedNodesAtTurn',
+  'outLegP50', 'outLegP95', 'backLegP50', 'backLegP95',
+  'outsideOverscanAtTurn',
+  'gridPaintDelta', 'gridPaintDeltaAfterRelease',
+  'staleGridFrames', 'mismatchFrames', 'maxMismatchPx',
+];
+const PAN_COLD_KEYS = ['frameP50', 'firstFrameMs', 'firstFrameMainMs', 'settleLongestMs', 'over8ms3Share'];
+
+function summarizePanRuns(runs) {
+  const ok = runs.filter((run) => run.ok && run.metrics);
+  const pick = (key, list = ok) => medianOf(list.map((run) => run.metrics[key]));
+  const pickCold = (key) => medianOf(
+    ok.filter((run) => run.cold).map((run) => run.cold.metrics[key])
+  );
+  const spread = (key) => {
+    const values = ok
+      .map((run) => run.metrics[key])
+      .filter((value) => typeof value === 'number' && Number.isFinite(value));
+    if (values.length < 2) return 0;
+    const middle = median(values);
+    return middle === 0 ? 0 : (Math.max(...values) - Math.min(...values)) / middle;
+  };
+  const medians = { runs: ok.length };
+  for (const key of PAN_MEDIAN_KEYS) medians[key] = pick(key);
+  for (const key of PAN_COLD_KEYS) medians[`cold_${key}`] = pickCold(key);
+  medians.spreadP50 = spread('frameP50');
+  medians.frameP50Runs = ok.map((run) => round2(run.metrics.frameP50));
+  medians.frameP95Runs = ok.map((run) => round2(run.metrics.frameP95));
+  medians.firstFrameMsRuns = ok.map((run) => round2(run.metrics.firstFrameMs));
+  medians.coldFirstFrameMsRuns = ok.map((run) => round2(run.cold?.metrics.firstFrameMs));
+  medians.settleLongestMsRuns = ok.map((run) => round2(run.metrics.settleLongestMs));
+  medians.coldSettleLongestMsRuns = ok.map((run) => round2(run.cold?.metrics.settleLongestMs));
+  medians.raw = ok.map((run) => ({ run: run.run, hot: run.metrics, cold: run.cold?.metrics ?? null }));
+  return medians;
+}
+
+function round2(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 100) / 100 : null;
+}
+
+function formatPanValue(value, digits = 2) {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : 'n/a';
+}
+
+function printPanTable(summary) {
+  const config = summary.config;
+  console.log(`scenario=pan fixture=${config.fixture} select=${config.panSelect} start=${config.panStart} ` +
+    `probe=${config.probe || 'none'} engine=${config.engine} gpu=${config.gpu} ` +
+    `dpr=${config.deviceScaleFactor} throttle=${config.throttle}x floor=${config.floor}`);
+  console.log('run | input-frame total p50/p95 | main p50/p95 | raster p50/p95 | compositor p50/p95 | ' +
+    'first | dropped | >8.3ms | frames | settle longest | grid settle | s/remv');
+  for (const run of summary.runs) {
+    if (!run.ok || !run.metrics) {
+      console.log(`${run.run} | failed: ${run.error}`);
+      continue;
+    }
+    const m = run.metrics;
+    console.log(`${run.run} | ${formatPanValue(m.frameP50)}/${formatPanValue(m.frameP95)} | ` +
+      `${formatPanValue(m.mainP50)}/${formatPanValue(m.mainP95)} | ` +
+      `${formatPanValue(m.rasterP50)}/${formatPanValue(m.rasterP95)} | ` +
+      `${formatPanValue(m.compositorP50)}/${formatPanValue(m.compositorP95)} | ` +
+      `${formatPanValue(m.firstFrameMs)} | ${formatPanValue(m.droppedFrames, 0)} | ` +
+      `${formatPanValue((m.over8ms3Share ?? 0) * 100, 1)}% | ${formatPanValue(m.frameCount, 0)} | ` +
+      `${formatPanValue(m.settleLongestMs, 1)} | ${formatPanValue(m.settleGridFunctionMs, 1)} | ` +
+      `${formatPanValue(m.releasedNodesAtTurn, 0)}/${formatPanValue(m.outsideOverscanAtTurn, 0)}, ` +
+      `src -${formatPanValue(m.srcRemovals, 0)}/+${formatPanValue(m.srcRestores, 0)}`);
+  }
+  const medians = summary.medians;
+  console.log(`median | ${formatPanValue(medians.frameP50)}/${formatPanValue(medians.frameP95)} | ` +
+    `${formatPanValue(medians.mainP50)}/${formatPanValue(medians.mainP95)} | ` +
+    `${formatPanValue(medians.rasterP50)}/${formatPanValue(medians.rasterP95)} | ` +
+    `${formatPanValue(medians.compositorP50)}/${formatPanValue(medians.compositorP95)} | ` +
+    `${formatPanValue(medians.firstFrameMs)} | ${formatPanValue(medians.droppedFrames, 0)} | ` +
+    `${formatPanValue((medians.over8ms3Share ?? 0) * 100, 1)}% | ${formatPanValue(medians.frameCount, 0)} | ` +
+    `${formatPanValue(medians.settleLongestMs, 1)} | ${formatPanValue(medians.settleGridFunctionMs, 1)} | ` +
+    `${formatPanValue(medians.releasedNodesAtTurn, 0)}/${formatPanValue(medians.outsideOverscanAtTurn, 0)}, ` +
+    `src -${formatPanValue(medians.srcRemovals, 0)}/+${formatPanValue(medians.srcRestores, 0)}`);
+  console.log(`runs p50: ${medians.frameP50Runs.join(' / ')}, p95: ${medians.frameP95Runs.join(' / ')}, ` +
+    `spread ${(medians.spreadP50 * 100).toFixed(1)}%`);
+  console.log(`cold start (first pan after load): first ${formatPanValue(medians.cold_firstFrameMs)}ms ` +
+    `(runs ${medians.coldFirstFrameMsRuns.join(' / ')}), settle longest ` +
+    `${formatPanValue(medians.cold_settleLongestMs, 1)}ms (runs ${medians.coldSettleLongestMsRuns.join(' / ')})`);
+
+  const first = summary.runs.find((run) => run.ok && run.metrics);
+  if (!first) return;
+  const categories = first.hot?.categoryMsPerFrame;
+  if (categories) {
+    console.log(`main-thread per frame (run ${first.run}): ` +
+      Object.entries(categories)
+        .map(([key, value]) => `${key}=${value.toFixed(2)}`)
+        .join(' '));
+  }
+  if (first.panAlignment) {
+    const alignment = first.panAlignment;
+    console.log(`P9 grid/viewport: samples=${alignment.sampledFrames} gridPresent=${alignment.gridPresent} ` +
+      `viewportMoves=${alignment.viewportMoves} gridMoves=${alignment.gridMoves} ` +
+      `staleGridFrames=${alignment.staleGridFrames} mismatchFrames=${alignment.mismatchFrames} ` +
+      `maxMismatch=${alignment.maxMismatchPx.toFixed(2)}px pattern=${alignment.gridPattern.toFixed(1)}px`);
+  }
+  if (first.layerProbe) {
+    const layers = first.layerProbe;
+    console.log(`layers before/during/after ${layers.layersBefore}/${layers.layersDuring}/${layers.layersAfter}, ` +
+      `viewport layer before/during/after ${layers.viewportLayer.before}/${layers.viewportLayer.during}/` +
+      `${layers.viewportLayer.after}, persistent layer memory ` +
+      `${layers.persistentLayerMemoryMB.toFixed(1)}MB, grid paint delta ` +
+      `${layers.gridLayer?.paintDeltaDuringPan ?? 'n/a'}/${layers.gridLayer?.paintDeltaAfterRelease ?? 'n/a'}`);
+    for (const layer of layers.topPaintDeltas.slice(0, 5)) {
+      console.log(`  layer ${layer.id} ${layer.owner} ${layer.size} paint+${layer.paintDeltaDuringPan} ` +
+        `(after release +${layer.paintDeltaAfterRelease})` +
+        `${layer.appearedDuringPan ? ' [appeared during pan]' : ''}` +
+        `${layer.memoryMB > 0 ? ` ${layer.memoryMB.toFixed(1)}MB` : ''}`);
+    }
+  }
+  console.log(`per frame: renders ${formatPanValue(medians.rendersPerFrame, 1)}, ` +
+    `store updates ${formatPanValue(medians.storeUpdatesPerFrame, 2)}, ` +
+    `grid writes ${formatPanValue(medians.gridPerFrame, 2)}, ` +
+    `toolbar style writes ${formatPanValue(medians.toolbarWritesPerFrame, 2)}, ` +
+    `will-change toggles ${formatPanValue(medians.willChangeToggles, 0)} ` +
+    `(frames with class ${formatPanValue(medians.movingClassFrames, 0)}), ` +
+    `grid writes after release ${formatPanValue(medians.settleGridWrites, 1)}, ` +
+    `onMoveStart ${formatPanValue(medians.moveStarts, 0)} / onMoveEnd ${formatPanValue(medians.moveEnds, 0)}`);
+  const hot = first.hot;
+  if (hot?.settle?.length) {
+    for (const task of hot.settle.slice(0, 3)) {
+      console.log(`settle task ${task.ms.toFixed(1)}ms @+${task.startMs.toFixed(0)}ms ${task.name}: ` +
+        task.children.map((child) => `${child.name}=${child.ms.toFixed(2)}`).join(' '));
+      if (task.functions.length > 0) {
+        console.log(`  functions: ${task.functions.map((fn) => `${fn.name}=${fn.ms.toFixed(2)}ms`).join(' ')}`);
+      }
+    }
+  }
+  if (first.cold?.metrics) {
+    console.log(`cold pan: first frame ${formatPanValue(first.cold.metrics.firstFrameMs)}ms, ` +
+      `input p50 ${formatPanValue(first.cold.metrics.frameP50)}ms, ` +
+      `settle longest ${formatPanValue(first.cold.metrics.settleLongestMs, 1)}ms`);
+  }
+  if (first.webkit) {
+    console.log(`webkit: panFrames=${first.webkit.panFrames} interval p50/p95 ` +
+      `${first.webkit.intervalP50.toFixed(2)}/${first.webkit.intervalP95.toFixed(2)} ` +
+      `dropped=${first.webkit.droppedFrames} >8.3ms=${(first.webkit.over8ms3Share * 100).toFixed(1)}% ` +
+      `longtask=${first.webkit.supportsLongTask ? first.webkit.longestTaskMs.toFixed(1) + 'ms' : 'unsupported'} ` +
+      `out/back p50 ${(first.webkit.outLeg?.intervalP50 ?? 0).toFixed(2)}/` +
+      `${(first.webkit.backLeg?.intervalP50 ?? 0).toFixed(2)}`);
+  }
+  if (first.renderWindow) {
+    for (const component of first.renderWindow.components.slice(0, 8)) {
+      console.log(`  ${component.count} ${component.perFrame.toFixed(2)}/frame ${component.key}`);
+    }
+  }
+  console.log(`at pan start: ${first.imageStateAtPanStart?.withSrc ?? 'n/a'}/${first.imageStateAtPanStart?.images ?? 'n/a'} ` +
+    `imgs with src, ${first.imageStateAtPanStart?.requestedOriginals ?? 'n/a'} requested originals ` +
+    `(mode ${first.imageStateAtPanStart?.originalMode ?? 'n/a'}), toolbar ` +
+    `${first.toolbarNodeIds?.join(',') ?? 'none'}`);
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const assetDir = path.join(reportsDir, 'assets');
@@ -1323,6 +2394,10 @@ async function main() {
     args.scenario === 'drag' ? args.fixture : `${args.scenario}-${args.fixture}`,
     args.scenario === 'jitter' ? args.jitterCase : '',
     args.scenario === 'zoom' && args.zoomGroup !== 'both' ? `zoom-${args.zoomGroup}` : '',
+    args.scenario === 'pan' && args.panSelect !== 'result-1' ? `select-${args.panSelect}` : '',
+    args.scenario === 'pan' && args.panOriginals ? 'originals' : '',
+    args.scenario === 'pan' && args.panStart !== 'blank' ? `start-${args.panStart}` : '',
+    args.scenario === 'pan' && args.panZoom !== null ? `zoom-${args.panZoom}` : '',
     `t${args.throttle}`,
     args.floor ? 'floor' : 'real',
     args.scenario === 'drag' ? args.drag : '',
@@ -1340,7 +2415,7 @@ async function main() {
     `&floor=${args.floor ? 1 : 0}` +
     (args.css ? `&css=${encodeURIComponent(args.css)}` : '') +
     (args.probe ? `&probe=${encodeURIComponent(args.probe)}` : '') +
-    (args.scenario === 'zoom' || args.grid ? '&grid=1' : '') +
+    (args.scenario === 'zoom' || args.grid || (args.scenario === 'pan' && !args.floor) ? '&grid=1' : '') +
     (args.profileReact ? '&profiler=1' : '');
 
   const runs = [];
@@ -1349,7 +2424,9 @@ async function main() {
       ? runZoomOnce
       : args.scenario === 'jitter'
         ? runJitterOnce
-        : runOnce;
+        : args.scenario === 'pan'
+          ? runPanOnce
+          : runOnce;
 
     // Warm the HTTP/browser image cache once so run 1 is not the only cold load.
     if (args.scenario === 'drag') {
@@ -1401,6 +2478,42 @@ async function main() {
     await writeFile(path.join(runDir, 'summary.json'), JSON.stringify(summary, null, 2));
     printZoomTable(summary);
     console.log(`\noutput: ${path.relative(repoRoot, runDir)}/summary.json`);
+    return;
+  }
+
+  if (args.scenario === 'pan') {
+    const summary = {
+      config: {
+        fixture: args.fixture,
+        scenario: 'pan',
+        panSelect: args.panSelect,
+        panStart: args.panStart,
+        panDir: args.panDir,
+        panZoom: args.panZoom,
+        panOriginals: args.panOriginals,
+        panSettleMs: args.panSettleMs,
+        floor: args.floor,
+        throttle: args.throttle,
+        steps: args.steps,
+        stepPx: args.stepPx,
+        probe: args.probe,
+        css: args.css,
+        engine: args.engine,
+        gpu: args.gpu,
+        gpuRenderer,
+        display: displayMode,
+        deviceScaleFactor: 2,
+      },
+      runs,
+      medians: summarizePanRuns(runs),
+      createdAt: new Date().toISOString(),
+    };
+    await writeFile(path.join(runDir, 'summary.json'), JSON.stringify(summary, null, 2));
+    printPanTable(summary);
+    console.log(`\noutput: ${path.relative(repoRoot, runDir)}/summary.json`);
+    if (summary.medians.spreadP50 > 0.15) {
+      console.log(`warning: p50 spread across runs is ${(summary.medians.spreadP50 * 100).toFixed(1)}% (> 15%)`);
+    }
     return;
   }
 

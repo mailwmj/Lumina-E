@@ -544,6 +544,8 @@ export function analyzeInteractionTrace(rawEvents, options = {}) {
 
   // Off-main raster/compositor per frame.
   const frameOffMs = new Array(frames.length).fill(0);
+  const frameRasterMs = new Array(frames.length).fill(0);
+  const frameCompositorMs = new Array(frames.length).fill(0);
   const offMainMs = { raster: 0, compositor: 0 };
   for (const span of spans) {
     if (span.pid === main.pid && span.tid === main.tid) continue;
@@ -559,8 +561,37 @@ export function analyzeInteractionTrace(rawEvents, options = {}) {
     const ms = (end - start) / 1000;
     offMainMs[group] += ms;
     const frameIndex = frames.length > 0 ? frameIndexFor(frames, start) : -1;
-    if (frameIndex >= 0 && frameIndex < frameOffMs.length) frameOffMs[frameIndex] += ms;
+    if (frameIndex >= 0 && frameIndex < frameOffMs.length) {
+      frameOffMs[frameIndex] += ms;
+      if (group === 'raster') frameRasterMs[frameIndex] += ms;
+      else frameCompositorMs[frameIndex] += ms;
+    }
   }
+  const framePercentiles = (list) => ({
+    count: list.length,
+    p50: quantile(list, 0.5),
+    p95: quantile(list, 0.95),
+    mean: list.length > 0 ? list.reduce((sum, value) => sum + value, 0) / list.length : 0,
+  });
+
+  // Input frames: frames that dispatched a pointer event. The pan verdict uses
+  // these (frames between two dispatches only animate), while the dropped-frame
+  // count stays over every frame of the window.
+  const inputEventNames = new Set(['pointermove', 'mousemove', 'pointerrawupdate', 'pointerdown', 'mousedown']);
+  const inputFrames = new Set();
+  for (const span of mainSpans) {
+    if (span.name !== 'EventDispatch') continue;
+    if (!inputEventNames.has(span.args?.data?.type)) continue;
+    const frameIndex = frames.length > 0 ? frameIndexFor(frames, span.ts) : -1;
+    if (frameIndex >= 0) inputFrames.add(frameIndex);
+  }
+  const inputIndexes = [...inputFrames].filter((index) => index < frameMainMs.length).sort((a, b) => a - b);
+  const pick = (list) => inputIndexes.map((index) => list[index]);
+  const inputTotal = pick(frameMainMs).map((main, index) => main + pick(frameOffMs)[index]);
+  const inputTotalMs = framePercentiles(inputTotal);
+  const inputMainMs = framePercentiles(pick(frameMainMs));
+  const inputRasterMs = framePercentiles(pick(frameRasterMs));
+  const inputCompositorMs = framePercentiles(pick(frameCompositorMs));
 
   const totalPerFrame = frameMainMs.map((mainMs, index) => mainMs + frameOffMs[index]);
   const intervalList = frames.map((frame) => frame.intervalMs);
@@ -585,6 +616,22 @@ export function analyzeInteractionTrace(rawEvents, options = {}) {
       raster: offMainMs.raster / frameCount,
       compositor: offMainMs.compositor / frameCount,
     },
+    offMainFrameMs: {
+      raster: framePercentiles(frameRasterMs),
+      compositor: framePercentiles(frameCompositorMs),
+    },
+    firstFrame: {
+      main: frameMainMs[0] ?? 0,
+      total: totalPerFrame[0] ?? 0,
+    },
+    // 120Hz budget: share of frames that would miss an 8.3ms frame.
+    over8ms3Share: totalPerFrame.length > 0
+      ? totalPerFrame.filter((value) => value > 8.3).length / totalPerFrame.length
+      : 0,
+    inputFrameTotalMs: inputTotalMs,
+    inputFrameMainMs: inputMainMs,
+    inputFrameRasterMs: inputRasterMs,
+    inputFrameCompositorMs: inputCompositorMs,
     categoryMsPerFrame: Object.fromEntries(
       Object.entries(categoryMs).map(([key, value]) => [key, value / frameCount])
     ),
@@ -644,17 +691,24 @@ export function findLongestTasks(rawEvents, options = {}) {
       .sort((a, b) => b.dur - a.dur)
       .slice(0, 6)
       .map((child) => ({ name: child.name, category: child.category, ms: child.dur / 1000 }));
+    // Every descendant JS span, not just direct children: the grid settle runs
+    // from a setTimeout callback, so the interesting function is nested.
     const functions = [];
-    for (const child of root.children ?? []) {
-      if (child.name !== 'FunctionCall' && child.name !== 'EvaluateScript') continue;
-      const data = child.args?.data ?? {};
-      functions.push({
-        name: data.functionName || '(anonymous)',
-        url: data.url ? String(data.url).replace(/^.*\//, '') : '',
-        line: typeof data.lineNumber === 'number' ? data.lineNumber + 1 : 0,
-        ms: child.dur / 1000,
-      });
-    }
+    const collect = (spans) => {
+      for (const child of spans) {
+        if (child.name === 'FunctionCall' || child.name === 'EvaluateScript') {
+          const data = child.args?.data ?? {};
+          functions.push({
+            name: data.functionName || '(anonymous)',
+            url: data.url ? String(data.url).replace(/^.*\//, '') : '',
+            line: typeof data.lineNumber === 'number' ? data.lineNumber + 1 : 0,
+            ms: child.dur / 1000,
+          });
+        }
+        if (child.children) collect(child.children);
+      }
+    };
+    collect(root.children ?? []);
     functions.sort((a, b) => b.ms - a.ms);
     return {
       name: root.name,
@@ -662,7 +716,7 @@ export function findLongestTasks(rawEvents, options = {}) {
       startMs: (root.ts - windowStart) / 1000,
       ms: Math.min(root.dur, windowEnd - root.ts) / 1000,
       children,
-      functions: functions.slice(0, 5),
+      functions: functions.slice(0, 8),
     };
   };
 
@@ -687,4 +741,33 @@ export function findLongestTasks(rawEvents, options = {}) {
     gcMs: gc,
     decodeMs: decode,
   };
+}
+
+/**
+ * JS spans in a window whose function name matches `pattern` (a RegExp). Used to
+ * attribute the grid settle repaint, whose callback is far below the longest
+ * task in the window.
+ */
+export function findWindowFunctions(rawEvents, options) {
+  const pattern = options.pattern;
+  const spans = buildSpans(rawEvents);
+  const starts = spans.filter((span) => span.name === options.windowStartName).sort((a, b) => a.ts - b.ts);
+  const ends = spans.filter((span) => span.name === options.windowEndName).sort((a, b) => b.ts - a.ts);
+  if (starts.length === 0 || ends.length === 0) return [];
+  const windowStart = starts[0].ts;
+  const windowEnd = ends[0].ts;
+  return spans
+    .filter((span) => span.name === 'FunctionCall' || span.name === 'EvaluateScript')
+    .filter((span) => span.ts >= windowStart && span.ts <= windowEnd)
+    .map((span) => {
+      const data = span.args?.data ?? {};
+      return {
+        name: data.functionName || '(anonymous)',
+        url: data.url ? String(data.url).replace(/^.*\//, '') : '',
+        ms: span.dur / 1000,
+        startMs: (span.ts - windowStart) / 1000,
+      };
+    })
+    .filter((entry) => pattern.test(entry.name) || pattern.test(entry.url))
+    .sort((a, b) => b.ms - a.ms);
 }
