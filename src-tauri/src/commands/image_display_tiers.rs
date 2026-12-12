@@ -8,7 +8,7 @@ use tracing::info;
 
 use super::image::{
     encode_image_at_dimensions, persist_image_bytes, reference_derivative_policy,
-    resolve_source_bytes,
+    resize_image_fast, resolve_source_bytes,
 };
 
 const IMAGE_DISPLAY_TIER_EDGES: [u32; 3] = [512, 1_024, 2_048];
@@ -79,7 +79,12 @@ struct ReusedImageDisplayTier {
 fn resolve_reused_image_display_tier(
     plan: &[(u32, (u32, u32))],
     reuse_preview: Option<&(String, Vec<u8>)>,
+    source_has_alpha: bool,
 ) -> Option<ReusedImageDisplayTier> {
+    // Previews are always JPEG, so reusing one would drop the source transparency.
+    if source_has_alpha {
+        return None;
+    }
     let (path, bytes) = reuse_preview?;
     if !plan.iter().any(|(edge, _)| *edge == IMAGE_DISPLAY_TIER_REUSE_EDGE) {
         return None;
@@ -106,6 +111,20 @@ struct EncodedImageDisplayTier {
     extension: &'static str,
 }
 
+fn resize_image_display_tier(source: &DynamicImage, dimensions: (u32, u32)) -> DynamicImage {
+    DynamicImage::ImageRgba8(resize_image_fast(source, dimensions.0, dimensions.1).unwrap_or_else(
+        |_| {
+            source
+                .resize_exact(
+                    dimensions.0,
+                    dimensions.1,
+                    image::imageops::FilterType::Triangle,
+                )
+                .to_rgba8()
+        },
+    ))
+}
+
 fn encode_image_display_tiers(
     source: &DynamicImage,
     plan: &[(u32, (u32, u32))],
@@ -130,18 +149,15 @@ fn encode_image_display_tiers(
             continue;
         }
 
-        let input = current.as_ref().unwrap_or(source);
+        let resized = resize_image_display_tier(current.as_ref().unwrap_or(source), *dimensions);
         let bytes = encode_image_at_dimensions(
-            input,
+            &resized,
             *dimensions,
             format,
             IMAGE_DISPLAY_TIER_JPEG_QUALITY,
             true,
         )?;
-        current = Some(
-            image::load_from_memory(&bytes)
-                .map_err(|error| format!("Failed to decode image display tier: {}", error))?,
-        );
+        current = Some(resized);
         encoded[index] = Some(EncodedImageDisplayTier {
             edge: *edge,
             dimensions: *dimensions,
@@ -196,7 +212,11 @@ pub async fn create_image_display_tiers(
             (width, height)
         };
 
-        let reused = resolve_reused_image_display_tier(&plan, reuse_preview.as_ref());
+        let reused = resolve_reused_image_display_tier(
+            &plan,
+            reuse_preview.as_ref(),
+            image.color().has_alpha(),
+        );
         let reused_tier = reused.as_ref().map(|tier| ImageDisplayTier {
             edge: tier.edge,
             path: tier.path.clone(),
@@ -326,10 +346,35 @@ mod tests {
         let preview = ("/preview.png".to_string(), preview.into_inner());
         let plan = plan_image_display_tiers(2_000, 1_000);
 
-        let reused = resolve_reused_image_display_tier(&plan, Some(&preview)).unwrap();
+        let reused = resolve_reused_image_display_tier(&plan, Some(&preview), false).unwrap();
         assert_eq!(reused.edge, 1_024);
         assert_eq!(reused.path, "/preview.png");
         assert_eq!(reused.dimensions, (1_000, 500));
-        assert!(resolve_reused_image_display_tier(&[(512, (512, 256))], Some(&preview)).is_none());
+        assert!(
+            resolve_reused_image_display_tier(&[(512, (512, 256))], Some(&preview), false).is_none()
+        );
+    }
+
+    #[test]
+    fn display_tiers_skip_preview_reuse_for_transparent_sources_and_keep_alpha() {
+        let mut preview = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(1_000, 500, Rgb([9, 9, 9])))
+            .write_to(&mut preview, image::ImageFormat::Jpeg)
+            .unwrap();
+        let preview = ("/preview.jpg".to_string(), preview.into_inner());
+        let source =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(2_000, 1_000, Rgba([10, 20, 30, 0])));
+        let plan = plan_image_display_tiers(2_000, 1_000);
+
+        assert!(resolve_reused_image_display_tier(&plan, Some(&preview), true).is_none());
+
+        let tiers = encode_image_display_tiers(&source, &plan, None).unwrap();
+        assert_eq!(tiers.len(), 2);
+        for tier in &tiers {
+            assert_eq!(tier.extension, "png");
+            let decoded = image::load_from_memory(&tier.bytes).unwrap();
+            assert!(decoded.color().has_alpha());
+            assert_eq!(decoded.to_rgba8().get_pixel(0, 0)[3], 0);
+        }
     }
 }

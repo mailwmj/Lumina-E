@@ -1422,7 +1422,7 @@ fn stroke_bottom_edge(image: &mut RgbaImage, x: u32, y: u32, width: u32, height:
     }
 }
 
-fn resize_image_fast(source: &DynamicImage, target_width: u32, target_height: u32) -> Result<RgbaImage, String> {
+pub(crate) fn resize_image_fast(source: &DynamicImage, target_width: u32, target_height: u32) -> Result<RgbaImage, String> {
     let source_rgba = source.to_rgba8();
     let source_width = source_rgba.width().max(1);
     let source_height = source_rgba.height().max(1);
