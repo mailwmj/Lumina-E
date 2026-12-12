@@ -1,0 +1,335 @@
+use std::io::Cursor;
+use std::time::Instant;
+
+use image::{DynamicImage, ImageFormat, ImageReader};
+use serde::Serialize;
+use tauri::AppHandle;
+use tracing::info;
+
+use super::image::{
+    encode_image_at_dimensions, persist_image_bytes, reference_derivative_policy,
+    resolve_source_bytes,
+};
+
+const IMAGE_DISPLAY_TIER_EDGES: [u32; 3] = [512, 1_024, 2_048];
+const IMAGE_DISPLAY_TIER_MIN_SOURCE_RATIO: f64 = 1.25;
+const IMAGE_DISPLAY_TIER_JPEG_QUALITY: u8 = 88;
+const IMAGE_DISPLAY_TIER_REUSE_EDGE: u32 = 1_024;
+const IMAGE_DISPLAY_TIER_REUSE_MIN_LONG_EDGE: u32 = 768;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageDisplayTier {
+    pub edge: u32,
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateImageDisplayTiersResult {
+    pub tiers: Vec<ImageDisplayTier>,
+    pub top_width: u32,
+    pub top_height: u32,
+}
+
+fn image_dimensions_from_bytes(bytes: &[u8]) -> Result<(u32, u32), String> {
+    let (width, height) = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| format!("Failed to guess image format: {}", error))?
+        .into_dimensions()
+        .map_err(|error| format!("Failed to parse image dimensions: {}", error))?;
+    Ok((width.max(1), height.max(1)))
+}
+
+fn image_display_tier_dimensions(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let width = width.max(1);
+    let height = height.max(1);
+    let long_edge = width.max(height);
+    let short_edge_target =
+        (f64::from(width.min(height)) * f64::from(edge) / f64::from(long_edge)).round() as u32;
+    let short_edge = short_edge_target.max(1);
+    if width >= height {
+        (edge, short_edge)
+    } else {
+        (short_edge, edge)
+    }
+}
+
+fn plan_image_display_tiers(width: u32, height: u32) -> Vec<(u32, (u32, u32))> {
+    let long_edge = width.max(1).max(height.max(1));
+    IMAGE_DISPLAY_TIER_EDGES
+        .iter()
+        .copied()
+        .filter(|edge| {
+            f64::from(long_edge) > f64::from(*edge) * IMAGE_DISPLAY_TIER_MIN_SOURCE_RATIO
+        })
+        .map(|edge| (edge, image_display_tier_dimensions(width, height, edge)))
+        .collect()
+}
+
+struct ReusedImageDisplayTier {
+    edge: u32,
+    path: String,
+    dimensions: (u32, u32),
+    image: DynamicImage,
+}
+
+fn resolve_reused_image_display_tier(
+    plan: &[(u32, (u32, u32))],
+    reuse_preview: Option<&(String, Vec<u8>)>,
+) -> Option<ReusedImageDisplayTier> {
+    let (path, bytes) = reuse_preview?;
+    if !plan.iter().any(|(edge, _)| *edge == IMAGE_DISPLAY_TIER_REUSE_EDGE) {
+        return None;
+    }
+    let (width, height) = image_dimensions_from_bytes(bytes).ok()?;
+    let long_edge = width.max(height);
+    if long_edge <= IMAGE_DISPLAY_TIER_REUSE_MIN_LONG_EDGE
+        || long_edge > IMAGE_DISPLAY_TIER_REUSE_EDGE
+    {
+        return None;
+    }
+    Some(ReusedImageDisplayTier {
+        edge: IMAGE_DISPLAY_TIER_REUSE_EDGE,
+        path: path.clone(),
+        dimensions: (width, height),
+        image: image::load_from_memory(bytes).ok()?,
+    })
+}
+
+struct EncodedImageDisplayTier {
+    edge: u32,
+    dimensions: (u32, u32),
+    bytes: Vec<u8>,
+    extension: &'static str,
+}
+
+fn encode_image_display_tiers(
+    source: &DynamicImage,
+    plan: &[(u32, (u32, u32))],
+    mut reused: Option<ReusedImageDisplayTier>,
+) -> Result<Vec<EncodedImageDisplayTier>, String> {
+    let format = if source.color().has_alpha() {
+        ImageFormat::Png
+    } else {
+        ImageFormat::Jpeg
+    };
+    let extension = if format == ImageFormat::Png { "png" } else { "jpg" };
+    let mut encoded: Vec<Option<EncodedImageDisplayTier>> =
+        plan.iter().map(|_| None).collect();
+    // Descending so every tier is resized from the previous, larger image.
+    let mut current: Option<DynamicImage> = None;
+
+    for (index, (edge, dimensions)) in plan.iter().enumerate().rev() {
+        if reused.as_ref().map(|tier| tier.edge) == Some(*edge) {
+            if let Some(tier) = reused.take() {
+                current = Some(tier.image);
+            }
+            continue;
+        }
+
+        let input = current.as_ref().unwrap_or(source);
+        let bytes = encode_image_at_dimensions(
+            input,
+            *dimensions,
+            format,
+            IMAGE_DISPLAY_TIER_JPEG_QUALITY,
+            true,
+        )?;
+        current = Some(
+            image::load_from_memory(&bytes)
+                .map_err(|error| format!("Failed to decode image display tier: {}", error))?,
+        );
+        encoded[index] = Some(EncodedImageDisplayTier {
+            edge: *edge,
+            dimensions: *dimensions,
+            bytes,
+            extension,
+        });
+    }
+
+    Ok(encoded.into_iter().flatten().collect())
+}
+
+#[tauri::command]
+pub async fn create_image_display_tiers(
+    app: AppHandle,
+    source: String,
+    reuse_preview: Option<String>,
+    project_id: Option<String>,
+) -> Result<CreateImageDisplayTiersResult, String> {
+    let started = Instant::now();
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return Err("Image source is empty".to_string());
+    }
+
+    let reuse_preview = match reuse_preview.map(|value| value.trim().to_string()) {
+        Some(preview) if !preview.is_empty() && preview != trimmed => {
+            match resolve_source_bytes(&preview).await {
+                Ok((bytes, _extension)) => Some((preview, bytes)),
+                Err(_) => None,
+            }
+        }
+        _ => None,
+    };
+    let (bytes, _extension) = resolve_source_bytes(trimmed).await?;
+    let app = app.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let image = image::load_from_memory(&bytes)
+            .map_err(|error| format!("Failed to decode image: {}", error))?;
+        let width = image.width().max(1);
+        let height = image.height().max(1);
+        let plan = plan_image_display_tiers(width, height);
+
+        let reference_policy = reference_derivative_policy();
+        let (top_width, top_height) = if reference_policy.should_transform(
+            bytes.len(),
+            width,
+            height,
+        ) {
+            reference_policy.target_dimensions(width, height)
+        } else {
+            (width, height)
+        };
+
+        let reused = resolve_reused_image_display_tier(&plan, reuse_preview.as_ref());
+        let reused_tier = reused.as_ref().map(|tier| ImageDisplayTier {
+            edge: tier.edge,
+            path: tier.path.clone(),
+            width: tier.dimensions.0,
+            height: tier.dimensions.1,
+        });
+        let encoded = encode_image_display_tiers(&image, &plan, reused)?;
+
+        let mut tiers = Vec::with_capacity(encoded.len() + 1);
+        for tier in encoded {
+            let path = persist_image_bytes(
+                &app,
+                &tier.bytes,
+                tier.extension,
+                project_id.as_deref(),
+            )?;
+            tiers.push(ImageDisplayTier {
+                edge: tier.edge,
+                path,
+                width: tier.dimensions.0,
+                height: tier.dimensions.1,
+            });
+        }
+        if let Some(reused_tier) = reused_tier {
+            tiers.push(reused_tier);
+        }
+        tiers.sort_by_key(|tier| tier.edge);
+
+        info!(
+            "create_image_display_tiers done: source={}x{}, top={}x{}, tiers={}, total={}ms",
+            width,
+            height,
+            top_width,
+            top_height,
+            tiers.len(),
+            started.elapsed().as_millis()
+        );
+
+        Ok(CreateImageDisplayTiersResult {
+            tiers,
+            top_width,
+            top_height,
+        })
+    })
+    .await
+    .map_err(|error| format!("create_image_display_tiers task failed: {error}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        encode_image_display_tiers, image_display_tier_dimensions, plan_image_display_tiers,
+        resolve_reused_image_display_tier,
+    };
+    use image::{DynamicImage, GenericImageView, Rgb, RgbImage, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    #[test]
+    fn display_tiers_are_planned_only_when_the_source_is_large_enough() {
+        assert_eq!(
+            plan_image_display_tiers(2_000, 2_000),
+            vec![(512, (512, 512)), (1_024, (1_024, 1_024))]
+        );
+        assert!(plan_image_display_tiers(600, 600).is_empty());
+        assert_eq!(
+            plan_image_display_tiers(1_200, 1_200),
+            vec![(512, (512, 512))]
+        );
+    }
+
+    #[test]
+    fn display_tier_dimensions_keep_the_source_aspect_ratio() {
+        assert_eq!(
+            plan_image_display_tiers(5_000, 2_500),
+            vec![
+                (512, (512, 256)),
+                (1_024, (1_024, 512)),
+                (2_048, (2_048, 1_024)),
+            ]
+        );
+        assert_eq!(image_display_tier_dimensions(2_500, 5_000, 1_024), (512, 1_024));
+        assert_eq!(image_display_tier_dimensions(1_000, 999, 512), (512, 511));
+    }
+
+    #[test]
+    fn display_tiers_keep_transparency_as_png_and_use_jpeg_otherwise() {
+        let transparent =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(1_200, 600, Rgba([10, 20, 30, 0])));
+        let transparent_tiers =
+            encode_image_display_tiers(&transparent, &[(512, (512, 256))], None).unwrap();
+        assert_eq!(transparent_tiers.len(), 1);
+        assert_eq!(transparent_tiers[0].extension, "png");
+        assert!(transparent_tiers[0].bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let opaque = DynamicImage::ImageRgb8(RgbImage::from_pixel(1_200, 600, Rgb([10, 20, 30])));
+        let opaque_tiers = encode_image_display_tiers(&opaque, &[(512, (512, 256))], None).unwrap();
+        assert_eq!(opaque_tiers.len(), 1);
+        assert_eq!(opaque_tiers[0].extension, "jpg");
+        assert!(opaque_tiers[0].bytes.starts_with(&[0xFF, 0xD8]));
+    }
+
+    #[test]
+    fn display_tiers_resize_each_step_from_the_previous_larger_tier() {
+        let source = DynamicImage::ImageRgb8(RgbImage::from_pixel(2_000, 1_000, Rgb([90, 120, 150])));
+        let plan = vec![(512, (512, 256)), (1_024, (1_024, 512))];
+        let tiers = encode_image_display_tiers(&source, &plan, None).unwrap();
+
+        assert_eq!(tiers.len(), 2);
+        let dimensions: Vec<(u32, u32)> = tiers
+            .iter()
+            .map(|tier| {
+                image::load_from_memory(&tier.bytes)
+                    .unwrap()
+                    .dimensions()
+            })
+            .collect();
+        assert_eq!(dimensions, vec![(512, 256), (1_024, 512)]);
+        assert_eq!(tiers.iter().map(|tier| tier.edge).collect::<Vec<_>>(), vec![512, 1_024]);
+    }
+
+    #[test]
+    fn display_tiers_reuse_a_preview_that_already_matches_the_1024_tier() {
+        let mut preview = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(1_000, 500, Rgba([1, 2, 3, 255])))
+            .write_to(&mut preview, image::ImageFormat::Png)
+            .unwrap();
+        let preview = ("/preview.png".to_string(), preview.into_inner());
+        let plan = plan_image_display_tiers(2_000, 1_000);
+
+        let reused = resolve_reused_image_display_tier(&plan, Some(&preview)).unwrap();
+        assert_eq!(reused.edge, 1_024);
+        assert_eq!(reused.path, "/preview.png");
+        assert_eq!(reused.dimensions, (1_000, 500));
+        assert!(resolve_reused_image_display_tier(&[(512, (512, 256))], Some(&preview)).is_none());
+    }
+}

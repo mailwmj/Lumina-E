@@ -8,18 +8,27 @@ import { useCanvasImageQualityStore } from '../application/canvasImageQualitySto
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useCanvasImagePreviewBackfill } from './useCanvasImagePreviewBackfill';
 
-const { createNodeImagePreview } = vi.hoisted(() => ({ createNodeImagePreview: vi.fn() }));
+const { createNodeImageDisplayTiers, createNodeImagePreview } = vi.hoisted(() => ({
+  createNodeImageDisplayTiers: vi.fn(),
+  createNodeImagePreview: vi.fn(),
+}));
 vi.mock('@/features/canvas/application/imageData', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/canvas/application/imageData')>()),
+  createNodeImageDisplayTiers,
   createNodeImagePreview,
 }));
 
-function imageNode(id: string): CanvasNode {
+function imageNode(id: string, data: Record<string, unknown> = {}): CanvasNode {
   return {
     id,
     type: CANVAS_NODE_TYPES.upload,
     position: { x: 0, y: 0 },
-    data: { imageUrl: `${id}.png`, previewImageUrl: null, referenceImageUrl: null },
+    data: {
+      imageUrl: `${id}.png`,
+      previewImageUrl: null,
+      referenceImageUrl: null,
+      ...data,
+    },
   } as CanvasNode;
 }
 
@@ -41,6 +50,7 @@ describe('useCanvasImagePreviewBackfill', () => {
     vi.useFakeTimers();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     createNodeImagePreview.mockReset();
+    createNodeImageDisplayTiers.mockReset();
     useCanvasImageQualityStore.getState().setInteractionActive(false);
     useCanvasStore.setState({ nodes: [imageNode('a'), imageNode('b')] });
     root = createRoot(document.createElement('div'));
@@ -109,5 +119,43 @@ describe('useCanvasImagePreviewBackfill', () => {
     const data = useCanvasStore.getState().nodes.map((node) => node.data.previewImageUrl);
     expect(data).toEqual(['a.png.preview', 'b.png.preview']);
     expect(createNodeImagePreview).toHaveBeenCalledTimes(2);
+  });
+
+  it('finishes preview jobs before display tier jobs and stores the tiers', async () => {
+    createNodeImagePreview.mockImplementation(async (imageUrl: string) => ({
+      previewImageUrl: `${imageUrl}.preview`,
+      referenceImageUrl: `${imageUrl}.reference`,
+    }));
+    createNodeImageDisplayTiers.mockImplementation(async ({ imageUrl }: { imageUrl: string }) => ({
+      source: imageUrl,
+      tiers: [{ edge: 1024, url: `${imageUrl}.tier`, width: 1024, height: 1024 }],
+    }));
+    useCanvasStore.setState({
+      nodes: [
+        imageNode('needs-preview'),
+        imageNode('ready', {
+          previewImageUrl: 'ready.png.preview',
+          referenceImageUrl: 'ready.png.reference',
+        }),
+      ],
+    });
+
+    act(() => root.render(<Harness />));
+    for (let step = 0; step < 5; step += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+    }
+
+    expect(createNodeImagePreview).toHaveBeenCalledTimes(1);
+    expect(createNodeImagePreview.mock.invocationCallOrder[0])
+      .toBeLessThan(createNodeImageDisplayTiers.mock.invocationCallOrder[0]);
+    const tierSources = useCanvasStore.getState().nodes.map(
+      (node) => (node.data as { displayTiers?: { source: string } | null }).displayTiers?.source
+    );
+    expect(tierSources).toEqual([
+      'needs-preview.png',
+      'ready.png',
+    ]);
   });
 });

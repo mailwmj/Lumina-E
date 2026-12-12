@@ -1,17 +1,22 @@
 import { useEffect, useRef } from 'react';
 
 import {
+  collectCanvasImageDisplayTiersJobs,
   collectCanvasImagePreviewJobs,
+  createCanvasImageDisplayTiersPatch,
   createCanvasImagePreviewPatch,
+  getCanvasImageBackfillJobKey,
   getCanvasImagePreviewJobKey,
-  type CanvasImagePreviewJob,
+  type CanvasImageBackfillJob,
 } from '@/features/canvas/application/canvasImagePreviewBackfill';
 import { useCanvasImageQualityStore } from '@/features/canvas/application/canvasImageQualityStore';
 import {
   CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
+  createNodeImageDisplayTiers,
   createNodeImagePreview,
 } from '@/features/canvas/application/imageData';
 import type {
+  CanvasImageDisplayTiers,
   CanvasNodeData,
   CanvasWorkflowNode,
 } from '@/features/canvas/domain/canvasNodes';
@@ -20,10 +25,13 @@ import { useCanvasStore } from '@/stores/canvasStore';
 
 const BACKFILL_IDLE_DELAY_MS = 700;
 
-interface PendingPreviewResult {
-  job: CanvasImagePreviewJob;
-  previewImageUrl: string;
-  referenceImageUrl: string;
+interface BackfillResult {
+  preview?: { previewImageUrl: string; referenceImageUrl: string };
+  tiers?: CanvasImageDisplayTiers;
+}
+
+interface PendingBackfillResult extends BackfillResult {
+  job: CanvasImageBackfillJob;
 }
 
 interface UseCanvasImagePreviewBackfillInput {
@@ -38,7 +46,7 @@ export function useCanvasImagePreviewBackfill({
   updateNodeDataWithoutHistory,
 }: UseCanvasImagePreviewBackfillInput): void {
   const completedJobKeysRef = useRef(new Set<string>());
-  const pendingResultsRef = useRef(new Map<string, PendingPreviewResult>());
+  const pendingResultsRef = useRef(new Map<string, PendingBackfillResult>());
   const runningRef = useRef(false);
   const projectRunTokenRef = useRef(0);
   // Applying a preview patch changes workflowNodes. The running loop reads the
@@ -72,6 +80,52 @@ export function useCanvasImagePreviewBackfill({
       }
     };
 
+    const findJob = (): CanvasImageBackfillJob | undefined => {
+      const nodes = workflowNodesRef.current;
+      const previewJob = collectCanvasImagePreviewJobs(nodes).find(
+        (candidate) => !completedJobKeysRef.current.has(getCanvasImagePreviewJobKey(candidate))
+      );
+      return previewJob ?? collectCanvasImageDisplayTiersJobs(nodes).find(
+        (candidate) => !completedJobKeysRef.current.has(getCanvasImageBackfillJobKey(candidate))
+      );
+    };
+
+    const runJob = async (job: CanvasImageBackfillJob): Promise<BackfillResult | null> => {
+      if (job.kind === 'displayTiers') {
+        const tiers = await createNodeImageDisplayTiers({
+          imageUrl: job.imageUrl,
+          previewImageUrl: job.previewImageUrl,
+          referenceImageUrl: job.referenceImageUrl,
+        }, projectId);
+        return tiers ? { tiers } : null;
+      }
+
+      const prepared = await createNodeImagePreview(
+        job.imageUrl,
+        CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
+        projectId
+      );
+      return {
+        preview: {
+          previewImageUrl: prepared.previewImageUrl,
+          referenceImageUrl: prepared.referenceImageUrl,
+        },
+      };
+    };
+
+    const applyResult = (pending: PendingBackfillResult): void => {
+      const node = useCanvasStore.getState().nodes.find((item) => item.id === pending.job.nodeId);
+      if (!node) {
+        return;
+      }
+      const patch = pending.job.kind !== 'displayTiers'
+        ? (pending.preview ? createCanvasImagePreviewPatch(node, pending.job, pending.preview) : null)
+        : (pending.tiers ? createCanvasImageDisplayTiersPatch(node, pending.job, pending.tiers) : null);
+      if (patch) {
+        updateNodeDataWithoutHistory(pending.job.nodeId, patch);
+      }
+    };
+
     const run = async () => {
       if (runningRef.current) {
         return;
@@ -85,63 +139,40 @@ export function useCanvasImagePreviewBackfill({
           && !useCanvasImageQualityStore.getState().isInteractionActive
         ) {
           for (const [key, pending] of pendingResultsRef.current) {
-            const node = useCanvasStore.getState().nodes.find((item) => item.id === pending.job.nodeId);
-            if (node) {
-              const patch = createCanvasImagePreviewPatch(
-                node,
-                pending.job,
-                pending
-              );
-              if (patch) {
-                updateNodeDataWithoutHistory(pending.job.nodeId, patch);
-              }
-            }
+            applyResult(pending);
             completedJobKeysRef.current.add(key);
             pendingResultsRef.current.delete(key);
           }
 
-          const jobs = collectCanvasImagePreviewJobs(workflowNodesRef.current);
-          const job = jobs.find((candidate) => !completedJobKeysRef.current.has(
-            getCanvasImagePreviewJobKey(candidate)
-          ));
+          const job = findJob();
           if (!job) {
             return;
           }
 
-          const key = getCanvasImagePreviewJobKey(job);
+          const key = getCanvasImageBackfillJobKey(job);
           try {
-            const prepared = await createNodeImagePreview(
-              job.imageUrl,
-              CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
-              projectId
-            );
+            const result = await runJob(job);
             if (runToken !== projectRunTokenRef.current) {
               return;
             }
+            if (!result) {
+              completedJobKeysRef.current.add(key);
+              continue;
+            }
             if (useCanvasImageQualityStore.getState().isInteractionActive) {
-              pendingResultsRef.current.set(key, {
-                job,
-                previewImageUrl: prepared.previewImageUrl,
-                referenceImageUrl: prepared.referenceImageUrl,
-              });
+              pendingResultsRef.current.set(key, { job, ...result });
               return;
             }
-
-            const node = useCanvasStore.getState().nodes.find((item) => item.id === job.nodeId);
-            if (node) {
-              const patch = createCanvasImagePreviewPatch(node, job, prepared);
-              if (patch) {
-                updateNodeDataWithoutHistory(job.nodeId, patch);
-              }
-            }
+            applyResult({ job, ...result });
             completedJobKeysRef.current.add(key);
           } catch (error) {
             if (runToken !== projectRunTokenRef.current) {
               return;
             }
             completedJobKeysRef.current.add(key);
-            logger.warn('[canvas-image-preview] unable to create preview', {
+            logger.warn('[canvas-image-preview] unable to backfill image data', {
               nodeId: job.nodeId,
+              kind: job.kind,
               error,
             });
           }

@@ -32,7 +32,7 @@ const REFERENCE_JPEG_QUALITY: u8 = 95;
 const GENERATED_IMAGE_RANDOM_SUFFIX_LENGTH: usize = 8;
 
 #[derive(Clone, Copy)]
-struct ImageDerivativePolicy {
+pub(crate) struct ImageDerivativePolicy {
     source_max_bytes: usize,
     source_max_long_edge: u32,
     source_max_pixels: u64,
@@ -41,13 +41,13 @@ struct ImageDerivativePolicy {
 }
 
 impl ImageDerivativePolicy {
-    fn should_transform(self, source_bytes: usize, width: u32, height: u32) -> bool {
+    pub(crate) fn should_transform(self, source_bytes: usize, width: u32, height: u32) -> bool {
         source_bytes > self.source_max_bytes
             || width.max(height) > self.source_max_long_edge
             || u64::from(width) * u64::from(height) > self.source_max_pixels
     }
 
-    fn target_dimensions(self, width: u32, height: u32) -> (u32, u32) {
+    pub(crate) fn target_dimensions(self, width: u32, height: u32) -> (u32, u32) {
         bounded_image_dimensions(
             width,
             height,
@@ -1473,7 +1473,7 @@ fn preview_derivative_policy(max_dimension: u32) -> ImageDerivativePolicy {
     }
 }
 
-fn reference_derivative_policy() -> ImageDerivativePolicy {
+pub(crate) fn reference_derivative_policy() -> ImageDerivativePolicy {
     ImageDerivativePolicy {
         source_max_bytes: REFERENCE_SOURCE_MAX_BYTES,
         source_max_long_edge: REFERENCE_SOURCE_MAX_LONG_EDGE,
@@ -1512,7 +1512,7 @@ fn bounded_image_dimensions(
     (target_width, target_height)
 }
 
-fn encode_image_at_dimensions(
+pub(crate) fn encode_image_at_dimensions(
     source: &DynamicImage,
     dimensions: (u32, u32),
     format: ImageFormat,
@@ -2223,7 +2223,7 @@ fn resolve_project_dir(app: &AppHandle, project_id: &str, subdir: &str) -> Resul
     Ok(dir)
 }
 
-fn persist_image_bytes(app: &AppHandle, bytes: &[u8], extension: &str, project_id: Option<&str>) -> Result<String, String> {
+pub(crate) fn persist_image_bytes(app: &AppHandle, bytes: &[u8], extension: &str, project_id: Option<&str>) -> Result<String, String> {
     let dir = if let Some(pid) = project_id {
         resolve_project_dir(app, pid, "uploads")?
     } else {
@@ -2424,7 +2424,7 @@ fn encode_png_with_storyboard_metadata(
     Ok(output)
 }
 
-async fn resolve_source_bytes(source: &str) -> Result<(Vec<u8>, String), String> {
+pub(crate) async fn resolve_source_bytes(source: &str) -> Result<(Vec<u8>, String), String> {
     if source.starts_with("http://") || source.starts_with("https://") {
         let response = reqwest::get(source)
             .await
