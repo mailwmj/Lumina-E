@@ -75,10 +75,29 @@ export interface TextModelSelectionData {
   textReasoningEffort?: TextReasoningEffort;
 }
 
+/** One display resolution of a node image; `edge` is the long side in pixels. */
+export interface CanvasImageDisplayTier {
+  edge: number;
+  url: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * Display resolutions derived from `source`, ascending by `edge`. The last
+ * entry is the full-detail image (`referenceImageUrl || imageUrl`). Ignored
+ * when `source` no longer equals the node's `imageUrl`.
+ */
+export interface CanvasImageDisplayTiers {
+  source: string;
+  tiers: CanvasImageDisplayTier[];
+}
+
 export interface NodeImageData extends NodeDisplayData {
   imageUrl: string | null;
   previewImageUrl?: string | null;
   referenceImageUrl?: string | null;
+  displayTiers?: CanvasImageDisplayTiers | null;
   aspectRatio: string;
   isSizeManuallyAdjusted?: boolean;
   [key: string]: unknown;
