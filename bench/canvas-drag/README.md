@@ -34,7 +34,7 @@ npm run bench:canvas-drag -- --scenario pan --fixture F1 --gpu off   # drag blan
 | `--pan-start blank\|edge` | `blank` | PAN: start on empty pane (React Flow pan) or on a connection path (Canvas edge-pan) |
 | `--pan-dir right-up\|left-down` | `right-up` | PAN: out-leg diagonal. `--pan-originals` defaults to `left-down` so result nodes enter the overscan and leave it again |
 | `--pan-zoom N` | fixture | PAN: set the starting zoom before measuring (e.g. F2 at `0.8`) |
-| `--pan-originals` | off | PAN variant: settle at zoom 1.2 first (2048px originals requested), then pan from there |
+| `--pan-originals` | off | PAN variant: settle at zoom 1.7 first (visible image nodes exceed the 1024px fallback preview tier), then pan from there |
 | `--pan-settle-ms N` | `1500` | PAN: how long the trace keeps recording after release |
 | `--zoom-group pinch\|wheel\|both` | `both` | Zoom scenario: ctrl+wheel pinch, plain wheel, or both per run |
 | `--zoom-min` / `--zoom-max` | `0.5` / `2` | Zoom range (one wheel event per display frame, DPR 2) |
@@ -147,7 +147,7 @@ B="npm run bench:canvas-drag -- --scenario pan --runs 3 --gpu off"
 $B --fixture F1                                   # baseline (result-1 selected, toolbar visible)
 $B --fixture F1 --pan-select none                 # no floating toolbar
 $B --fixture F1 --probe no-3d                     # 3D node A/B
-$B --fixture F1 --pan-originals --steps 160       # 2K originals loaded (zoom 1.2)
+$B --fixture F1 --pan-originals --steps 160       # high-tier originals loaded (zoom 1.7)
 $B --fixture F1 --pan-start edge                  # edge-drag pan path
 $B --fixture F1 --floor                           # React Flow floor
 $B --fixture F2 --pan-zoom 0.8 --steps 160 --pan-select n-16          # virtualized long pan

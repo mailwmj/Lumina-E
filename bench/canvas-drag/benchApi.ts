@@ -1,6 +1,8 @@
 // Shared bench/public bridge between the bench page and the Playwright runner.
 // Bench-only module; never imported by src/.
 import { useCanvasImageQualityStore } from '@/features/canvas/application/canvasImageQualityStore';
+import { resolveCanvasImageLowestDisplayUrl } from '@/features/canvas/application/canvasImageRenderPolicy';
+import type { CanvasImageDisplayTiers } from '@/features/canvas/domain/canvasNodes';
 import type { BenchFixture, BenchFixtureId } from './fixtures';
 import {
   profilerRecords,
@@ -95,12 +97,10 @@ export interface BenchApi {
   imageElementAdds: number[];
   imageElementRemoves: number[];
   getImageQuality: () => {
-    requestedOriginalNodeIds: string[];
-    retainedOriginalNodeIds: string[];
-    focusedNodeId: string | null;
-    isOriginalImageMode: boolean;
     isInteractionActive: boolean;
+    displayUrlByNodeId: Record<string, string>;
   };
+  getImageLowestUrls: () => Record<string, string>;
   /** Canvas onMoveStart / onMoveEnd calls (bench-only wrappers in Canvas.tsx). */
   moveStartTimes: number[];
   moveEndTimes: number[];
@@ -269,12 +269,26 @@ export function installBenchApi({ fixture, floor, routing, getNodes, getEdges }:
     getImageQuality: () => {
       const quality = useCanvasImageQualityStore.getState();
       return {
-        requestedOriginalNodeIds: [...quality.requestedOriginalNodeIds],
-        retainedOriginalNodeIds: [...quality.retainedOriginalNodeIds],
-        focusedNodeId: quality.focusedNodeId,
-        isOriginalImageMode: quality.isOriginalImageMode,
         isInteractionActive: quality.isInteractionActive,
+        displayUrlByNodeId: { ...quality.displayUrlByNodeId },
       };
+    },
+    getImageLowestUrls: () => {
+      const result: Record<string, string> = {};
+      const liveNodes = getNodes() as Array<BenchNodeSample & { data?: Record<string, unknown> }>;
+      const sourceNodes = liveNodes.some((node) => node.data) ? liveNodes : fixture.nodes;
+      for (const node of sourceNodes) {
+        const data = node.data as {
+          imageUrl?: string | null;
+          previewImageUrl?: string | null;
+          referenceImageUrl?: string | null;
+          displayTiers?: CanvasImageDisplayTiers | null;
+        } | undefined;
+        if (!data) continue;
+        const lowest = resolveCanvasImageLowestDisplayUrl(data);
+        if (lowest) result[node.id] = lowest;
+      }
+      return result;
     },
     moveStartTimes,
     moveEndTimes,

@@ -70,9 +70,7 @@ import {
 import { selectSelectedNodeIds, selectShouldVirtualizeCanvas, selectWorkflowNodes } from '@/features/canvas/application/canvasNodeSelectors';
 import {
   CANVAS_IMAGE_QUALITY_SETTLE_DELAY_MS,
-  findCanvasImageFocusCandidate,
-  getVisibleCanvasImageNodeIds,
-  getRequestedCanvasOriginalNodeIds,
+  assignCanvasImageDisplayUrls,
 } from '@/features/canvas/application/canvasImageRenderPolicy';
 import { useCanvasImageQualityStore } from '@/features/canvas/application/canvasImageQualityStore';
 import {
@@ -397,20 +395,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     (state) => state.cancelPendingViewportPersist
   );
   const { interactionContainerRef, setInteractionKind, resetInteractions } = useCanvasInteractionClass();
-  const setCanvasImageFocusedNodeId = useCanvasImageQualityStore(
-    (state) => state.setFocusedNodeId
-  );
-  const setCanvasOriginalImageMode = useCanvasImageQualityStore(
-    (state) => state.setOriginalImageMode
-  );
-  const retainVisibleCanvasImageOriginals = useCanvasImageQualityStore(
-    (state) => state.retainVisibleOriginalNodes
-  );
-  const clearRetainedCanvasImageOriginals = useCanvasImageQualityStore(
-    (state) => state.clearRetainedOriginalNodes
-  );
-  const setRequestedCanvasImageOriginals = useCanvasImageQualityStore(
-    (state) => state.setRequestedOriginalNodes
+  const setCanvasImageDisplayUrls = useCanvasImageQualityStore(
+    (state) => state.setDisplayUrls
   );
 
   useCanvasImagePreviewBackfill({
@@ -484,85 +470,43 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
       const container = wrapperRef.current;
       if (!container) {
-        setCanvasImageFocusedNodeId(null);
+        setCanvasImageDisplayUrls({});
         return;
       }
 
       const containerRect = container.getBoundingClientRect();
-      const resolvedViewport = viewport ?? reactFlowInstance.getViewport();
-      const viewportSize = {
-        width: containerRect.width,
-        height: containerRect.height,
-      };
-      const currentNodes = useCanvasStore.getState().nodes;
-      const wasOriginalImageMode = useCanvasImageQualityStore.getState().isOriginalImageMode;
-      const requestedOriginalNodeIds = getRequestedCanvasOriginalNodeIds({
-        nodes: currentNodes,
-        viewport: resolvedViewport,
-        viewportSize,
-        isOriginalImageMode: true,
-        focusPoint: intent.focusPoint,
+      setCanvasImageDisplayUrls(assignCanvasImageDisplayUrls({
+        nodes: useCanvasStore.getState().nodes,
+        viewport: viewport ?? reactFlowInstance.getViewport(),
+        viewportSize: {
+          width: containerRect.width,
+          height: containerRect.height,
+        },
         devicePixelRatio: window.devicePixelRatio,
-      });
-      const isOriginalImageMode = requestedOriginalNodeIds.length > 0;
-      setCanvasOriginalImageMode(isOriginalImageMode);
-      if (wasOriginalImageMode && !isOriginalImageMode) {
-        clearRetainedCanvasImageOriginals();
-      }
-      retainVisibleCanvasImageOriginals(getVisibleCanvasImageNodeIds({
-        nodes: currentNodes,
-        viewport: resolvedViewport,
-        viewportSize,
-      }));
-      setRequestedCanvasImageOriginals(requestedOriginalNodeIds);
-      const focusedNodeId = isOriginalImageMode ? findCanvasImageFocusCandidate({
-        nodes: currentNodes,
-        viewport: resolvedViewport,
-        viewportSize,
+        focusPoint: intent.focusPoint,
         preferredNodeId: intent.preferredNodeId,
-        focusPoint: intent.focusPoint,
-        devicePixelRatio: window.devicePixelRatio,
-      }) : null;
-      setCanvasImageFocusedNodeId(focusedNodeId);
+      }));
     }, CANVAS_IMAGE_QUALITY_SETTLE_DELAY_MS);
-  }, [
-    reactFlowInstance,
-    clearRetainedCanvasImageOriginals,
-    retainVisibleCanvasImageOriginals,
-    setCanvasOriginalImageMode,
-    setRequestedCanvasImageOriginals,
-    setCanvasImageFocusedNodeId,
-  ]);
+  }, [reactFlowInstance, setCanvasImageDisplayUrls]);
 
   useEffect(() => {
     if (imageQualitySettleTimerRef.current) {
       window.clearTimeout(imageQualitySettleTimerRef.current);
       imageQualitySettleTimerRef.current = null;
     }
-    setCanvasImageFocusedNodeId(null);
+    setCanvasImageDisplayUrls({});
     resetInteractions();
-    clearRetainedCanvasImageOriginals();
-  }, [
-    clearRetainedCanvasImageOriginals,
-    currentProjectId,
-    resetInteractions,
-    setCanvasImageFocusedNodeId,
-  ]);
+  }, [currentProjectId, resetInteractions, setCanvasImageDisplayUrls]);
 
   useEffect(() => {
     return () => {
       if (imageQualitySettleTimerRef.current) {
         window.clearTimeout(imageQualitySettleTimerRef.current);
       }
-      setCanvasImageFocusedNodeId(null);
+      setCanvasImageDisplayUrls({});
       resetInteractions();
-      clearRetainedCanvasImageOriginals();
     };
-  }, [
-    clearRetainedCanvasImageOriginals,
-    resetInteractions,
-    setCanvasImageFocusedNodeId,
-  ]);
+  }, [resetInteractions, setCanvasImageDisplayUrls]);
 
   useEffect(() => {
     isCanvasMountedRef.current = true;
@@ -1121,14 +1065,9 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const handleMoveStart = useCallback(() => {
     if (!isRestoringCanvasRef.current) {
       setInteractionKind('moving', true);
-      setRequestedCanvasImageOriginals([]);
     }
     cancelPendingViewportPersist();
-  }, [
-    cancelPendingViewportPersist,
-    setInteractionKind,
-    setRequestedCanvasImageOriginals,
-  ]);
+  }, [cancelPendingViewportPersist, setInteractionKind]);
 
   const handleCanvasPointerDownCapture = useCallback(() => {
     latestZoomFocusPointRef.current = null;

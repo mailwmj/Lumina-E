@@ -126,7 +126,7 @@ function parseArgs(argv) {
   if (args.panDir !== null && !['right-up', 'left-down'].includes(args.panDir)) {
     throw new Error(`--pan-dir must be right-up or left-down (got ${args.panDir})`);
   }
-  // pan-originals settles at zoom 1.2, where the result nodes sit just off the
+  // pan-originals settles at zoom 1.7, where the result nodes sit off the
   // right edge; panning left first brings them into the 320px overscan so the
   // out-and-back leg exercises an <img> release and restore.
   if (args.scenario === 'pan' && args.panDir === null) {
@@ -852,12 +852,17 @@ async function measurePanLayers(page, probe, { start, steps, dx, dy, viewport, d
   return summarizeLayers(before, during, after, dpr);
 }
 
-/** How many node images currently show the 2048px original instead of the preview. */
+/** How many visible image nodes are assigned a tier higher than their lowest tier. */
 async function sampleImageState(page) {
   return page.evaluate(() => {
     const images = Array.from(document.querySelectorAll('.react-flow__node img'));
     const withSrc = images.filter((image) => image.getAttribute('src') !== null);
     const quality = window.__bench.getImageQuality();
+    const lowestUrls = window.__bench.getImageLowestUrls();
+    const assignedEntries = Object.entries(quality.displayUrlByNodeId);
+    const highTierNodeIds = assignedEntries
+      .filter(([id, url]) => Boolean(lowestUrls[id]) && url !== lowestUrls[id])
+      .map(([id]) => id);
     const nodes = Array.from(document.querySelectorAll('.react-flow__node')).map((node) => {
       const nodeImages = Array.from(node.querySelectorAll('img'));
       return {
@@ -871,9 +876,9 @@ async function sampleImageState(page) {
       nodes,
       images: images.length,
       withSrc: withSrc.length,
-      requestedOriginals: quality.requestedOriginalNodeIds.length,
-      retainedOriginals: quality.retainedOriginalNodeIds.length,
-      originalMode: quality.isOriginalImageMode,
+      assignedTiers: assignedEntries.length,
+      highTierNodes: highTierNodeIds.length,
+      highTierNodeIds,
     };
   });
 }
@@ -1263,15 +1268,15 @@ async function runPanOnce({ browser, url, args, index, runDir }) {
       await page.waitForTimeout(400);
     }
     if (args.panOriginals && !floor) {
-      // Variant: settle at zoom 1.2 first (a 340px result node is 816 device px
-      // there, above the 768px original-image threshold), then pan from there.
-      await page.evaluate(() => window.__bench.setZoom(1.2));
+      // Variant: settle at zoom 1.7 first (340-380px nodes reach 1156-1292 device px
+      // at DPR 2, >10% above the 1024px fallback preview threshold), then pan from there.
+      await page.evaluate(() => window.__bench.setZoom(1.7));
       await page.waitForTimeout(900);
       result.panOriginalsApplied = true;
     }
     result.imageStateAtPanStart = await sampleImageState(page);
-    if (args.panOriginals && !floor && result.imageStateAtPanStart.requestedOriginals < 1) {
-      throw new Error('pan-originals: the canvas has not requested any 2048px original before the pan');
+    if (args.panOriginals && !floor && result.imageStateAtPanStart.highTierNodes < 1) {
+      throw new Error('pan-originals: no visible image node was assigned above its lowest tier before the pan');
     }
     result.baseViewport = await page.evaluate(() => window.__bench.getViewport());
 
@@ -2311,8 +2316,8 @@ function printPanTable(summary) {
     }
   }
   console.log(`at pan start: ${first.imageStateAtPanStart?.withSrc ?? 'n/a'}/${first.imageStateAtPanStart?.images ?? 'n/a'} ` +
-    `imgs with src, ${first.imageStateAtPanStart?.requestedOriginals ?? 'n/a'} requested originals ` +
-    `(mode ${first.imageStateAtPanStart?.originalMode ?? 'n/a'}), toolbar ` +
+    `imgs with src, ${first.imageStateAtPanStart?.highTierNodes ?? 'n/a'}/${first.imageStateAtPanStart?.assignedTiers ?? 'n/a'} ` +
+    `high-tier nodes (${first.imageStateAtPanStart?.highTierNodeIds?.join(',') || 'none'}), toolbar ` +
     `${first.toolbarNodeIds?.join(',') ?? 'none'}`);
 }
 

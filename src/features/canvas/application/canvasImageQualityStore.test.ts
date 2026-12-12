@@ -1,55 +1,47 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import {
-  MAX_RETAINED_ORIGINAL_IMAGE_NODES,
-  useCanvasImageQualityStore,
-} from './canvasImageQualityStore';
+import { useCanvasImageQualityStore } from './canvasImageQualityStore';
 
 describe('canvas image quality store', () => {
   beforeEach(() => {
-    useCanvasImageQualityStore.getState().clearRetainedOriginalNodes();
+    useCanvasImageQualityStore.setState({
+      isInteractionActive: false,
+      displayUrlByNodeId: {},
+    });
   });
 
-  it('retains only the most recently decoded originals', () => {
-    expect(MAX_RETAINED_ORIGINAL_IMAGE_NODES).toBe(1);
-    const { retainOriginalNode } = useCanvasImageQualityStore.getState();
-    for (let index = 0; index < MAX_RETAINED_ORIGINAL_IMAGE_NODES + 1; index += 1) {
-      retainOriginalNode(`image-${index}`);
-    }
+  it('updates interaction state and preserves reference when unchanged', () => {
+    const initial = useCanvasImageQualityStore.getState();
+    initial.setInteractionActive(false);
+    expect(useCanvasImageQualityStore.getState()).toBe(initial);
 
-    expect(useCanvasImageQualityStore.getState().retainedOriginalNodeIds).toEqual(
-      Array.from({ length: MAX_RETAINED_ORIGINAL_IMAGE_NODES }, (
-        _value,
-        index
-      ) => `image-${index + 1}`)
-    );
+    initial.setInteractionActive(true);
+    expect(useCanvasImageQualityStore.getState().isInteractionActive).toBe(true);
   });
 
-  it('replaces the retained high-detail image with the most recent one', () => {
-    const { retainOriginalNode } = useCanvasImageQualityStore.getState();
-    retainOriginalNode('image-1');
-    retainOriginalNode('image-2');
-    retainOriginalNode('image-3');
-    retainOriginalNode('image-1');
-    retainOriginalNode('image-4');
+  it('returns the existing state when displayUrlByNodeId contents are unchanged', () => {
+    useCanvasImageQualityStore.getState().setDisplayUrls({
+      a: 'file:///tier-a-1024.jpg',
+      b: 'file:///tier-b-2048.jpg',
+    });
+    const afterFirst = useCanvasImageQualityStore.getState();
 
-    expect(useCanvasImageQualityStore.getState().retainedOriginalNodeIds).toEqual(['image-4']);
-  });
+    // Equivalent map with different key order must keep the same state reference.
+    afterFirst.setDisplayUrls({
+      b: 'file:///tier-b-2048.jpg',
+      a: 'file:///tier-a-1024.jpg',
+    });
+    expect(useCanvasImageQualityStore.getState()).toBe(afterFirst);
 
-  it('drops retained originals that leave the viewport', () => {
-    const { retainOriginalNode, retainVisibleOriginalNodes } = useCanvasImageQualityStore.getState();
-    retainOriginalNode('image-1');
-    retainOriginalNode('image-2');
-    retainVisibleOriginalNodes(['image-2']);
-
-    expect(useCanvasImageQualityStore.getState().retainedOriginalNodeIds).toEqual(['image-2']);
-  });
-
-  it('leaves inspection mode even when no original was retained or requested', () => {
-    const { clearRetainedOriginalNodes, setOriginalImageMode } = useCanvasImageQualityStore.getState();
-    setOriginalImageMode(true);
-    clearRetainedOriginalNodes();
-
-    expect(useCanvasImageQualityStore.getState().isOriginalImageMode).toBe(false);
+    // Changing any value produces a new state object.
+    afterFirst.setDisplayUrls({
+      a: 'file:///tier-a-2048.jpg',
+      b: 'file:///tier-b-2048.jpg',
+    });
+    expect(useCanvasImageQualityStore.getState()).not.toBe(afterFirst);
+    expect(useCanvasImageQualityStore.getState().displayUrlByNodeId).toEqual({
+      a: 'file:///tier-a-2048.jpg',
+      b: 'file:///tier-b-2048.jpg',
+    });
   });
 });
