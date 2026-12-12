@@ -195,24 +195,25 @@ const fixture = buildFixture(fixtureId, { without3d: probes.has('no-3d') });
 function forceOriginalImages(): void {
   const store = useCanvasImageQualityStore;
   store.setState({
-    setRequestedOriginalNodes: () => {
-      const ids = useCanvasStore
-        .getState()
-        .nodes.filter((node) => typeof node.data?.imageUrl === 'string')
-        .map((node) => node.id);
-      store.setState({ requestedOriginalNodeIds: ids });
+    setDisplayUrls: () => {
+      const displayUrlByNodeId: Record<string, string> = {};
+      for (const node of useCanvasStore.getState().nodes) {
+        const data = node.data as { imageUrl?: unknown; referenceImageUrl?: unknown };
+        const url = typeof data?.referenceImageUrl === 'string' && data.referenceImageUrl
+          ? data.referenceImageUrl
+          : typeof data?.imageUrl === 'string' && data.imageUrl
+            ? data.imageUrl
+            : null;
+        if (url) displayUrlByNodeId[node.id] = url;
+      }
+      store.setState({ displayUrlByNodeId });
     },
   });
 }
 
 function disableOriginalImageRequests(): void {
   useCanvasImageQualityStore.setState({
-    setRequestedOriginalNodes: () => undefined,
-    retainVisibleOriginalNodes: () => undefined,
-    clearRetainedOriginalNodes: () => undefined,
-    retainOriginalNode: () => undefined,
-    setFocusedNodeId: () => undefined,
-    setOriginalImageMode: () => undefined,
+    setDisplayUrls: () => undefined,
   });
 }
 

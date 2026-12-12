@@ -1,8 +1,14 @@
 import type {
+  CanvasImageDisplayTiers,
   CanvasNode,
   CanvasNodeData,
   CanvasWorkflowNode,
   StoryboardFrameItem,
+} from '@/features/canvas/domain/canvasNodes';
+import {
+  isExportImageNode,
+  isImageEditNode,
+  isUploadNode,
 } from '@/features/canvas/domain/canvasNodes';
 
 export type CanvasImagePreviewJob =
@@ -18,8 +24,40 @@ export type CanvasImagePreviewJob =
     imageUrl: string;
   };
 
+export type CanvasImageDisplayTiersJob = {
+  kind: 'displayTiers';
+  nodeId: string;
+  imageUrl: string;
+  previewImageUrl: string | null;
+  referenceImageUrl: string | null;
+};
+
+export type CanvasImageBackfillJob = CanvasImagePreviewJob | CanvasImageDisplayTiersJob;
+
 function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+function isImageDataNode(node: CanvasWorkflowNode): boolean {
+  return isUploadNode(node) || isImageEditNode(node) || isExportImageNode(node);
+}
+
+/**
+ * Display tiers need every smaller derivative in place first, so the preview
+ * backfill of the same node always runs before its tier job is collected.
+ */
+function needsDisplayTiers(
+  data: Record<string, unknown>
+): data is Record<string, unknown> & { imageUrl: string } {
+  const imageUrl = nonEmptyString(data.imageUrl);
+  if (!imageUrl || data.isGenerating === true) {
+    return false;
+  }
+  if (needsDerivatives(data.imageUrl, data.previewImageUrl, data.referenceImageUrl)) {
+    return false;
+  }
+  const displayTiers = data.displayTiers as CanvasImageDisplayTiers | null | undefined;
+  return !displayTiers || displayTiers.source !== imageUrl;
 }
 
 function needsDerivatives(
@@ -69,6 +107,52 @@ export function collectCanvasImagePreviewJobs(
         });
       }
     }
+  }
+
+  return jobs;
+}
+
+export function createCanvasImageDisplayTiersPatch(
+  node: CanvasNode,
+  job: CanvasImageDisplayTiersJob,
+  tiers: CanvasImageDisplayTiers
+): Partial<CanvasNodeData> | null {
+  if (!isImageDataNode(node)) {
+    return null;
+  }
+  const data = node.data as Record<string, unknown>;
+  if (!needsDisplayTiers(data) || nonEmptyString(data.imageUrl) !== job.imageUrl) {
+    return null;
+  }
+  return { displayTiers: tiers } as Partial<CanvasNodeData>;
+}
+
+export function getCanvasImageBackfillJobKey(job: CanvasImageBackfillJob): string {
+  return job.kind === 'displayTiers'
+    ? `${job.kind}:${job.nodeId}:${job.imageUrl}`
+    : getCanvasImagePreviewJobKey(job);
+}
+
+export function collectCanvasImageDisplayTiersJobs(
+  nodes: readonly CanvasWorkflowNode[]
+): CanvasImageDisplayTiersJob[] {
+  const jobs: CanvasImageDisplayTiersJob[] = [];
+
+  for (const node of nodes) {
+    if (!isImageDataNode(node)) {
+      continue;
+    }
+    const data = node.data as Record<string, unknown>;
+    if (!needsDisplayTiers(data)) {
+      continue;
+    }
+    jobs.push({
+      kind: 'displayTiers',
+      nodeId: node.id,
+      imageUrl: data.imageUrl,
+      previewImageUrl: nonEmptyString(data.previewImageUrl),
+      referenceImageUrl: nonEmptyString(data.referenceImageUrl),
+    });
   }
 
   return jobs;

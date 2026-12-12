@@ -12,6 +12,7 @@
 
 ## 最近完成
 
+- **画布图片多档分辨率 L9（2026-12-12，已合入 main，未发版）** → 方案 `docs/plans/2026-12-12-canvas-image-tiers.md`。L9a（pi DeepSeek）Rust 生成 512/1024/2048 档（`image_display_tiers.rs`），后台补齐写 `displayTiers`；L9b（Neon）按屏幕所需像素选档 + 32MP 解码预算分配，替换「最多 1 张原图 / 可见比例 25%」；L9c（pi DeepSeek）PASS：全局 60 张 RSS 313 MiB（旧路径 919）、同屏 3 张 3/3 为 2048 档、zoom 5 溢出视口仍顶档，L7 缩放 / L8 平移不退化；WebKit 未测（本机缺库）。
 - **画布平移提速 L8（v0.2.70 已发布：Actions run 48207967229 由 tag 推送触发，macOS universal dmg + Windows x64 安装包）** → 合并 `d8ec59f`（`card/L8b-canvas-pan-perf`，含 L8a bench 与 PAN 场景）：网格层预乘透明度并去掉冗余层叠上下文（`.react-flow__renderer` `z-index:auto`）、纯平移松手不再重设网格样式、`pane.dragging` 期间禁用句柄过渡；`src/` 非测试改动 28 行，方案与验收数据见 `docs/plans/2026-12-08-canvas-pan-perf.md`。L8c 独立复测结论 **BLOCK**（WebKit F1 选中态 p50 36→29ms 未达 22ms、掉帧 240→240 未达 ≤120；p95 139→38ms 达标；Chromium zoom in-settle +0.2ms 越 +10% 但不可感），外观 0 像素差、行为全一致，用户决定按「现在就发版」发布并把未达标项转下方建议。
 - **画布缩放与拖拽提速 L7（v0.2.69 已发布：Actions run 48021903641 由 tag 推送触发，macOS universal dmg + Windows x64 安装包）** → 合并 `0ff7c33`（`card/L7b-canvas-zoom-perf`，含 L7a bench）：网格独立合成层、交互中暂停连线动画与 `will-change`、> 48 节点才虚拟化、节点变更单次遍历。用户以 12-07 分支测试包手感验收缩放通过；L7c 独立验收结论未入档。合并时为守行数基线抽出 `src/stores/canvasNodeChanges.ts`，阈值移入 `canvasNodeSelectors.ts`。
 - **节点工具条瘦身（v0.2.68 已发布：Actions run 48017562372 由 tag 推送触发，macOS universal dmg + Windows x64 安装包）** → `af91de8`：拖动任意节点时隐藏单选/多选工具条、松手 120ms 淡入；最多外露 3 个操作，其余进分组「更多」菜单（优先级与分组在 `nodeToolbarConfig.ts`）；工具条 48→40px；加载时清除残留 `dragging`。lead 实现，pi DeepSeek 独立审核并补 33 个测试。
@@ -28,6 +29,7 @@
 > 服务端控制面 `tranapi` 的待办与建议已独立维护于关联仓库 `../tranapi/docs/agents/tracker.md`；涉及接口契约或跨端联调时须双向核对。
 
 ### Lumina-E
+- L9 建议（L9c 评审，均无当前触发路径）：回退梯只看 `previewImageUrl` 是否存在，若将来有路径只改 `imageUrl` 会显示旧预览；预解码失败无重试、停在上一档；预算只约束升档，最低档不计上限（需注释写明）；Rust 复用 <1024 的预览仍标 `edge=1024`，应改为实际长边；透明图三档全 PNG 且档位文件无回收（并入 `prune_unreferenced_images` 扩展待办）；`mockCanvasIpc` 返回空档位，mock 环境走不到新路径；停稳回调在交互未结束时直接返回、不重排期；测试缺口：Rust 顶档走参考图策略分支、错误串白标断言。
 - L8 建议（验收 BLOCK 后仍发布，遗留）：网格层仍是 WebKit 平移的最大单项（∼10.5ms），继续压缩只能「平移期间不重绘点阵」（单瓦片位图/纯色）或复用已光栅化的整层，都会改动静止外观，需单开卡片 + 用户决策；掉帧与 p50 判据在 1600×1000@DPR2 下互斥（p50 >20ms 必然 240/240 全帧计掉），后续卡片的判据改按 >33ms 帧数或写明 p50 <20ms；Chromium zoom in-settle 的 +0.2ms 需用 `--probe grid-no-opacity` 在 after 上复测，确认是否由「网格层不再有合成透明度」引起，确认后可接受或只让缩放期间保留 opacity；P4（平移中隐藏工具条）与「拖连线平移改单次手势」仍按 L8a 结论不做。
 - L6 建议：档位标签（50K/1M/1.5M）为数字标签未走 i18n；旧客户端（≤ v0.2.66）选光锥模型仍显示滑杆，非档位面数由服务端 400 拒绝（升级后消失）。
 - `pre-existing`：Agent 输出部分内容后遇 `rate_limited`，界面提示正确但 logger 无记录（L5 第二轮探针）。

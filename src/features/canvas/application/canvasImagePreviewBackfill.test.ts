@@ -3,10 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
   CANVAS_NODE_TYPES,
   type CanvasNode,
+  type CanvasNodeType,
   type CanvasWorkflowNode,
 } from '@/features/canvas/domain/canvasNodes';
 import {
+  collectCanvasImageDisplayTiersJobs,
   collectCanvasImagePreviewJobs,
+  createCanvasImageDisplayTiersPatch,
   createCanvasImagePreviewPatch,
 } from './canvasImagePreviewBackfill';
 
@@ -136,5 +139,83 @@ describe('canvas image preview backfill', () => {
       previewImageUrl: 'file:///preview.jpg',
       referenceImageUrl: 'file:///reference.jpg',
     })).toBeNull();
+  });
+});
+
+function createTierNode(
+  id: string,
+  type: CanvasNodeType,
+  data: Record<string, unknown>
+): CanvasNode {
+  return {
+    id,
+    type,
+    position: { x: 0, y: 0 },
+    data,
+  } as CanvasNode;
+}
+
+function readyTierData(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    imageUrl: 'file:///image.jpg',
+    previewImageUrl: 'file:///preview.jpg',
+    referenceImageUrl: 'file:///reference.jpg',
+    aspectRatio: '1:1',
+    ...overrides,
+  };
+}
+
+describe('canvas image display tiers backfill', () => {
+  it('collects image nodes whose display tiers are missing or stale', () => {
+    const nodes: CanvasWorkflowNode[] = [
+      createTierNode('upload', CANVAS_NODE_TYPES.upload, readyTierData()),
+      createTierNode('stale', CANVAS_NODE_TYPES.imageEdit, readyTierData({
+        displayTiers: { source: 'file:///replaced.jpg', tiers: [] },
+      })),
+      createTierNode('current', CANVAS_NODE_TYPES.exportImage, readyTierData({
+        displayTiers: { source: 'file:///image.jpg', tiers: [] },
+      })),
+      createTierNode('text', CANVAS_NODE_TYPES.textGeneration, readyTierData()),
+      createTierNode('no-image', CANVAS_NODE_TYPES.upload, readyTierData({ imageUrl: null })),
+      createTierNode('generating', CANVAS_NODE_TYPES.exportImage, readyTierData({
+        isGenerating: true,
+      })),
+      createTierNode('needs-preview', CANVAS_NODE_TYPES.upload, readyTierData({
+        previewImageUrl: null,
+      })),
+    ];
+
+    expect(collectCanvasImageDisplayTiersJobs(nodes)).toEqual([
+      {
+        kind: 'displayTiers',
+        nodeId: 'upload',
+        imageUrl: 'file:///image.jpg',
+        previewImageUrl: 'file:///preview.jpg',
+        referenceImageUrl: 'file:///reference.jpg',
+      },
+      {
+        kind: 'displayTiers',
+        nodeId: 'stale',
+        imageUrl: 'file:///image.jpg',
+        previewImageUrl: 'file:///preview.jpg',
+        referenceImageUrl: 'file:///reference.jpg',
+      },
+    ]);
+  });
+
+  it('patches display tiers only while the source image is unchanged and tiers are still needed', () => {
+    const node = createTierNode('node', CANVAS_NODE_TYPES.upload, readyTierData());
+    const [job] = collectCanvasImageDisplayTiersJobs([node]);
+    const tiers = { source: 'file:///image.jpg', tiers: [] };
+
+    expect(createCanvasImageDisplayTiersPatch(node, job, tiers)).toEqual({ displayTiers: tiers });
+    expect(createCanvasImageDisplayTiersPatch({
+      ...node,
+      data: { ...node.data, imageUrl: 'file:///replaced.jpg' },
+    }, job, tiers)).toBeNull();
+    expect(createCanvasImageDisplayTiersPatch({
+      ...node,
+      data: { ...node.data, displayTiers: tiers },
+    }, job, tiers)).toBeNull();
   });
 });

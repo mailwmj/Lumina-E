@@ -69,6 +69,19 @@ export interface CreateImagePreviewResult {
   aspectRatio: string;
 }
 
+export interface ImageDisplayTierResult {
+  edge: number;
+  path: string;
+  width: number;
+  height: number;
+}
+
+export interface CreateImageDisplayTiersResult {
+  tiers: ImageDisplayTierResult[];
+  topWidth: number;
+  topHeight: number;
+}
+
 export interface CropImageSourcePayload {
   source: string;
   aspectRatio?: string;
@@ -146,6 +159,18 @@ export async function createImagePreview(
   return await invoke('create_image_preview', {
     source,
     maxPreviewDimension,
+    projectId,
+  });
+}
+
+export async function createImageDisplayTiers(
+  source: string,
+  reusePreview?: string,
+  projectId?: string
+): Promise<CreateImageDisplayTiersResult> {
+  return await invoke('create_image_display_tiers', {
+    source,
+    reusePreview,
     projectId,
   });
 }

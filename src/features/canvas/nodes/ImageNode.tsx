@@ -178,6 +178,7 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
     imageUrl: data.imageUrl,
     previewImageUrl: data.previewImageUrl,
     referenceImageUrl: data.referenceImageUrl,
+    displayTiers: data.displayTiers,
   });
 
   // 获取原图 URL 用于查看器

@@ -2,257 +2,406 @@ import { describe, expect, it } from 'vitest';
 
 import {
   CANVAS_NODE_TYPES,
+  type CanvasImageDisplayTiers,
   type CanvasNode,
 } from '@/features/canvas/domain/canvasNodes';
 import {
-  findCanvasImageFocusCandidate,
-  getRequestedCanvasOriginalNodeIds,
-  getVisibleCanvasImageNodeIds,
-  hasDistinctCanvasImagePreview,
-  resolveCanvasImageRenderSource,
+  CANVAS_IMAGE_DECODE_BUDGET_PIXELS,
+  assignCanvasImageDisplayUrls,
+  resolveCanvasImageTierLadder,
 } from './canvasImageRenderPolicy';
+
+function buildStandardTiers(
+  id: string,
+  edges: readonly number[] = [512, 1024, 2048, 4096],
+  source = `file:///original-${id}.jpg`
+): CanvasImageDisplayTiers {
+  return {
+    source,
+    tiers: edges.map((edge, index) => ({
+      edge,
+      url: index === edges.length - 1 ? source : `file:///tier-${id}-${edge}.jpg`,
+      width: edge,
+      height: edge,
+    })),
+  };
+}
 
 function createImageNode(
   id: string,
   position: { x: number; y: number },
   size: { width: number; height: number },
-  previewImageUrl = `file:///preview-${id}.jpg`,
-  aspectRatio = '1:1'
+  options: {
+    imageUrl?: string | null;
+    previewImageUrl?: string | null;
+    referenceImageUrl?: string | null;
+    displayTiers?: CanvasImageDisplayTiers | null;
+    aspectRatio?: string;
+    zIndex?: number;
+    parentId?: string;
+    type?: typeof CANVAS_NODE_TYPES.upload
+      | typeof CANVAS_NODE_TYPES.imageEdit
+      | typeof CANVAS_NODE_TYPES.exportImage;
+  } = {}
 ): CanvasNode {
+  const imageUrl = options.imageUrl === undefined ? `file:///original-${id}.jpg` : options.imageUrl;
+  const previewImageUrl = options.previewImageUrl === undefined
+    ? `file:///preview-${id}.jpg`
+    : options.previewImageUrl;
   return {
     id,
-    type: CANVAS_NODE_TYPES.exportImage,
+    type: options.type ?? CANVAS_NODE_TYPES.exportImage,
     position,
     width: size.width,
     height: size.height,
+    zIndex: options.zIndex,
+    parentId: options.parentId,
     data: {
-      imageUrl: `file:///original-${id}.jpg`,
+      imageUrl,
       previewImageUrl,
-      aspectRatio,
+      referenceImageUrl: options.referenceImageUrl ?? null,
+      displayTiers: options.displayTiers ?? null,
+      aspectRatio: options.aspectRatio ?? '1:1',
     },
   };
 }
 
 describe('canvas image render policy', () => {
-  it('uses the thumbnail while the image is not focused', () => {
-    expect(resolveCanvasImageRenderSource({
-      nodeId: 'image-1',
-      imageUrl: 'file:///original.jpg',
-      previewImageUrl: 'file:///preview.jpg',
-      focusedNodeId: null,
-    })).toBe('file:///preview.jpg');
+  it('(a) assigns the lowest tier to all 60 nodes in an overview (~200 physical px each)', () => {
+    const nodes = Array.from({ length: 60 }, (_, index) => {
+      const col = index % 10;
+      const row = Math.floor(index / 10);
+      const id = `n-${index}`;
+      return createImageNode(
+        id,
+        { x: col * 380, y: row * 380 },
+        { width: 340, height: 340 },
+        { displayTiers: buildStandardTiers(id, [512, 1024, 2000]) }
+      );
+    });
+
+    // 340 * 0.3 * 2 = 204 physical px; 10*380 = 3800 flow width -> 1140 CSS px fits in 1600x1000
+    const assigned = assignCanvasImageDisplayUrls({
+      nodes,
+      viewport: { x: 0, y: 0, zoom: 0.3 },
+      viewportSize: { width: 1600, height: 1000 },
+      devicePixelRatio: 2,
+    });
+
+    expect(Object.keys(assigned)).toHaveLength(60);
+    for (const node of nodes) {
+      expect(assigned[node.id]).toBe(`file:///tier-${node.id}-512.jpg`);
+    }
   });
 
-  it('does not keep a focused, zoomed image on its thumbnail during wheel interaction', () => {
-    expect(resolveCanvasImageRenderSource({
-      nodeId: 'image-1',
-      imageUrl: 'file:///original.jpg',
-      previewImageUrl: 'file:///preview.jpg',
-      focusedNodeId: 'image-1',
-    })).toBe('file:///original.jpg');
-  });
-
-  it('keeps a recently inspected image on its original while it remains retained', () => {
-    expect(resolveCanvasImageRenderSource({
-      nodeId: 'image-1',
-      imageUrl: 'file:///original.jpg',
-      previewImageUrl: 'file:///preview.jpg',
-      focusedNodeId: 'image-2',
-      retainedOriginalNodeIds: ['image-1'],
-    })).toBe('file:///original.jpg');
-  });
-
-  it('identifies image nodes that remain visible after a viewport move', () => {
-    const visible = createImageNode('visible', { x: 0, y: 0 }, { width: 400, height: 400 });
-    const offscreen = createImageNode('offscreen', { x: 1600, y: 0 }, { width: 400, height: 400 });
-
-    expect(getVisibleCanvasImageNodeIds({
-      nodes: [visible, offscreen],
-      viewport: { x: 0, y: 0, zoom: 2 },
-      viewportSize: { width: 1000, height: 800 },
-    })).toEqual([visible.id]);
-  });
-
-  it('requests only the closest sufficiently visible image in inspection mode', () => {
-    const visible = createImageNode('visible', { x: 0, y: 0 }, { width: 384, height: 384 });
-    const secondVisible = createImageNode('second-visible', { x: 100, y: 0 }, { width: 384, height: 384 });
-    const offscreen = createImageNode('offscreen', { x: 1000, y: 0 }, { width: 384, height: 384 });
-
-    expect(getRequestedCanvasOriginalNodeIds({
-      nodes: [visible, secondVisible, offscreen],
-      viewport: { x: 0, y: 0, zoom: 2 },
-      viewportSize: { width: 1000, height: 800 },
-      isOriginalImageMode: true,
-      focusPoint: { x: 160, y: 160 },
-    })).toEqual([visible.id]);
-
-    expect(getRequestedCanvasOriginalNodeIds({
-      nodes: [visible, secondVisible, offscreen],
-      viewport: { x: 0, y: 0, zoom: 1 },
-      viewportSize: { width: 1000, height: 800 },
-      isOriginalImageMode: false,
-    })).toEqual([]);
-  });
-
-  it('does not request an image whose visible area is below the threshold', () => {
-    const mostlyHidden = createImageNode('mostly-hidden', { x: 480, y: 0 }, { width: 400, height: 400 });
-
-    expect(getRequestedCanvasOriginalNodeIds({
-      nodes: [mostlyHidden],
-      viewport: { x: 0, y: 0, zoom: 2 },
-      viewportSize: { width: 1000, height: 800 },
-      isOriginalImageMode: true,
-    })).toEqual([]);
-  });
-
-  it('keeps small overview images on their previews even in inspection mode', () => {
-    const small = createImageNode('small', { x: 0, y: 0 }, { width: 100, height: 100 });
-
-    expect(getRequestedCanvasOriginalNodeIds({
-      nodes: [small],
-      viewport: { x: 0, y: 0, zoom: 2.25 },
-      viewportSize: { width: 1000, height: 800 },
-      isOriginalImageMode: true,
-    })).toEqual([]);
-  });
-
-  it('requests an original for a manually enlarged image even at canvas zoom 1', () => {
-    const enlarged = createImageNode('enlarged', { x: 0, y: 0 }, { width: 800, height: 800 });
-
-    expect(getRequestedCanvasOriginalNodeIds({
-      nodes: [enlarged],
-      viewport: { x: 0, y: 0, zoom: 1 },
-      viewportSize: { width: 1000, height: 800 },
-      isOriginalImageMode: true,
-    })).toEqual([enlarged.id]);
-  });
-
-  it('uses the original after a visible image finishes loading it', () => {
-    expect(resolveCanvasImageRenderSource({
-      nodeId: 'image-1',
-      imageUrl: 'file:///original.jpg',
-      previewImageUrl: 'file:///preview.jpg',
-      focusedNodeId: null,
-      requestedOriginalNodeIds: ['image-1'],
-    })).toBe('file:///original.jpg');
-  });
-
-  it('falls back to the original when no distinct preview exists', () => {
-    expect(hasDistinctCanvasImagePreview('file:///original.jpg', 'file:///original.jpg')).toBe(false);
-    expect(resolveCanvasImageRenderSource({
-      nodeId: 'image-1',
-      imageUrl: 'file:///original.jpg',
-      previewImageUrl: 'file:///original.jpg',
-      focusedNodeId: null,
-    })).toBe('file:///original.jpg');
-  });
-
-  it('prefers the image under the zoom point over the center candidate', () => {
-    const centered = createImageNode('centered', { x: 250, y: 150 }, { width: 500, height: 500 });
-    const pointed = createImageNode('pointed', { x: 20, y: 80 }, { width: 500, height: 500 });
-
-    expect(findCanvasImageFocusCandidate({
-      nodes: [centered, pointed],
-      viewport: { x: 0, y: 0, zoom: 2 },
-      viewportSize: { width: 1000, height: 800 },
-      focusPoint: { x: 120, y: 180 },
-    })).toBe(pointed.id);
-  });
-
-  it('renders the just-resized image only after its displayed content reaches the threshold', () => {
-    const belowThreshold = createImageNode(
-      'below-threshold',
-      { x: 300, y: 250 },
-      { width: 383, height: 383 }
-    );
-    const resized = createImageNode(
-      'resized',
-      { x: 300, y: 250 },
-      { width: 384, height: 384 }
+  it('(b) assigns top tier to a 340x340 node centered at zoom 5 even though it overflows 1000x600 viewport', () => {
+    // Centered at (500, 300) screen: node occupies screen [-350..1350, -550..1150] (visible ratio < 25%).
+    const node = createImageNode(
+      'hero',
+      { x: 0, y: 0 },
+      { width: 340, height: 340 },
+      { displayTiers: buildStandardTiers('hero', [512, 1024, 2048, 4096]) }
     );
 
-    expect(findCanvasImageFocusCandidate({
-      nodes: [belowThreshold],
-      viewport: { x: 0, y: 0, zoom: 1 },
-      viewportSize: { width: 1000, height: 800 },
-      preferredNodeId: belowThreshold.id,
+    const assigned = assignCanvasImageDisplayUrls({
+      nodes: [node],
+      viewport: { x: 500 - 170 * 5, y: 300 - 170 * 5, zoom: 5 },
+      viewportSize: { width: 1000, height: 600 },
       devicePixelRatio: 2,
-    })).toBeNull();
+    });
 
-    expect(findCanvasImageFocusCandidate({
-      nodes: [resized],
-      viewport: { x: 0, y: 0, zoom: 1 },
-      viewportSize: { width: 1000, height: 800 },
-      preferredNodeId: resized.id,
-      devicePixelRatio: 2,
-    })).toBe(resized.id);
+    expect(assigned.hero).toBe('file:///original-hero.jpg');
   });
 
-  it('uses the closest sufficiently large visible image to the canvas center by default', () => {
-    const centered = createImageNode('centered', { x: 250, y: 150 }, { width: 500, height: 500 });
-    const distant = createImageNode('distant', { x: -320, y: 80 }, { width: 500, height: 500 });
+  it('(c) assigns >= 2048 tier to all 3 side-by-side 384x384 nodes at ~1258 physical px', () => {
+    const nodes = ['a', 'b', 'c'].map((id, index) => createImageNode(
+      id,
+      { x: index * 400, y: 0 },
+      { width: 384, height: 384 },
+      { displayTiers: buildStandardTiers(id, [512, 1024, 2048, 4096]) }
+    ));
 
-    expect(findCanvasImageFocusCandidate({
-      nodes: [distant, centered],
-      viewport: { x: 0, y: 0, zoom: 2 },
-      viewportSize: { width: 1000, height: 800 },
-    })).toBe(centered.id);
+    // 384 * 1.638 * 2 ≈ 1258 physical px; 3 * 2048² ≈ 12.6MP <= 32MP budget.
+    const assigned = assignCanvasImageDisplayUrls({
+      nodes,
+      viewport: { x: 0, y: 0, zoom: 1.638 },
+      viewportSize: { width: 2200, height: 1000 },
+      devicePixelRatio: 2,
+    });
+
+    expect(assigned).toEqual({
+      a: 'file:///tier-a-2048.jpg',
+      b: 'file:///tier-b-2048.jpg',
+      c: 'file:///tier-c-2048.jpg',
+    });
   });
 
-  it('uses actual physical pixels so high-density displays do not need oversized nodes', () => {
-    const image = createImageNode('image', { x: 100, y: 100 }, { width: 384, height: 384 });
+  it('picks 1024 at exact demand <= 1024 and upgrades immediately above 1024', () => {
+    const exact = createImageNode(
+      'exact',
+      { x: 0, y: 0 },
+      { width: 512, height: 512 },
+      { displayTiers: buildStandardTiers('exact', [512, 1024, 2048]) }
+    );
+    const slightlyAbove = createImageNode(
+      'above',
+      { x: 600, y: 0 },
+      { width: 512.5, height: 512.5 },
+      { displayTiers: buildStandardTiers('above', [512, 1024, 2048]) }
+    );
 
-    expect(findCanvasImageFocusCandidate({
-      nodes: [image],
+    const assigned = assignCanvasImageDisplayUrls({
+      nodes: [exact, slightlyAbove],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      viewportSize: { width: 1600, height: 1000 },
+      devicePixelRatio: 2,
+    });
+
+    // exact: 512 * 1 * 2 = 1024 -> 1024 tier; above: 512.5 * 1 * 2 = 1025 -> 2048 tier.
+    expect(assigned.exact).toBe('file:///tier-exact-1024.jpg');
+    expect(assigned.above).toBe('file:///original-above.jpg');
+  });
+
+  it('(d) upgrades higher-priority nodes first and degrades lower-priority ones within pixel budget', () => {
+    const make = (id: string, x: number) => createImageNode(
+      id,
+      { x, y: 0 },
+      { width: 600, height: 600 },
+      { displayTiers: buildStandardTiers(id, [512, 1024, 2048, 4096]) }
+    );
+    // Demand = 600 * 3 * 2 = 3600 -> ideal is 4096 (16,777,216 px) for all three.
+    // Costs: 512²=262,144; 1024²=1,048,576; 2048²=4,194,304; 4096²=16,777,216.
+    // Budget = 21,500,000 -> base = 3*262,144 = 786,432.
+    // high -> 4096 (+16,515,072 => 17,301,504);
+    // mid  -> 2048 (+3,932,160 => 21,233,664, 4096 would exceed);
+    // low  -> stays 512 (1024 would be 22,020,096 > 21,500,000).
+    const high = make('high', 0);
+    const mid = make('mid', 600);
+    const low = make('low', 1200);
+    const budget = 21_500_000;
+
+    const assigned = assignCanvasImageDisplayUrls({
+      nodes: [low, mid, high],
+      viewport: { x: 0, y: 0, zoom: 3 },
+      viewportSize: { width: 6000, height: 2000 },
+      devicePixelRatio: 2,
+      focusPoint: { x: 100, y: 100 },
+      budgetPixels: budget,
+    });
+
+    expect(assigned).toEqual({
+      high: 'file:///original-high.jpg',
+      mid: 'file:///tier-mid-2048.jpg',
+      low: 'file:///tier-low-512.jpg',
+    });
+
+    const costByUrl = new Map([
+      ['file:///original-high.jpg', 4096 * 4096],
+      ['file:///tier-mid-2048.jpg', 2048 * 2048],
+      ['file:///tier-low-512.jpg', 512 * 512],
+    ]);
+    const totalCost = Object.values(assigned).reduce((sum, url) => sum + (costByUrl.get(url) ?? 0), 0);
+    expect(totalCost).toBeLessThanOrEqual(budget);
+
+    // Even when base costs alone exceed a tiny budget, every visible node still gets its lowest tier.
+    const fallbackAssigned = assignCanvasImageDisplayUrls({
+      nodes: [high, mid, low],
+      viewport: { x: 0, y: 0, zoom: 3 },
+      viewportSize: { width: 6000, height: 2000 },
+      devicePixelRatio: 2,
+      budgetPixels: 100_000,
+    });
+    expect(fallbackAssigned).toEqual({
+      high: 'file:///tier-high-512.jpg',
+      mid: 'file:///tier-mid-512.jpg',
+      low: 'file:///tier-low-512.jpg',
+    });
+  });
+
+  it('(e) falls back to preview/top ladder when displayTiers is absent or source is stale', () => {
+    const plain = createImageNode(
+      'plain',
+      { x: 0, y: 0 },
+      { width: 512, height: 512 },
+      { referenceImageUrl: 'file:///ref-plain.jpg' }
+    );
+    const stale = createImageNode(
+      'stale',
+      { x: 600, y: 0 },
+      { width: 512, height: 512 },
+      {
+        imageUrl: 'file:///new-stale.jpg',
+        previewImageUrl: 'file:///preview-stale.jpg',
+        displayTiers: buildStandardTiers('stale', [512, 1024, 2048], 'file:///old-stale.jpg'),
+      }
+    );
+
+    // Demand = 512 * 1 * 2 = 1024 -> stays on preview (1024).
+    const atThreshold = assignCanvasImageDisplayUrls({
+      nodes: [plain, stale],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      viewportSize: { width: 1600, height: 1000 },
+      devicePixelRatio: 2,
+    });
+    expect(atThreshold).toEqual({
+      plain: 'file:///preview-plain.jpg',
+      stale: 'file:///preview-stale.jpg',
+    });
+
+    // Demand = 512 * 1.1 * 2 = 1126.4 > 1024 -> upgrades to top (referenceImageUrl || imageUrl).
+    const zoomed = assignCanvasImageDisplayUrls({
+      nodes: [plain, stale],
+      viewport: { x: 0, y: 0, zoom: 1.1 },
+      viewportSize: { width: 1600, height: 1000 },
+      devicePixelRatio: 2,
+    });
+    expect(zoomed).toEqual({
+      plain: 'file:///ref-plain.jpg',
+      stale: 'file:///new-stale.jpg',
+    });
+
+    // Deduplicated single-tier fallbacks and unknown tier dimension cost fallback (edge²).
+    expect(resolveCanvasImageTierLadder({
+      imageUrl: 'file:///same.jpg',
+      previewImageUrl: 'file:///same.jpg',
+    })).toEqual([{ url: 'file:///same.jpg', edge: null, costPixels: 16_000_000 }]);
+
+    expect(resolveCanvasImageTierLadder({
+      imageUrl: null,
+      previewImageUrl: 'file:///only-preview.jpg',
+    })).toEqual([{ url: 'file:///only-preview.jpg', edge: 1024, costPixels: 1024 * 1024 }]);
+
+    expect(resolveCanvasImageTierLadder({
+      imageUrl: 'file:///orig.jpg',
+      referenceImageUrl: 'file:///ref.jpg',
+      displayTiers: {
+        source: 'file:///orig.jpg',
+        tiers: [{ edge: 512, url: 'file:///512.jpg', width: 0, height: 0 }],
+      },
+    })).toEqual([{ url: 'file:///512.jpg', edge: 512, costPixels: 512 * 512 }]);
+  });
+
+  it('(f) excludes offscreen and non-image nodes from assignment', () => {
+    const visible = createImageNode('visible', { x: 0, y: 0 }, { width: 300, height: 300 });
+    const offscreen = createImageNode('offscreen', { x: 2000, y: 0 }, { width: 300, height: 300 });
+    const textNode: CanvasNode = {
+      id: 'text-1',
+      type: CANVAS_NODE_TYPES.textAnnotation,
+      position: { x: 0, y: 0 },
+      width: 300,
+      height: 300,
+      data: { content: 'note' },
+    };
+
+    const assigned = assignCanvasImageDisplayUrls({
+      nodes: [visible, offscreen, textNode],
       viewport: { x: 0, y: 0, zoom: 1 },
       viewportSize: { width: 1000, height: 800 },
-      devicePixelRatio: 2,
-    })).toBe(image.id);
+    });
 
-    expect(findCanvasImageFocusCandidate({
-      nodes: [image],
+    expect(Object.keys(assigned)).toEqual(['visible']);
+  });
+
+  it('(g) reflects devicePixelRatio 2 vs 1 in tier selection', () => {
+    const node = createImageNode(
+      'dpr-node',
+      { x: 0, y: 0 },
+      { width: 600, height: 600 },
+      { displayTiers: buildStandardTiers('dpr-node', [512, 1024, 2048]) }
+    );
+
+    const dpr1 = assignCanvasImageDisplayUrls({
+      nodes: [node],
       viewport: { x: 0, y: 0, zoom: 1 },
       viewportSize: { width: 1000, height: 800 },
       devicePixelRatio: 1,
-    })).toBeNull();
-  });
-
-  it('measures the contained image instead of blank space in a stretched node', () => {
-    const letterboxed = createImageNode(
-      'letterboxed',
-      { x: 300, y: 250 },
-      { width: 600, height: 200 },
-      undefined,
-      '1:1'
-    );
-
-    expect(findCanvasImageFocusCandidate({
-      nodes: [letterboxed],
+    });
+    const dpr2 = assignCanvasImageDisplayUrls({
+      nodes: [node],
       viewport: { x: 0, y: 0, zoom: 1 },
       viewportSize: { width: 1000, height: 800 },
-      devicePixelRatio: 1,
-    })).toBeNull();
+      devicePixelRatio: 2,
+    });
+
+    // DPR 1: 600 -> 1024 tier; DPR 2: 1200 -> 2048 top tier.
+    expect(dpr1['dpr-node']).toBe('file:///tier-dpr-node-1024.jpg');
+    expect(dpr2['dpr-node']).toBe('file:///original-dpr-node.jpg');
   });
 
-  it('uses absolute positions for image nodes nested in a group', () => {
+  it('(h) prioritizes preferredNodeId, then topmost node under focusPoint, then distance and screen area', () => {
+    // Base cost for 3 previews is 3,145,728; one fallback upgrade brings total to 18,097,152, two to 33,048,576.
+    const baseBudget = 20_000_000;
+    const bottom = createImageNode('bottom', { x: 100, y: 100 }, { width: 600, height: 600 }, { zIndex: 1 });
+    const top = createImageNode('top', { x: 100, y: 100 }, { width: 600, height: 600 }, { zIndex: 5 });
+    const preferred = createImageNode('preferred', { x: 800, y: 100 }, { width: 600, height: 600 });
+
+    // focusPoint hits both bottom & top; top wins over bottom by zIndex.
+    const byPoint = assignCanvasImageDisplayUrls({
+      nodes: [bottom, top, preferred],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      viewportSize: { width: 1600, height: 1000 },
+      devicePixelRatio: 2,
+      focusPoint: { x: 200, y: 200 },
+      budgetPixels: baseBudget,
+    });
+    expect(byPoint.top).toBe('file:///original-top.jpg');
+    expect(byPoint.bottom).toBe('file:///preview-bottom.jpg');
+
+    // preferredNodeId overrides focusPoint.
+    const byPreferred = assignCanvasImageDisplayUrls({
+      nodes: [bottom, top, preferred],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      viewportSize: { width: 1600, height: 1000 },
+      devicePixelRatio: 2,
+      focusPoint: { x: 200, y: 200 },
+      preferredNodeId: 'preferred',
+      budgetPixels: baseBudget,
+    });
+    expect(byPreferred.preferred).toBe('file:///original-preferred.jpg');
+    expect(byPreferred.top).toBe('file:///preview-top.jpg');
+
+    // Equal distance from viewport center (both centered at 500,500) and both > 1024 demand -> larger screen area wins.
+    const small = createImageNode('small', { x: 225, y: 225 }, { width: 550, height: 550 });
+    const large = createImageNode('large', { x: 150, y: 150 }, { width: 700, height: 700 });
+    const byArea = assignCanvasImageDisplayUrls({
+      nodes: [small, large],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      viewportSize: { width: 1000, height: 1000 },
+      devicePixelRatio: 2,
+      budgetPixels: baseBudget,
+    });
+    expect(byArea.large).toBe('file:///original-large.jpg');
+    expect(byArea.small).toBe('file:///preview-small.jpg');
+  });
+
+  it('uses object-contain dimensions and group absolute positions', () => {
     const group: CanvasNode = {
       id: 'group-1',
       type: CANVAS_NODE_TYPES.group,
-      position: { x: 250, y: 150 },
-      width: 700,
-      height: 600,
+      position: { x: 100, y: 100 },
+      width: 800,
+      height: 800,
       data: { label: 'Group' },
     };
-    const child = {
-      ...createImageNode('child', { x: 0, y: 0 }, { width: 500, height: 500 }),
-      parentId: group.id,
-    };
+    // 600x200 node with 1:1 image -> contained image is 200x200 -> demand at zoom 2, DPR 2 = 800 <= 1024.
+    const letterboxed = createImageNode(
+      'letterboxed',
+      { x: 50, y: 50 },
+      { width: 600, height: 200 },
+      {
+        aspectRatio: '1:1',
+        parentId: group.id,
+        displayTiers: buildStandardTiers('letterboxed', [512, 1024, 2048]),
+      }
+    );
 
-    expect(findCanvasImageFocusCandidate({
-      nodes: [group, child],
+    expect(CANVAS_IMAGE_DECODE_BUDGET_PIXELS).toBe(32_000_000);
+    const assigned = assignCanvasImageDisplayUrls({
+      nodes: [group, letterboxed],
       viewport: { x: 0, y: 0, zoom: 2 },
-      viewportSize: { width: 1000, height: 800 },
-      preferredNodeId: child.id,
-    })).toBe(child.id);
+      viewportSize: { width: 1600, height: 1000 },
+      devicePixelRatio: 2,
+    });
+    expect(assigned.letterboxed).toBe('file:///tier-letterboxed-1024.jpg');
   });
 });

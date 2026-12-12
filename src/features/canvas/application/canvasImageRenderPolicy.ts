@@ -3,67 +3,152 @@ import type { Viewport } from '@xyflow/react';
 import {
   CANVAS_NODE_TYPES,
   DEFAULT_NODE_WIDTH,
+  type CanvasImageDisplayTiers,
   type CanvasNode,
 } from '@/features/canvas/domain/canvasNodes';
 
 export const CANVAS_IMAGE_QUALITY_SETTLE_DELAY_MS = 180;
-export const MIN_ORIGINAL_IMAGE_VISIBLE_RATIO = 0.25;
-export const MAX_REQUESTED_ORIGINAL_IMAGE_NODES = 1;
-// The 1024px preview remains sharp during ordinary canvas work. Decode one
-// bounded high-detail image only when inspection scale makes it worthwhile.
-export const MIN_ORIGINAL_IMAGE_SCREEN_LONG_SIDE_PX = 768;
+export const CANVAS_IMAGE_DECODE_BUDGET_PIXELS = 32_000_000;
 
-export interface CanvasImageRenderSourceInput {
-  nodeId: string;
-  imageUrl: string | null | undefined;
-  previewImageUrl: string | null | undefined;
-  focusedNodeId: string | null;
-  retainedOriginalNodeIds?: readonly string[];
-  requestedOriginalNodeIds?: readonly string[];
+const FALLBACK_PREVIEW_TIER_EDGE = 1024;
+const FALLBACK_PREVIEW_TIER_COST_PIXELS =
+  FALLBACK_PREVIEW_TIER_EDGE * FALLBACK_PREVIEW_TIER_EDGE;
+const FALLBACK_TOP_TIER_COST_PIXELS = 16_000_000;
+
+export interface CanvasImageTierSourceInput {
+  imageUrl?: string | null;
+  previewImageUrl?: string | null;
+  referenceImageUrl?: string | null;
+  displayTiers?: CanvasImageDisplayTiers | null;
 }
 
-export interface CanvasImageFocusInput {
+export interface CanvasImageResolvedTier {
+  url: string;
+  /** Long side in pixels; null means the fallback top tier (satisfies any demand). */
+  edge: number | null;
+  costPixels: number;
+}
+
+export interface CanvasImageDisplayAssignmentInput {
   nodes: readonly CanvasNode[];
   viewport: Viewport;
   viewportSize: { width: number; height: number };
-  /**
-   * A node directly resized by the user takes precedence after it settles,
-   * provided its displayed image has reached the original-image threshold.
-   */
-  preferredNodeId?: string | null;
-  /** Canvas-relative point where the user zoomed. */
-  focusPoint?: { x: number; y: number } | null;
   /** Kept explicit so the policy is deterministic and testable. */
   devicePixelRatio?: number;
+  /** Canvas-container-relative point where the user zoomed. */
+  focusPoint?: { x: number; y: number } | null;
+  /** Node directly resized by the user; takes top upgrade priority. */
+  preferredNodeId?: string | null;
+  budgetPixels?: number;
 }
 
-export interface CanvasOriginalImageRequestInput {
-  nodes: readonly CanvasNode[];
-  viewport: Viewport;
-  viewportSize: { width: number; height: number };
-  isOriginalImageMode: boolean;
-  focusPoint?: { x: number; y: number } | null;
-  devicePixelRatio?: number;
-  minimumVisibleRatio?: number;
+interface VisibleImageCandidate {
+  node: CanvasNode;
+  tiers: CanvasImageResolvedTier[];
+  idealIndex: number;
+  assignedIndex: number;
+  distanceFromFocus: number;
+  screenArea: number;
 }
 
 function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
-function getNodeImageUrl(node: CanvasNode): string | null {
-  const data = node.data as { imageUrl?: unknown; referenceImageUrl?: unknown };
-  return nonEmptyString(data.referenceImageUrl) ?? nonEmptyString(data.imageUrl);
-}
-
-function getNodePreviewImageUrl(node: CanvasNode): string | null {
-  return nonEmptyString((node.data as { previewImageUrl?: unknown }).previewImageUrl);
-}
-
 function isCanvasImageRenderNode(node: CanvasNode): boolean {
   return node.type === CANVAS_NODE_TYPES.upload
     || node.type === CANVAS_NODE_TYPES.imageEdit
     || node.type === CANVAS_NODE_TYPES.exportImage;
+}
+
+function getNodeTierSource(node: CanvasNode): CanvasImageTierSourceInput {
+  const data = node.data as {
+    imageUrl?: string | null;
+    previewImageUrl?: string | null;
+    referenceImageUrl?: string | null;
+    displayTiers?: CanvasImageDisplayTiers | null;
+  };
+  return {
+    imageUrl: data.imageUrl,
+    previewImageUrl: data.previewImageUrl,
+    referenceImageUrl: data.referenceImageUrl,
+    displayTiers: data.displayTiers,
+  };
+}
+
+export function resolveCanvasImageTierLadder(
+  source: CanvasImageTierSourceInput
+): CanvasImageResolvedTier[] {
+  const imageUrl = nonEmptyString(source.imageUrl);
+  const previewUrl = nonEmptyString(source.previewImageUrl);
+  const referenceUrl = nonEmptyString(source.referenceImageUrl);
+  const topUrl = referenceUrl ?? imageUrl;
+
+  if (
+    imageUrl
+    && source.displayTiers
+    && nonEmptyString(source.displayTiers.source) === imageUrl
+    && Array.isArray(source.displayTiers.tiers)
+  ) {
+    const validTiers: CanvasImageResolvedTier[] = [];
+    for (const tier of source.displayTiers.tiers) {
+      const url = nonEmptyString(tier?.url);
+      if (!url || !Number.isFinite(tier.edge) || tier.edge <= 0) {
+        continue;
+      }
+      const hasDimensions =
+        Number.isFinite(tier.width)
+        && tier.width > 0
+        && Number.isFinite(tier.height)
+        && tier.height > 0;
+      validTiers.push({
+        url,
+        edge: tier.edge,
+        costPixels: hasDimensions ? tier.width * tier.height : tier.edge * tier.edge,
+      });
+    }
+    if (validTiers.length > 0) {
+      validTiers.sort((left, right) => (left.edge ?? 0) - (right.edge ?? 0));
+      return validTiers;
+    }
+  }
+
+  if (topUrl) {
+    const topTier: CanvasImageResolvedTier = {
+      url: topUrl,
+      edge: null,
+      costPixels: FALLBACK_TOP_TIER_COST_PIXELS,
+    };
+    if (previewUrl && previewUrl !== topUrl) {
+      return [
+        {
+          url: previewUrl,
+          edge: FALLBACK_PREVIEW_TIER_EDGE,
+          costPixels: FALLBACK_PREVIEW_TIER_COST_PIXELS,
+        },
+        topTier,
+      ];
+    }
+    return [topTier];
+  }
+
+  if (previewUrl) {
+    return [
+      {
+        url: previewUrl,
+        edge: FALLBACK_PREVIEW_TIER_EDGE,
+        costPixels: FALLBACK_PREVIEW_TIER_COST_PIXELS,
+      },
+    ];
+  }
+
+  return [];
+}
+
+export function resolveCanvasImageLowestDisplayUrl(
+  source: CanvasImageTierSourceInput
+): string | null {
+  return resolveCanvasImageTierLadder(source)[0]?.url ?? null;
 }
 
 function getNodeSize(node: CanvasNode): { width: number; height: number } {
@@ -132,65 +217,6 @@ function getNodeAbsolutePosition(
   return { x, y };
 }
 
-function isVisibleInViewport(
-  node: CanvasNode,
-  viewport: Viewport,
-  viewportSize: { width: number; height: number },
-  nodesById: ReadonlyMap<string, CanvasNode>
-): boolean {
-  const zoom = Math.max(0.01, viewport.zoom);
-  const minX = -viewport.x / zoom;
-  const minY = -viewport.y / zoom;
-  const maxX = minX + viewportSize.width / zoom;
-  const maxY = minY + viewportSize.height / zoom;
-  const size = getNodeSize(node);
-  const position = getNodeAbsolutePosition(node, nodesById);
-
-  return (
-    position.x < maxX
-    && position.x + size.width > minX
-    && position.y < maxY
-    && position.y + size.height > minY
-  );
-}
-
-function hasInspectionScale(
-  node: CanvasNode,
-  viewport: Viewport,
-  devicePixelRatio: number
-): boolean {
-  const containedImageSize = getContainedImageSize(node);
-  const screenLongSide = Math.max(containedImageSize.width, containedImageSize.height)
-    * Math.max(0.01, viewport.zoom)
-    * devicePixelRatio;
-  return screenLongSide >= MIN_ORIGINAL_IMAGE_SCREEN_LONG_SIDE_PX;
-}
-
-function getNodeCenter(
-  node: CanvasNode,
-  nodesById: ReadonlyMap<string, CanvasNode>
-): { x: number; y: number } {
-  const size = getNodeSize(node);
-  const position = getNodeAbsolutePosition(node, nodesById);
-  return {
-    x: position.x + size.width / 2,
-    y: position.y + size.height / 2,
-  };
-}
-
-function isPointWithinNode(
-  node: CanvasNode,
-  point: { x: number; y: number },
-  nodesById: ReadonlyMap<string, CanvasNode>
-): boolean {
-  const size = getNodeSize(node);
-  const position = getNodeAbsolutePosition(node, nodesById);
-  return point.x >= position.x
-    && point.x <= position.x + size.width
-    && point.y >= position.y
-    && point.y <= position.y + size.height;
-}
-
 function getNodeZIndex(node: CanvasNode): number {
   if (typeof node.zIndex === 'number') {
     return node.zIndex;
@@ -198,266 +224,166 @@ function getNodeZIndex(node: CanvasNode): number {
   return typeof node.style?.zIndex === 'number' ? node.style.zIndex : 0;
 }
 
-function getViewportFlowBounds(
-  viewport: Viewport,
-  viewportSize: { width: number; height: number }
-): { minX: number; minY: number; maxX: number; maxY: number } {
-  const zoom = Math.max(0.01, viewport.zoom);
-  const minX = -viewport.x / zoom;
-  const minY = -viewport.y / zoom;
-  return {
-    minX,
-    minY,
-    maxX: minX + viewportSize.width / zoom,
-    maxY: minY + viewportSize.height / zoom,
-  };
-}
-
-function getNodeVisibleMetrics(
-  node: CanvasNode,
-  viewport: Viewport,
-  viewportSize: { width: number; height: number },
-  nodesById: ReadonlyMap<string, CanvasNode>,
-  focusPoint: { x: number; y: number } | null
-): { visibleRatio: number; screenArea: number; distanceFromFocus: number } | null {
-  const bounds = getViewportFlowBounds(viewport, viewportSize);
-  const position = getNodeAbsolutePosition(node, nodesById);
-  const size = getNodeSize(node);
-  const visibleWidth = Math.max(0, Math.min(position.x + size.width, bounds.maxX) - Math.max(position.x, bounds.minX));
-  const visibleHeight = Math.max(0, Math.min(position.y + size.height, bounds.maxY) - Math.max(position.y, bounds.minY));
-  const visibleArea = visibleWidth * visibleHeight;
-  if (visibleArea <= 0) {
+function findPointTopmostNodeId(
+  candidates: readonly VisibleImageCandidate[],
+  flowPoint: { x: number; y: number },
+  nodesById: ReadonlyMap<string, CanvasNode>
+): string | null {
+  const underPoint = candidates.filter(({ node }) => {
+    const size = getNodeSize(node);
+    const position = getNodeAbsolutePosition(node, nodesById);
+    return flowPoint.x >= position.x
+      && flowPoint.x <= position.x + size.width
+      && flowPoint.y >= position.y
+      && flowPoint.y <= position.y + size.height;
+  });
+  if (underPoint.length === 0) {
     return null;
   }
 
+  return underPoint.reduce((topmost, candidate) => {
+    const topmostZIndex = getNodeZIndex(topmost.node);
+    const candidateZIndex = getNodeZIndex(candidate.node);
+    if (candidateZIndex !== topmostZIndex) {
+      return candidateZIndex > topmostZIndex ? candidate : topmost;
+    }
+    return candidate.distanceFromFocus < topmost.distanceFromFocus ? candidate : topmost;
+  }).node.id;
+}
+
+function resolveIdealTierIndex(
+  node: CanvasNode,
+  tiers: readonly CanvasImageResolvedTier[],
+  zoom: number,
+  devicePixelRatio: number
+): number {
+  const contained = getContainedImageSize(node);
+  const rawDemand = Math.max(contained.width, contained.height) * zoom * devicePixelRatio;
+  const topTier = tiers[tiers.length - 1];
+  const demand = topTier.edge !== null ? Math.min(rawDemand, topTier.edge) : rawDemand;
+  const matchedIndex = tiers.findIndex(
+    (tier) => tier.edge === null || tier.edge >= demand
+  );
+  return matchedIndex >= 0 ? matchedIndex : tiers.length - 1;
+}
+
+export function assignCanvasImageDisplayUrls({
+  nodes,
+  viewport,
+  viewportSize,
+  devicePixelRatio = 1,
+  focusPoint = null,
+  preferredNodeId = null,
+  budgetPixels = CANVAS_IMAGE_DECODE_BUDGET_PIXELS,
+}: CanvasImageDisplayAssignmentInput): Record<string, string> {
+  if (viewportSize.width <= 0 || viewportSize.height <= 0) {
+    return {};
+  }
+
   const zoom = Math.max(0.01, viewport.zoom);
+  const normalizedDpr = Number.isFinite(devicePixelRatio) ? Math.max(1, devicePixelRatio) : 1;
+  const normalizedBudget = Number.isFinite(budgetPixels)
+    ? Math.max(0, budgetPixels)
+    : CANVAS_IMAGE_DECODE_BUDGET_PIXELS;
+
+  const minX = -viewport.x / zoom;
+  const minY = -viewport.y / zoom;
+  const maxX = minX + viewportSize.width / zoom;
+  const maxY = minY + viewportSize.height / zoom;
   const flowFocus = focusPoint
     ? {
       x: (focusPoint.x - viewport.x) / zoom,
       y: (focusPoint.y - viewport.y) / zoom,
     }
     : {
-      x: (bounds.minX + bounds.maxX) / 2,
-      y: (bounds.minY + bounds.maxY) / 2,
+      x: (minX + maxX) / 2,
+      y: (minY + maxY) / 2,
     };
-  const center = {
-    x: position.x + size.width / 2,
-    y: position.y + size.height / 2,
-  };
-
-  return {
-    visibleRatio: visibleArea / Math.max(1, size.width * size.height),
-    screenArea: visibleArea * zoom * zoom,
-    distanceFromFocus: Math.hypot(center.x - flowFocus.x, center.y - flowFocus.y),
-  };
-}
-
-function findPointFocusCandidate(
-  candidates: readonly CanvasNode[],
-  focusPoint: { x: number; y: number },
-  viewport: Viewport,
-  nodesById: ReadonlyMap<string, CanvasNode>
-): CanvasNode | null {
-  const zoom = Math.max(0.01, viewport.zoom);
-  const flowPoint = {
-    x: (focusPoint.x - viewport.x) / zoom,
-    y: (focusPoint.y - viewport.y) / zoom,
-  };
-  const pointCandidates = candidates.filter((node) => (
-    isPointWithinNode(node, flowPoint, nodesById)
-  ));
-  if (pointCandidates.length === 0) {
-    return null;
-  }
-
-  return pointCandidates.reduce((topmost, node) => {
-    const topmostZIndex = getNodeZIndex(topmost);
-    const nodeZIndex = getNodeZIndex(node);
-    if (nodeZIndex !== topmostZIndex) {
-      return nodeZIndex > topmostZIndex ? node : topmost;
-    }
-
-    const topmostCenter = getNodeCenter(topmost, nodesById);
-    const nodeCenter = getNodeCenter(node, nodesById);
-    const topmostDistance = Math.hypot(
-      topmostCenter.x - flowPoint.x,
-      topmostCenter.y - flowPoint.y
-    );
-    const nodeDistance = Math.hypot(nodeCenter.x - flowPoint.x, nodeCenter.y - flowPoint.y);
-    return nodeDistance < topmostDistance ? node : topmost;
-  });
-}
-
-export function hasDistinctCanvasImagePreview(
-  imageUrl: string | null | undefined,
-  previewImageUrl: string | null | undefined
-): boolean {
-  const original = nonEmptyString(imageUrl);
-  const preview = nonEmptyString(previewImageUrl);
-  return Boolean(original && preview && original !== preview);
-}
-
-export function resolveCanvasImageRenderSource({
-  nodeId,
-  imageUrl,
-  previewImageUrl,
-  focusedNodeId,
-  retainedOriginalNodeIds = [],
-  requestedOriginalNodeIds = [],
-}: CanvasImageRenderSourceInput): string | null {
-  const original = nonEmptyString(imageUrl);
-  const preview = nonEmptyString(previewImageUrl);
-  if (!original) {
-    return preview;
-  }
-  if (!preview || preview === original) {
-    return original;
-  }
-
-  if (
-    focusedNodeId !== nodeId
-    && !retainedOriginalNodeIds.includes(nodeId)
-    && !requestedOriginalNodeIds.includes(nodeId)
-  ) {
-    return preview;
-  }
-
-  return original;
-}
-
-export function getVisibleCanvasImageNodeIds({
-  nodes,
-  viewport,
-  viewportSize,
-}: Pick<CanvasImageFocusInput, 'nodes' | 'viewport' | 'viewportSize'>): string[] {
-  if (viewportSize.width <= 0 || viewportSize.height <= 0) {
-    return [];
-  }
 
   const nodesById = new Map(nodes.map((node) => [node.id, node] as const));
-  return nodes
-    .filter((node) => isCanvasImageRenderNode(node) && isVisibleInViewport(
+  const candidates: VisibleImageCandidate[] = [];
+
+  for (const node of nodes) {
+    if (!isCanvasImageRenderNode(node)) {
+      continue;
+    }
+    const tiers = resolveCanvasImageTierLadder(getNodeTierSource(node));
+    if (tiers.length === 0) {
+      continue;
+    }
+
+    const position = getNodeAbsolutePosition(node, nodesById);
+    const size = getNodeSize(node);
+    const visibleWidth = Math.max(
+      0,
+      Math.min(position.x + size.width, maxX) - Math.max(position.x, minX)
+    );
+    const visibleHeight = Math.max(
+      0,
+      Math.min(position.y + size.height, maxY) - Math.max(position.y, minY)
+    );
+    const visibleArea = visibleWidth * visibleHeight;
+    if (visibleArea <= 0) {
+      continue;
+    }
+
+    const centerX = position.x + size.width / 2;
+    const centerY = position.y + size.height / 2;
+    candidates.push({
       node,
-      viewport,
-      viewportSize,
-      nodesById
-    ))
-    .map((node) => node.id);
-}
-
-export function getRequestedCanvasOriginalNodeIds({
-  nodes,
-  viewport,
-  viewportSize,
-  isOriginalImageMode,
-  focusPoint = null,
-  devicePixelRatio = 1,
-  minimumVisibleRatio = MIN_ORIGINAL_IMAGE_VISIBLE_RATIO,
-}: CanvasOriginalImageRequestInput): string[] {
-  if (!isOriginalImageMode || viewportSize.width <= 0 || viewportSize.height <= 0) {
-    return [];
+      tiers,
+      idealIndex: resolveIdealTierIndex(node, tiers, zoom, normalizedDpr),
+      assignedIndex: 0,
+      distanceFromFocus: Math.hypot(centerX - flowFocus.x, centerY - flowFocus.y),
+      screenArea: visibleArea * zoom * zoom,
+    });
   }
 
-  const nodesById = new Map(nodes.map((node) => [node.id, node] as const));
-  const normalizedDevicePixelRatio = Number.isFinite(devicePixelRatio)
-    ? Math.max(1, devicePixelRatio)
-    : 1;
-  return nodes
-    .flatMap((node) => {
-      if (
-        !isCanvasImageRenderNode(node)
-        || !getNodeImageUrl(node)
-        || !hasDistinctCanvasImagePreview(
-          getNodeImageUrl(node),
-          getNodePreviewImageUrl(node)
-        )
-        || !hasInspectionScale(node, viewport, normalizedDevicePixelRatio)
-      ) {
-        return [];
-      }
-      const metrics = getNodeVisibleMetrics(
-        node,
-        viewport,
-        viewportSize,
-        nodesById,
-        focusPoint
-      );
-      return metrics && metrics.visibleRatio >= minimumVisibleRatio
-        ? [{ nodeId: node.id, ...metrics }]
-        : [];
-    })
-    .sort((left, right) => (
-      left.distanceFromFocus - right.distanceFromFocus
-      || right.screenArea - left.screenArea
-    ))
-    .slice(0, MAX_REQUESTED_ORIGINAL_IMAGE_NODES)
-    .map((item) => item.nodeId);
-}
-
-export function findCanvasImageFocusCandidate({
-  nodes,
-  viewport,
-  viewportSize,
-  preferredNodeId = null,
-  focusPoint = null,
-  devicePixelRatio = 1,
-}: CanvasImageFocusInput): string | null {
-  if (viewportSize.width <= 0 || viewportSize.height <= 0) {
-    return null;
-  }
-
-  const nodesById = new Map(nodes.map((node) => [node.id, node] as const));
-  const normalizedDevicePixelRatio = Number.isFinite(devicePixelRatio)
-    ? Math.max(1, devicePixelRatio)
-    : 1;
-  const candidates = nodes.filter((node) => (
-    isCanvasImageRenderNode(node)
-    && getNodeImageUrl(node)
-    && hasDistinctCanvasImagePreview(
-      getNodeImageUrl(node),
-      getNodePreviewImageUrl(node)
-    )
-    && isVisibleInViewport(node, viewport, viewportSize, nodesById)
-    && hasInspectionScale(node, viewport, normalizedDevicePixelRatio)
-  ));
   if (candidates.length === 0) {
-    return null;
+    return {};
   }
 
-  const preferredCandidate = preferredNodeId
-    ? candidates.find((node) => node.id === preferredNodeId)
-    : undefined;
-  if (preferredCandidate) {
-    return preferredCandidate.id;
-  }
+  const pointTopmostId = focusPoint
+    ? findPointTopmostNodeId(candidates, flowFocus, nodesById)
+    : null;
 
-  if (focusPoint) {
-    const pointCandidate = findPointFocusCandidate(
-      candidates,
-      focusPoint,
-      viewport,
-      nodesById
-    );
-    if (pointCandidate) {
-      return pointCandidate.id;
+  const prioritized = [...candidates].sort((left, right) => {
+    const leftPreferred = left.node.id === preferredNodeId ? 1 : 0;
+    const rightPreferred = right.node.id === preferredNodeId ? 1 : 0;
+    if (leftPreferred !== rightPreferred) {
+      return rightPreferred - leftPreferred;
+    }
+
+    const leftPoint = left.node.id === pointTopmostId ? 1 : 0;
+    const rightPoint = right.node.id === pointTopmostId ? 1 : 0;
+    if (leftPoint !== rightPoint) {
+      return rightPoint - leftPoint;
+    }
+
+    return left.distanceFromFocus - right.distanceFromFocus
+      || right.screenArea - left.screenArea;
+  });
+
+  let usedPixels = candidates.reduce((sum, item) => sum + item.tiers[0].costPixels, 0);
+
+  for (const candidate of prioritized) {
+    if (candidate.idealIndex === 0) {
+      continue;
+    }
+    const baseCost = candidate.tiers[0].costPixels;
+    for (let tierIndex = candidate.idealIndex; tierIndex >= 1; tierIndex -= 1) {
+      const delta = candidate.tiers[tierIndex].costPixels - baseCost;
+      if (usedPixels + delta <= normalizedBudget) {
+        candidate.assignedIndex = tierIndex;
+        usedPixels += delta;
+        break;
+      }
     }
   }
 
-  const zoom = Math.max(0.01, viewport.zoom);
-  const viewportCenterX = (-viewport.x + viewportSize.width / 2) / zoom;
-  const viewportCenterY = (-viewport.y + viewportSize.height / 2) / zoom;
-
-  return candidates.reduce((closest, node) => {
-    const closestCenter = getNodeCenter(closest, nodesById);
-    const nodeCenter = getNodeCenter(node, nodesById);
-    const closestDistance = Math.hypot(
-      closestCenter.x - viewportCenterX,
-      closestCenter.y - viewportCenterY
-    );
-    const nodeDistance = Math.hypot(
-      nodeCenter.x - viewportCenterX,
-      nodeCenter.y - viewportCenterY
-    );
-    return nodeDistance < closestDistance ? node : closest;
-  }).id;
+  const result: Record<string, string> = {};
+  for (const candidate of candidates) {
+    result[candidate.node.id] = candidate.tiers[candidate.assignedIndex].url;
+  }
+  return result;
 }
