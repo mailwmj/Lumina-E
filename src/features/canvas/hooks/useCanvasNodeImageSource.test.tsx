@@ -175,4 +175,63 @@ describe('useCanvasNodeImageSource', () => {
 
     expect(latest).toBe('https://example.invalid/preview.jpg');
   });
+
+  it('replaces the displayed image when imageUrl changes in place and the stored tiers go stale', async () => {
+    // Remove-background writes imageUrl/preview/reference to the cutout while the
+    // node still carries the displayTiers of the old source.
+    renderHook({
+      nodeId: 'n1',
+      imageUrl: 'https://example.invalid/orig.jpg',
+      previewImageUrl: 'https://example.invalid/orig.jpg',
+      referenceImageUrl: 'https://example.invalid/orig.jpg',
+      displayTiers: TIERS,
+    });
+    act(() => {
+      useCanvasImageQualityStore.getState().setDisplayUrls({ n1: 'https://example.invalid/orig.jpg' });
+    });
+    await act(async () => {
+      decodeJobs[0].resolve();
+      await Promise.resolve();
+    });
+    expect(latest).toBe('https://example.invalid/orig.jpg');
+
+    const cutout = 'https://example.invalid/cutout.png';
+    renderHook({
+      nodeId: 'n1',
+      imageUrl: cutout,
+      previewImageUrl: cutout,
+      referenceImageUrl: cutout,
+      displayTiers: TIERS,
+    });
+
+    // The stale ladder is ignored (source !== imageUrl) and the old image stays
+    // only until the cutout finishes decoding.
+    expect(latest).toBe('https://example.invalid/orig.jpg');
+    expect(decodeJobs).toHaveLength(2);
+    expect(decodeJobs[1].source).toBe(cutout);
+
+    await act(async () => {
+      decodeJobs[1].resolve();
+      await Promise.resolve();
+    });
+    expect(latest).toBe(cutout);
+  });
+
+  it('cancels the in-flight predecode when the node unmounts', () => {
+    renderHook({
+      nodeId: 'n1',
+      imageUrl: 'https://example.invalid/orig.jpg',
+      displayTiers: TIERS,
+    });
+
+    act(() => {
+      useCanvasImageQualityStore.getState().setDisplayUrls({ n1: 'https://example.invalid/orig.jpg' });
+    });
+    expect(decodeJobs).toHaveLength(1);
+
+    act(() => root.unmount());
+    expect(decodeJobs[0].cancel).toHaveBeenCalledTimes(1);
+    // afterEach unmounts again; give it a fresh root so it does not throw.
+    root = createRoot(document.createElement('div'));
+  });
 });
