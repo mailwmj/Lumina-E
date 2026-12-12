@@ -2,12 +2,14 @@ import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import { logger } from '@/lib/logger';
 
 import {
+  createImageDisplayTiers,
   createImagePreview,
   loadImage,
   prepareNodeImageBinary,
   persistImageSource,
   prepareNodeImageSource,
 } from '@/commands/image';
+import type { CanvasImageDisplayTiers } from '@/features/canvas/domain/canvasNodes';
 
 export function parseAspectRatio(value: string): number {
   const [width, height] = value.split(':').map((item) => Number(item));
@@ -600,6 +602,50 @@ export async function createNodeImagePreview(
   return {
     ...derivatives,
     aspectRatio: reduceAspectRatio(image.naturalWidth, image.naturalHeight),
+  };
+}
+
+export async function createNodeImageDisplayTiers(
+  source: {
+    imageUrl: string;
+    previewImageUrl?: string | null;
+    referenceImageUrl?: string | null;
+  },
+  projectId?: string
+): Promise<CanvasImageDisplayTiers | null> {
+  if (!isTauri()) {
+    return null;
+  }
+
+  const trimmedImageUrl = source.imageUrl.trim();
+  if (!trimmedImageUrl) {
+    return null;
+  }
+
+  const previewImageUrl = source.previewImageUrl?.trim();
+  const referenceImageUrl = source.referenceImageUrl?.trim();
+  const prepared = await createImageDisplayTiers(
+    trimmedImageUrl,
+    previewImageUrl && previewImageUrl !== trimmedImageUrl ? previewImageUrl : undefined,
+    projectId
+  );
+
+  return {
+    source: trimmedImageUrl,
+    tiers: [
+      ...prepared.tiers.map((tier) => ({
+        edge: tier.edge,
+        url: tier.path,
+        width: tier.width,
+        height: tier.height,
+      })),
+      {
+        edge: Math.max(prepared.topWidth, prepared.topHeight),
+        url: referenceImageUrl || trimmedImageUrl,
+        width: prepared.topWidth,
+        height: prepared.topHeight,
+      },
+    ],
   };
 }
 

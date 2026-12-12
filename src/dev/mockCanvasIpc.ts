@@ -128,6 +128,8 @@ mockIPC((cmd, payload) => {
     }
     case 'get_project_record':
       return projectRecord;
+    case 'create_image_display_tiers':
+      return { tiers: [], topWidth: 800, topHeight: 800 };
     default:
       return null;
   }

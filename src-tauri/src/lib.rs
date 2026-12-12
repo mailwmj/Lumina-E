@@ -12,6 +12,7 @@ use commands::ai as ai_commands;
 use commands::batch_image_crop;
 use commands::batch_image_composition;
 use commands::image;
+use commands::image_display_tiers;
 use commands::image_metadata;
 use commands::logging;
 use commands::project_state;
@@ -221,6 +222,7 @@ pub fn run() {
             image::prepare_node_image_source,
             image::prepare_node_image_binary,
             image::create_image_preview,
+            image_display_tiers::create_image_display_tiers,
             image::crop_image_source,
             image::merge_storyboard_images,
             image::read_storyboard_image_metadata,
