@@ -312,6 +312,7 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
     imageUrl: data.imageUrl,
     previewImageUrl: data.previewImageUrl,
     referenceImageUrl: data.referenceImageUrl,
+    displayTiers: data.displayTiers,
   });
   const imageSource = transientPreviewUrl ?? stableImageSource;
 

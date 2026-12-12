@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 
-import {
-  resolveCanvasImageRenderSource,
-} from '@/features/canvas/application/canvasImageRenderPolicy';
 import { createCanvasImageDecodeQueue } from '@/features/canvas/application/canvasImageDecodeQueue';
 import { useCanvasImageQualityStore } from '@/features/canvas/application/canvasImageQualityStore';
+import {
+  resolveCanvasImageTierLadder,
+} from '@/features/canvas/application/canvasImageRenderPolicy';
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
+import type { CanvasImageDisplayTiers } from '@/features/canvas/domain/canvasNodes';
 
 interface CanvasNodeImageSourceInput {
   nodeId: string;
-  imageUrl: string | null | undefined;
-  previewImageUrl: string | null | undefined;
-  referenceImageUrl: string | null | undefined;
+  imageUrl?: string | null;
+  previewImageUrl?: string | null;
+  referenceImageUrl?: string | null;
+  displayTiers?: CanvasImageDisplayTiers | null;
 }
 
 function preloadImage(source: string): Promise<void> {
@@ -35,112 +37,75 @@ export function useCanvasNodeImageSource({
   imageUrl,
   previewImageUrl,
   referenceImageUrl,
+  displayTiers,
 }: CanvasNodeImageSourceInput): string | null {
-  const isFocused = useCanvasImageQualityStore(
-    (state) => state.focusedNodeId === nodeId
+  const assignedUrl = useCanvasImageQualityStore(
+    (state) => state.displayUrlByNodeId[nodeId] ?? null
   );
-  const isOriginalRetained = useCanvasImageQualityStore(
-    (state) => state.retainedOriginalNodeIds.includes(nodeId)
+  const tiers = useMemo(
+    () => resolveCanvasImageTierLadder({
+      imageUrl,
+      previewImageUrl,
+      referenceImageUrl,
+      displayTiers,
+    }),
+    [displayTiers, imageUrl, previewImageUrl, referenceImageUrl]
   );
-  const isOriginalRequested = useCanvasImageQualityStore(
-    (state) => state.requestedOriginalNodeIds.includes(nodeId)
+  const lowestTierUrl = tiers[0]?.url ?? null;
+  const targetUrl = useMemo(() => {
+    if (assignedUrl && tiers.some((tier) => tier.url === assignedUrl)) {
+      return assignedUrl;
+    }
+    return lowestTierUrl;
+  }, [assignedUrl, lowestTierUrl, tiers]);
+
+  const lowestDisplaySource = useMemo(
+    () => (lowestTierUrl ? resolveImageDisplayUrl(lowestTierUrl) : null),
+    [lowestTierUrl]
   );
-  const retainOriginalNode = useCanvasImageQualityStore((state) => state.retainOriginalNode);
-  const detailImageUrl = referenceImageUrl || imageUrl;
-  const originalDisplaySource = useMemo(
-    () => detailImageUrl ? resolveImageDisplayUrl(detailImageUrl) : null,
-    [detailImageUrl]
+  const targetDisplaySource = useMemo(
+    () => (targetUrl ? resolveImageDisplayUrl(targetUrl) : null),
+    [targetUrl]
   );
-  const previewDisplaySource = useMemo(
-    () => previewImageUrl ? resolveImageDisplayUrl(previewImageUrl) : null,
-    [previewImageUrl]
-  );
-  // Nodes enter the canvas with their preview. A focused original is decoded
-  // before the source changes, rather than starting a large decode in render.
+
+  // Nodes start on their lowest tier and predecode any tier change before
+  // swapping src so large decodes stay off the render path.
   const [displaySource, setDisplaySource] = useState<string | null>(
-    () => previewDisplaySource ?? originalDisplaySource
-  );
-  const hasLoadedOriginal = Boolean(
-    originalDisplaySource && displaySource === originalDisplaySource
-  );
-  const shouldRequestOriginal = isFocused || isOriginalRequested;
-  const preferredSource = useMemo(() => resolveCanvasImageRenderSource({
-    nodeId,
-    imageUrl: detailImageUrl,
-    previewImageUrl,
-    focusedNodeId: isFocused && hasLoadedOriginal ? nodeId : null,
-    retainedOriginalNodeIds: isOriginalRetained && hasLoadedOriginal ? [nodeId] : [],
-    requestedOriginalNodeIds: isOriginalRequested && hasLoadedOriginal ? [nodeId] : [],
-  }), [
-    detailImageUrl,
-    hasLoadedOriginal,
-    isFocused,
-    isOriginalRetained,
-    isOriginalRequested,
-    nodeId,
-    previewImageUrl,
-  ]);
-  const preferredDisplaySource = useMemo(
-    () => preferredSource ? resolveImageDisplayUrl(preferredSource) : null,
-    [preferredSource]
+    () => lowestDisplaySource
   );
 
   useEffect(() => {
-    if (!preferredDisplaySource) {
+    if (!targetDisplaySource) {
       setDisplaySource(null);
       return;
     }
 
-    const shouldPreloadOriginal = (
-      shouldRequestOriginal
-      && !hasLoadedOriginal
-      && originalDisplaySource
-      && previewDisplaySource
-      && previewDisplaySource !== originalDisplaySource
-    );
-    if (!shouldPreloadOriginal) {
-      if (
-        isFocused
-        && hasLoadedOriginal
-        && previewDisplaySource
-        && previewDisplaySource !== originalDisplaySource
-        && preferredDisplaySource === originalDisplaySource
-      ) {
-        retainOriginalNode(nodeId);
-      }
-      setDisplaySource(preferredDisplaySource);
+    if (!displaySource) {
+      setDisplaySource(lowestDisplaySource ?? targetDisplaySource);
+      return;
+    }
+
+    if (displaySource === targetDisplaySource) {
       return;
     }
 
     let cancelled = false;
-    const task = imageDecodeQueue.enqueue(originalDisplaySource);
+    const task = imageDecodeQueue.enqueue(targetDisplaySource);
     void task.promise
       .then(() => {
         if (!cancelled) {
-          setDisplaySource(originalDisplaySource);
-          retainOriginalNode(nodeId);
+          setDisplaySource(targetDisplaySource);
         }
       })
       .catch(() => {
-        if (!cancelled) {
-          setDisplaySource(previewDisplaySource);
-        }
+        // Keep the currently displayed tier when predecoding the target fails.
       });
 
     return () => {
       cancelled = true;
       task.cancel();
     };
-  }, [
-    hasLoadedOriginal,
-    isFocused,
-    isOriginalRequested,
-    originalDisplaySource,
-    preferredDisplaySource,
-    previewDisplaySource,
-    retainOriginalNode,
-    shouldRequestOriginal,
-  ]);
+  }, [displaySource, lowestDisplaySource, targetDisplaySource]);
 
   return displaySource;
 }
