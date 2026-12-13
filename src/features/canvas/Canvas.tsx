@@ -24,6 +24,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type DragEvent as ReactDragEvent,
   type WheelEvent as ReactWheelEvent,
+  type SyntheticEvent,
 } from 'react';
 import {
   ReactFlow,
@@ -38,7 +39,9 @@ import {
   type Viewport,
 } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
+import { createLoadedImageLookup } from './ui/canvasImageLoadedPixels';
 import { CanvasEmptyState } from './CanvasEmptyState';
+import { isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import '@xyflow/react/dist/style.css';
 
@@ -62,6 +65,7 @@ import {
   resolveImageGenerationRecoveryState,
 } from '@/features/canvas/application/generationJobRecovery';
 import { showErrorDialog } from '@/features/canvas/application/errorDialog';
+import { getImageDimensions } from '@/features/canvas/application/imageDimensions';
 import { shouldSuppressKeyboardCommand } from '@/features/canvas/application/compositionInputState';
 import {
   snapDragEndPositionsToGrid,
@@ -132,6 +136,7 @@ const CONNECTION_LINE_STYLE: CSSProperties = {
 const MULTI_SELECTION_KEY_CODES = ['Shift', 'Control', 'Meta'];
 const REACT_FLOW_PRO_OPTIONS = { hideAttribution: true };
 const ZOOM_FOCUS_INTENT_MAX_AGE_MS = 500;
+const LEGACY_IMAGE_METADATA_BATCH_SIZE = 4;
 
 interface PendingConnectStart {
   nodeId: string;
@@ -315,6 +320,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const imageClipboardSession = useRef(new CanvasImageClipboardSession());
   const nodeContextMenuSequenceRef = useRef(0);
   const imageQualitySettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const imageQualityIntentRef = useRef<CanvasImageFocusIntent>({});
+  const pendingImageSizesRef = useRef(new Set<string>());
+  const legacyImagePixelsRef = useRef(new Map<string, number | null>());
+  const readingLegacySizesRef = useRef(false);
   const latestZoomFocusPointRef = useRef<{
     point: { x: number; y: number };
     timestamp: number;
@@ -458,6 +467,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     viewport?: Viewport,
     intent: CanvasImageFocusIntent = {}
   ) => {
+    imageQualityIntentRef.current = intent;
     if (imageQualitySettleTimerRef.current) {
       window.clearTimeout(imageQualitySettleTimerRef.current);
     }
@@ -475,6 +485,18 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       }
 
       const containerRect = container.getBoundingClientRect();
+      const pendingImageSizes = pendingImageSizesRef.current;
+      const legacyImagePixels = legacyImagePixelsRef.current;
+      pendingImageSizes.clear();
+      const loadedImagePixels = createLoadedImageLookup(container, legacyImagePixels, pendingImageSizes);
+      const sizesToRead = new Set<string>();
+      const requestLegacyTopSize = (url: string) => {
+        if (legacyImagePixels.has(url)) return false;
+        if (!readingLegacySizesRef.current && sizesToRead.size < LEGACY_IMAGE_METADATA_BATCH_SIZE) {
+          sizesToRead.add(url);
+        }
+        return true;
+      };
       setCanvasImageDisplayUrls(assignCanvasImageDisplayUrls({
         nodes: useCanvasStore.getState().nodes,
         viewport: viewport ?? reactFlowInstance.getViewport(),
@@ -485,15 +507,46 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         devicePixelRatio: window.devicePixelRatio,
         focusPoint: intent.focusPoint,
         preferredNodeId: intent.preferredNodeId,
+        loadedImagePixels,
+        requestLegacyTopSize: isTauri() ? requestLegacyTopSize : undefined,
       }));
+      if (sizesToRead.size === 0) return;
+
+      readingLegacySizesRef.current = true;
+      void Promise.all([...sizesToRead].map(async (url) => {
+        const dimensions = await getImageDimensions(url);
+        legacyImagePixels.set(url, dimensions ? dimensions.width * dimensions.height : null);
+      })).then(() => {
+        readingLegacySizesRef.current = false;
+        if (wrapperRef.current && imageQualitySettleTimerRef.current === null) {
+          scheduleCanvasImageFocus(undefined, imageQualityIntentRef.current);
+        }
+      });
     }, CANVAS_IMAGE_QUALITY_SETTLE_DELAY_MS);
   }, [reactFlowInstance, setCanvasImageDisplayUrls]);
+
+  useEffect(() => useCanvasImageQualityStore.subscribe((state, previous) => {
+    if (previous.isInteractionActive && !state.isInteractionActive) {
+      scheduleCanvasImageFocus(undefined, imageQualityIntentRef.current);
+    }
+  }), [scheduleCanvasImageFocus]);
+
+  const handleCanvasImageLoad = useCallback(({ target }: SyntheticEvent) => {
+    if (!(target instanceof HTMLImageElement) || !target.hasAttribute('data-viewer-src')) return;
+    const wasPending = pendingImageSizesRef.current.delete(target.getAttribute('src') ?? '');
+    if (wasPending && imageQualitySettleTimerRef.current === null) {
+      scheduleCanvasImageFocus(undefined, imageQualityIntentRef.current);
+    }
+  }, [scheduleCanvasImageFocus]);
 
   useEffect(() => {
     if (imageQualitySettleTimerRef.current) {
       window.clearTimeout(imageQualitySettleTimerRef.current);
       imageQualitySettleTimerRef.current = null;
     }
+    pendingImageSizesRef.current.clear();
+    legacyImagePixelsRef.current = new Map();
+    imageQualityIntentRef.current = {};
     setCanvasImageDisplayUrls({});
     resetInteractions();
   }, [currentProjectId, resetInteractions, setCanvasImageDisplayUrls]);
@@ -2445,6 +2498,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       className={`relative h-full w-full canvas-mode-${interactionMode} ${isSpacePanActive ? 'canvas-space-pan-active' : ''} ${hasMultiSelectionConnector ? 'canvas-multi-select-active' : ''}`}
       onPointerDownCapture={handleCanvasPointerDownCapture}
       onWheelCapture={handleCanvasWheelCapture}
+      onLoadCapture={handleCanvasImageLoad}
       onDrop={handleCanvasDrop}
       onDragOver={handleCanvasDragOver}
     >

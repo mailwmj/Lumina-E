@@ -158,4 +158,79 @@ describe('useCanvasImagePreviewBackfill', () => {
       'ready.png',
     ]);
   });
+
+  it('retries a transient tier failure after idle without delaying the next healthy job', async () => {
+    const tierData = (imageUrl: string) => ({
+      source: imageUrl,
+      tiers: [{ edge: 1024, url: `${imageUrl}.tier`, width: 1024, height: 1024 }],
+    });
+    createNodeImageDisplayTiers.mockRejectedValueOnce(new Error('decode failed'))
+      .mockImplementation(async ({ imageUrl }) => tierData(imageUrl));
+    useCanvasStore.setState({
+      nodes: ['first', 'next'].map((id) => imageNode(id, {
+        previewImageUrl: `${id}.preview`, referenceImageUrl: `${id}.reference`,
+      })),
+    });
+    act(() => root.render(<Harness />));
+    await act(async () => vi.advanceTimersByTimeAsync(700));
+    expect(useCanvasStore.getState().nodes.map((node) => node.data.displayTiers))
+      .toEqual([undefined, tierData('next.png')]);
+
+    act(() => useCanvasImageQualityStore.getState().setInteractionActive(true));
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(createNodeImageDisplayTiers).toHaveBeenCalledTimes(2);
+    act(() => useCanvasImageQualityStore.getState().setInteractionActive(false));
+    await act(async () => vi.advanceTimersByTimeAsync(700));
+    expect(useCanvasStore.getState().nodes[0].data.displayTiers).toEqual(tierData('first.png'));
+    expect(createNodeImageDisplayTiers).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops after three tier attempts with backoff, and a new source gets its own attempts', async () => {
+    createNodeImageDisplayTiers.mockRejectedValue(new Error('decode failed'));
+    useCanvasStore.setState({
+      nodes: [
+        imageNode('ready', {
+          previewImageUrl: 'ready.png.preview',
+          referenceImageUrl: 'ready.png.reference',
+        }),
+      ],
+    });
+
+    act(() => root.render(<Harness />));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(createNodeImageDisplayTiers).toHaveBeenCalledTimes(1);
+    expect(
+      (useCanvasStore.getState().nodes[0].data as { displayTiers?: unknown }).displayTiers
+    ).toBeUndefined();
+
+    await act(async () => vi.advanceTimersByTimeAsync(400));
+    expect(createNodeImageDisplayTiers).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1399));
+    expect(createNodeImageDisplayTiers).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(createNodeImageDisplayTiers).toHaveBeenCalledTimes(3);
+
+    act(() => useCanvasImageQualityStore.getState().setInteractionActive(true));
+    act(() => useCanvasImageQualityStore.getState().setInteractionActive(false));
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(createNodeImageDisplayTiers).toHaveBeenCalledTimes(3);
+
+    // Replacing the source changes the job key, so tiers are attempted again.
+    createNodeImageDisplayTiers.mockResolvedValue({
+      source: 'ready-replaced.png',
+      tiers: [{ edge: 1024, url: 'ready-replaced.png.tier', width: 1024, height: 1024 }],
+    });
+    act(() => {
+      useCanvasStore.getState().updateNodeDataWithoutHistory('ready', {
+        imageUrl: 'ready-replaced.png',
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(createNodeImageDisplayTiers).toHaveBeenCalledTimes(4);
+    expect(useCanvasStore.getState().nodes[0].data.displayTiers).toMatchObject({ source: 'ready-replaced.png' });
+  });
 });

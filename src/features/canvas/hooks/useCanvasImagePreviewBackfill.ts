@@ -24,6 +24,7 @@ import { logger } from '@/lib/logger';
 import { useCanvasStore } from '@/stores/canvasStore';
 
 const BACKFILL_IDLE_DELAY_MS = 700;
+const MAX_TIER_ATTEMPTS = 3;
 
 interface BackfillResult {
   preview?: { previewImageUrl: string; referenceImageUrl: string };
@@ -46,6 +47,8 @@ export function useCanvasImagePreviewBackfill({
   updateNodeDataWithoutHistory,
 }: UseCanvasImagePreviewBackfillInput): void {
   const completedJobKeysRef = useRef(new Set<string>());
+  const tierRetriesRef = useRef(new Map<string, { failures: number; readyAt: number }>());
+  const scheduleRef = useRef<((delayMs: number) => void) | null>(null);
   const pendingResultsRef = useRef(new Map<string, PendingBackfillResult>());
   const runningRef = useRef(false);
   const projectRunTokenRef = useRef(0);
@@ -57,6 +60,7 @@ export function useCanvasImagePreviewBackfill({
 
   useEffect(() => {
     completedJobKeysRef.current.clear();
+    tierRetriesRef.current.clear();
     pendingResultsRef.current.clear();
     projectRunTokenRef.current += 1;
     // A previous project can still be decoding in Tauri. Its token prevents it
@@ -85,9 +89,20 @@ export function useCanvasImagePreviewBackfill({
       const previewJob = collectCanvasImagePreviewJobs(nodes).find(
         (candidate) => !completedJobKeysRef.current.has(getCanvasImagePreviewJobKey(candidate))
       );
-      return previewJob ?? collectCanvasImageDisplayTiersJobs(nodes).find(
-        (candidate) => !completedJobKeysRef.current.has(getCanvasImageBackfillJobKey(candidate))
-      );
+      if (previewJob) return previewJob;
+
+      const now = performance.now();
+      let nextRetryAt = Infinity;
+      const tierJob = collectCanvasImageDisplayTiersJobs(nodes).find((candidate) => {
+        const key = getCanvasImageBackfillJobKey(candidate);
+        if (completedJobKeysRef.current.has(key)) return false;
+        const retry = tierRetriesRef.current.get(key);
+        if (!retry || retry.readyAt <= now) return true;
+        nextRetryAt = Math.min(nextRetryAt, retry.readyAt);
+        return false;
+      });
+      if (!tierJob && nextRetryAt < Infinity) scheduleRef.current?.(nextRetryAt - now);
+      return tierJob;
     };
 
     const runJob = async (job: CanvasImageBackfillJob): Promise<BackfillResult | null> => {
@@ -155,6 +170,7 @@ export function useCanvasImagePreviewBackfill({
             if (runToken !== projectRunTokenRef.current) {
               return;
             }
+            tierRetriesRef.current.delete(key);
             if (!result) {
               completedJobKeysRef.current.add(key);
               continue;
@@ -169,6 +185,13 @@ export function useCanvasImagePreviewBackfill({
             if (runToken !== projectRunTokenRef.current) {
               return;
             }
+            const failures = (tierRetriesRef.current.get(key)?.failures ?? 0) + 1;
+            if (job.kind === 'displayTiers' && failures < MAX_TIER_ATTEMPTS) {
+              const delay = BACKFILL_IDLE_DELAY_MS * 2 ** (failures - 1);
+              tierRetriesRef.current.set(key, { failures, readyAt: performance.now() + delay });
+              continue;
+            }
+            tierRetriesRef.current.delete(key);
             completedJobKeysRef.current.add(key);
             logger.warn('[canvas-image-preview] unable to backfill image data', {
               nodeId: job.nodeId,
@@ -184,7 +207,7 @@ export function useCanvasImagePreviewBackfill({
       }
     };
 
-    const schedule = () => {
+    const schedule = (delayMs: number) => {
       clearTimer();
       if (useCanvasImageQualityStore.getState().isInteractionActive) {
         return;
@@ -192,10 +215,11 @@ export function useCanvasImagePreviewBackfill({
       timer = window.setTimeout(() => {
         timer = null;
         void run();
-      }, BACKFILL_IDLE_DELAY_MS);
+      }, delayMs);
     };
 
-    schedule();
+    scheduleRef.current = schedule;
+    schedule(BACKFILL_IDLE_DELAY_MS);
 
     const unsubscribe = useCanvasImageQualityStore.subscribe((state, previousState) => {
       if (state.isInteractionActive === previousState.isInteractionActive) {
@@ -204,11 +228,12 @@ export function useCanvasImagePreviewBackfill({
       if (state.isInteractionActive) {
         clearTimer();
       } else {
-        schedule();
+        schedule(BACKFILL_IDLE_DELAY_MS);
       }
     });
 
     return () => {
+      scheduleRef.current = null;
       clearTimer();
       unsubscribe();
     };
