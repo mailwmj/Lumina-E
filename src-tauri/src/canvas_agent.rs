@@ -35,6 +35,7 @@ struct CanvasAgentProcess {
     config_path: Option<PathBuf>,
     config: Option<CanvasAgentConfig>,
     child: Option<Child>,
+    paused_for_update: bool,
     last_error: Option<String>,
 }
 
@@ -58,6 +59,7 @@ impl CanvasAgentProcess {
             config_path,
             config: None,
             child: None,
+            paused_for_update: false,
             last_error: binary_error.or(config_error),
         };
 
@@ -131,7 +133,9 @@ impl CanvasAgentProcess {
     }
 
     fn runtime_info(&mut self) -> CanvasAgentRuntimeInfo {
-        self.ensure_running();
+        if !self.paused_for_update {
+            self.ensure_running();
+        }
         let running = self
             .child
             .as_mut()
@@ -196,6 +200,16 @@ impl CanvasAgentManager {
         Self {
             process: Mutex::new(CanvasAgentProcess::new(app)),
         }
+    }
+
+    pub fn stop(&self) {
+        let mut process = self.process.lock().unwrap();
+        process.paused_for_update = true;
+        process.stop();
+    }
+
+    pub(crate) fn resume_after_failed_update(&self) {
+        self.process.lock().unwrap().paused_for_update = false;
     }
 
     pub fn startup_error(&self) -> Option<String> {
@@ -396,6 +410,29 @@ fn quote_command_argument(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_poll_cannot_restart_a_sidecar_paused_for_update() {
+        let missing_binary = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let manager = CanvasAgentManager {
+            process: Mutex::new(CanvasAgentProcess {
+                binary_path: Some(missing_binary.clone()),
+                config_path: Some(missing_binary.with_extension("json")),
+                config: Some(CanvasAgentConfig {
+                    url: CANVAS_AGENT_URL.into(),
+                    token: String::new(),
+                    origins: vec![],
+                }),
+                child: None,
+                paused_for_update: false,
+                last_error: None,
+            }),
+        };
+        manager.stop();
+        assert!(manager.runtime_info().error.is_none());
+        manager.resume_after_failed_update();
+        assert!(manager.runtime_info().error.unwrap().contains("executable is missing"));
+    }
 
     #[test]
     fn rejects_non_loopback_config() {

@@ -19,6 +19,10 @@ import { useThemeStore } from './stores/themeStore';
 import { flushAllPendingPersists, useProjectStore } from './stores/projectStore';
 import { useSettingsStore } from './stores/settingsStore';
 import { logger } from '@/lib/logger';
+import { AppUpdateNotice } from '@/features/app-update/AppUpdateNotice';
+import type { UpdateSettings } from '@/features/app-update/AppUpdateSettings';
+import { useAppUpdate } from '@/features/app-update/useAppUpdate';
+import { useCanvasStore } from '@/stores/canvasStore';
 import { flushCanvasPersist } from '@/features/canvas/application/canvasPersistFlush';
 import { flushAgentThreadPersists } from '@/features/agent/application/agentThreadService';
 import { createWindowCloseHandler } from '@/application/windowClose';
@@ -36,7 +40,21 @@ import {
   normalizeAccentColor,
 } from './features/settings/application/accentColor';
 
-function App() {
+async function flushBeforeExit() {
+  flushCanvasPersist();
+  const results = await Promise.all([flushAllPendingPersists(), flushAgentThreadPersists()]);
+  return results.every(Boolean);
+}
+
+function DesktopApp() {
+  const update = useAppUpdate({
+    flush: flushBeforeExit,
+    activeNodes: () => useProjectStore.getState().currentProjectId === null ? [] : useCanvasStore.getState().nodes,
+  });
+  return <><AppShell appUpdate={update} /><AppUpdateNotice update={update} /></>;
+}
+
+function AppShell({ appUpdate }: { appUpdate?: UpdateSettings }) {
   const { t } = useTranslation();
   useLogPanelHotkey();
   const { theme } = useThemeStore();
@@ -127,11 +145,7 @@ function App() {
     let unlisten: (() => void) | undefined;
     const appWindow = getCurrentWindow();
     void appWindow.onCloseRequested(createWindowCloseHandler({
-      flush: async () => {
-        flushCanvasPersist();
-        const results = await Promise.all([flushAllPendingPersists(), flushAgentThreadPersists()]);
-        return results.every(Boolean);
-      },
+      flush: flushBeforeExit,
       destroy: () => appWindow.destroy(),
       beforeClose: () => beforeWindowCloseRef.current?.() ?? true,
       onFlushFailure: () => logger.error('Window is closing after project persistence failed'),
@@ -261,6 +275,7 @@ function App() {
           isOpen={showSettings}
           onClose={() => setShowSettings(false)}
           initialCategory={settingsTarget.category}
+          appUpdate={appUpdate}
         />
         <GlobalErrorDialog
           isOpen={Boolean(globalError)}
@@ -276,4 +291,6 @@ function App() {
   );
 }
 
-export default App;
+export default function App() {
+  return isTauri() ? <DesktopApp /> : <AppShell />;
+}

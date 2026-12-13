@@ -131,6 +131,31 @@
     "title": "Lumina",
     "subtitle": "AI Creative Workbench"
   },
+  "appUpdate": {
+    "currentVersion": "Current version {{version}}",
+    "versionUnavailable": "Could not read the current version",
+    "check": "Check for updates",
+    "checking": "Checking…",
+    "upToDate": "Up to date",
+    "available": "Version {{version}} available",
+    "releaseNotes": "Release notes",
+    "download": "Download",
+    "later": "Later",
+    "retry": "Retry",
+    "downloading": "Downloading",
+    "ready": "Version {{version}} downloaded",
+    "restart": "Restart to update",
+    "installing": "Installing",
+    "confirmTitle": "Generation in progress",
+    "confirmBody": "Restarting will interrupt the current generation.",
+    "error": {
+      "update_network": "Could not get the update. Check your network connection.",
+      "update_signature": "The update signature could not be verified.",
+      "update_not_available": "No update is available to download.",
+      "update_not_ready": "The update has not finished downloading.",
+      "update_install_failed": "Could not install the update."
+    }
+  },
   "common": {
     "save": "Save",
     "cancel": "Cancel",

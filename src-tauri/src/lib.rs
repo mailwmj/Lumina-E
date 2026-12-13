@@ -19,6 +19,7 @@ use commands::project_state;
 use commands::relay;
 use commands::system;
 use commands::text as text_commands;
+use commands::updater;
 use tauri::{Emitter, Manager};
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer};
@@ -62,6 +63,7 @@ pub(crate) fn upstream_transport_log_filter() -> tracing_subscriber::filter::Tar
             ("rustls", LevelFilter::OFF),
             ("native_tls", LevelFilter::OFF),
             ("tokio_native_tls", LevelFilter::OFF),
+            ("tauri_plugin_updater", LevelFilter::OFF),
         ])
 }
 
@@ -214,8 +216,13 @@ pub fn run() {
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::AppUpdateState::default())
         .invoke_handler(tauri::generate_handler![
             frontend_ready,
+            updater::check_app_update,
+            updater::download_app_update,
+            updater::install_app_update_and_restart,
             canvas_agent::get_canvas_agent_runtime,
             image::split_image,
             image::split_image_source,
@@ -314,6 +321,12 @@ mod logging_tests {
         assert_eq!(LOG_FILE_NAME, "lumina.log");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn suppresses_updater_warning_logs() {
+        assert!(!upstream_transport_log_filter()
+            .would_enable("tauri_plugin_updater::updater", &tracing::Level::WARN));
     }
 
     #[test]

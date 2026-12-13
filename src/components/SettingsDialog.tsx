@@ -13,12 +13,14 @@ import { FilesSettings } from '@/features/settings/FilesSettings';
 import { GenerationSettings } from '@/features/settings/GenerationSettings';
 import type { SettingsCategory } from '@/features/settings/settingsEvents';
 import { SettingsOverview } from '@/features/settings/SettingsOverview';
+import type { UpdateSettings } from '@/features/app-update/AppUpdateSettings';
 import { useSettingsStore } from '@/stores/settingsStore';
 
 interface SettingsDialogProps {
   isOpen: boolean;
   onClose: () => void;
   initialCategory?: SettingsCategory;
+  appUpdate?: UpdateSettings;
 }
 
 // Grouped by task; `null` draws a divider.
@@ -39,6 +41,7 @@ export function SettingsDialog({
   isOpen,
   onClose,
   initialCategory = 'overview',
+  appUpdate,
 }: SettingsDialogProps) {
   const { t } = useTranslation();
   const externalAgentConnection = useSettingsStore((state) => state.externalAgentConnection);
@@ -118,6 +121,7 @@ export function SettingsDialog({
               {activeCategory === 'overview' && (
                 <div className="py-5">
                   <SettingsOverview
+                    appUpdate={appUpdate}
                     onNavigate={(target) => {
                       setActiveCategory(target.kind);
                     }}
