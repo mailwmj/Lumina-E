@@ -12,6 +12,7 @@
 
 ## 最近完成
 
+- **G2 自动更新（进行中，方案 `docs/plans/2026-12-13-auto-update.md`）**：G2a 发布链路合入 `9b3e53a`（pi DeepSeek APPROVE `b785fa6`，16 项探针 + verify 976 用例）；tranapi G2c `/updates/` nginx 合入 `fb2161d`（未部署）；G2b 客户端实现中。**G2b 合入前不得打 tag**（构建需 `plugins.updater.pubkey`）；首发前需 `gh secret set` 与 VPS 部署（待用户同意）。
 - **G-1c 透明背景（客户端）**：目录 `image.options.supports_transparent_background`（缺省关闭）配合路由 `request_profile.background`（缺省/`omit` 不发）；关闭不改上游请求，PNG alpha 保留至缩略预览与显示档。Gemini 对每张参考图发 `BASE_IMAGE`，多参考图只验请求形状、未在真实上游验证。
 - **画布图片多档分辨率 L9（2026-12-12，已合入 main，未发版）** → 方案 `docs/plans/2026-12-12-canvas-image-tiers.md`。L9a（pi DeepSeek）Rust 生成 512/1024/2048 档（`image_display_tiers.rs`），后台补齐写 `displayTiers`；L9b（Neon）按屏幕所需像素选档 + 32MP 解码预算分配，替换「最多 1 张原图 / 可见比例 25%」；L9c（pi DeepSeek）PASS：全局 60 张 RSS 313 MiB（旧路径 919）、同屏 3 张 3/3 为 2048 档、zoom 5 溢出视口仍顶档，L7 缩放 / L8 平移不退化；WebKit 未测（本机缺库）。
 - **画布平移提速 L8（v0.2.70 已发布：Actions run 48207967229 由 tag 推送触发，macOS universal dmg + Windows x64 安装包）** → 合并 `d8ec59f`（`card/L8b-canvas-pan-perf`，含 L8a bench 与 PAN 场景）：网格层预乘透明度并去掉冗余层叠上下文（`.react-flow__renderer` `z-index:auto`）、纯平移松手不再重设网格样式、`pane.dragging` 期间禁用句柄过渡；`src/` 非测试改动 28 行，方案与验收数据见 `docs/plans/2026-12-08-canvas-pan-perf.md`。L8c 独立复测结论 **BLOCK**（WebKit F1 选中态 p50 36→29ms 未达 22ms、掉帧 240→240 未达 ≤120；p95 139→38ms 达标；Chromium zoom in-settle +0.2ms 越 +10% 但不可感），外观 0 像素差、行为全一致，用户决定按「现在就发版」发布并把未达标项转下方建议。
@@ -27,6 +28,7 @@
 
 ## 携带的建议（下一张碰到同区域的卡处理）
 
+- G2a 建议（DeepSeek 评审 `b785fa6`）：`build.yml` macOS DMG 名改为硬编码断言 `Lumina_${V}_universal.dmg`，首次 tag run 确认；`action-gh-release` v1→v2 首次 run 观察；新测试临时目录建在仓库根（`publishUpdate.test.mjs:38`、`updateManifest.test.mjs:48`），应改 `os.tmpdir()`；`versionFromTag` 拒绝预发布 tag，将来发预发布需同步；`latest.json` notes 只取 `docs/releases/<tag>.md`，与 dispatch `release_notes` 可能分叉。
 > 服务端控制面 `tranapi` 的待办与建议已独立维护于关联仓库 `../tranapi/docs/agents/tracker.md`；涉及接口契约或跨端联调时须双向核对。
 
 ### Lumina-E
