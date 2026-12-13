@@ -117,8 +117,8 @@ describe('Canvas image quality settle ordering', () => {
 
   afterEach(() => {
     unsubscribe();
-    useCanvasImageQualityStore.setState({ setDisplayUrls: originalSetDisplayUrls });
     act(() => root.unmount());
+    useCanvasImageQualityStore.setState({ setDisplayUrls: originalSetDisplayUrls });
     container.remove();
     useCanvasImageQualityStore.setState({ isInteractionActive: false, displayUrlByNodeId: {} });
     useProjectStore.setState({ currentProjectId: null, currentProject: null });

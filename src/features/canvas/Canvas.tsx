@@ -39,7 +39,9 @@ import {
   type Viewport,
 } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
+import { createLoadedImageLookup } from './ui/canvasImageLoadedPixels';
 import { CanvasEmptyState } from './CanvasEmptyState';
+import { isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import '@xyflow/react/dist/style.css';
 
@@ -57,13 +59,13 @@ import {
 import {
   CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
   prepareNodeImageFromFile,
-  resolveImageDisplayUrl,
 } from '@/features/canvas/application/imageData';
 import {
   resolveGenerationPollDelay,
   resolveImageGenerationRecoveryState,
 } from '@/features/canvas/application/generationJobRecovery';
 import { showErrorDialog } from '@/features/canvas/application/errorDialog';
+import { getImageDimensions } from '@/features/canvas/application/imageDimensions';
 import { shouldSuppressKeyboardCommand } from '@/features/canvas/application/compositionInputState';
 import {
   snapDragEndPositionsToGrid,
@@ -134,6 +136,7 @@ const CONNECTION_LINE_STYLE: CSSProperties = {
 const MULTI_SELECTION_KEY_CODES = ['Shift', 'Control', 'Meta'];
 const REACT_FLOW_PRO_OPTIONS = { hideAttribution: true };
 const ZOOM_FOCUS_INTENT_MAX_AGE_MS = 500;
+const LEGACY_IMAGE_METADATA_BATCH_SIZE = 4;
 
 interface PendingConnectStart {
   nodeId: string;
@@ -319,6 +322,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const imageQualitySettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const imageQualityIntentRef = useRef<CanvasImageFocusIntent>({});
   const pendingImageSizesRef = useRef(new Set<string>());
+  const legacyImagePixelsRef = useRef(new Map<string, number | null>());
+  const readingLegacySizesRef = useRef(false);
   const latestZoomFocusPointRef = useRef<{
     point: { x: number; y: number };
     timestamp: number;
@@ -481,22 +486,16 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
       const containerRect = container.getBoundingClientRect();
       const pendingImageSizes = pendingImageSizesRef.current;
+      const legacyImagePixels = legacyImagePixelsRef.current;
       pendingImageSizes.clear();
-      let pixelsBySrc: Map<string, number> | undefined;
-      const loadedImagePixels = (url: string) => {
-        if (!pixelsBySrc) {
-          pixelsBySrc = new Map();
-          for (const image of container.querySelectorAll<HTMLImageElement>('.react-flow__node img[data-viewer-src]')) {
-            const src = image.getAttribute('src');
-            if (src && image.complete && image.naturalWidth > 0 && image.naturalHeight > 0) {
-              pixelsBySrc.set(src, image.naturalWidth * image.naturalHeight);
-            }
-          }
+      const loadedImagePixels = createLoadedImageLookup(container, legacyImagePixels, pendingImageSizes);
+      const sizesToRead = new Set<string>();
+      const requestLegacyTopSize = (url: string) => {
+        if (legacyImagePixels.has(url)) return false;
+        if (!readingLegacySizesRef.current && sizesToRead.size < LEGACY_IMAGE_METADATA_BATCH_SIZE) {
+          sizesToRead.add(url);
         }
-        const src = resolveImageDisplayUrl(url);
-        const pixels = pixelsBySrc.get(src);
-        if (pixels === undefined) pendingImageSizes.add(src);
-        return pixels;
+        return true;
       };
       setCanvasImageDisplayUrls(assignCanvasImageDisplayUrls({
         nodes: useCanvasStore.getState().nodes,
@@ -509,7 +508,20 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         focusPoint: intent.focusPoint,
         preferredNodeId: intent.preferredNodeId,
         loadedImagePixels,
+        requestLegacyTopSize: isTauri() ? requestLegacyTopSize : undefined,
       }));
+      if (sizesToRead.size === 0) return;
+
+      readingLegacySizesRef.current = true;
+      void Promise.all([...sizesToRead].map(async (url) => {
+        const dimensions = await getImageDimensions(url);
+        legacyImagePixels.set(url, dimensions ? dimensions.width * dimensions.height : null);
+      })).then(() => {
+        readingLegacySizesRef.current = false;
+        if (wrapperRef.current && imageQualitySettleTimerRef.current === null) {
+          scheduleCanvasImageFocus(undefined, imageQualityIntentRef.current);
+        }
+      });
     }, CANVAS_IMAGE_QUALITY_SETTLE_DELAY_MS);
   }, [reactFlowInstance, setCanvasImageDisplayUrls]);
 
@@ -533,6 +545,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       imageQualitySettleTimerRef.current = null;
     }
     pendingImageSizesRef.current.clear();
+    legacyImagePixelsRef.current = new Map();
     imageQualityIntentRef.current = {};
     setCanvasImageDisplayUrls({});
     resetInteractions();

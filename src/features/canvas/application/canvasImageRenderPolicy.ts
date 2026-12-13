@@ -40,6 +40,8 @@ export interface CanvasImageDisplayAssignmentInput {
   /** Node directly resized by the user; takes top upgrade priority. */
   preferredNodeId?: string | null;
   loadedImagePixels?: (url: string) => number | undefined;
+  /** Returns true while a legacy top size is pending, false if the estimate should be used. */
+  requestLegacyTopSize?: (url: string) => boolean;
   budgetPixels?: number;
 }
 
@@ -276,6 +278,7 @@ export function assignCanvasImageDisplayUrls({
   focusPoint = null,
   preferredNodeId = null,
   loadedImagePixels,
+  requestLegacyTopSize,
   budgetPixels = CANVAS_IMAGE_DECODE_BUDGET_PIXELS,
 }: CanvasImageDisplayAssignmentInput): Record<string, string> {
   if (viewportSize.width <= 0 || viewportSize.height <= 0) {
@@ -366,17 +369,24 @@ export function assignCanvasImageDisplayUrls({
       || right.screenArea - left.screenArea;
   });
 
-  const tierCost = (tier: CanvasImageResolvedTier) =>
-    (tier.edge === null ? loadedImagePixels?.(tier.url) : undefined) ?? tier.costPixels;
-  let usedPixels = candidates.reduce((sum, { tiers }) => sum + tierCost(tiers[0]), 0);
+  const measuredCost = (tier: CanvasImageResolvedTier) =>
+    tier.edge === null ? loadedImagePixels?.(tier.url) : undefined;
+  const baseCost = (tier: CanvasImageResolvedTier) => measuredCost(tier) ?? tier.costPixels;
+  let usedPixels = candidates.reduce((sum, { tiers }) => sum + baseCost(tiers[0]), 0);
 
   for (const candidate of prioritized) {
     if (candidate.idealIndex === 0) {
       continue;
     }
-    const baseCost = tierCost(candidate.tiers[0]);
+    const base = baseCost(candidate.tiers[0]);
     for (let tierIndex = candidate.idealIndex; tierIndex >= 1; tierIndex -= 1) {
-      const delta = tierCost(candidate.tiers[tierIndex]) - baseCost;
+      const tier = candidate.tiers[tierIndex];
+      const measured = measuredCost(tier);
+      if (measured === undefined && tier.edge === null
+        && usedPixels - base < normalizedBudget && requestLegacyTopSize?.(tier.url)) {
+        continue;
+      }
+      const delta = (measured ?? tier.costPixels) - base;
       if (usedPixels + delta <= normalizedBudget) {
         candidate.assignedIndex = tierIndex;
         usedPixels += delta;

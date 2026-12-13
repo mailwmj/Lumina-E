@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
+import { createLoadedImageLookup } from './canvasImageLoadedPixels';
 import { CanvasNodeImage } from './CanvasNodeImage';
 
 // A Tauri-like asset protocol: the same input path always produces the same URL,
@@ -16,22 +17,8 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 const LEGACY_TOP_URL = 'file:///Users/user/项目/生成 图.png';
 
-/**
- * Mirrors the DOM scan in Canvas.tsx `loadedImagePixels`: it reads the `src`
- * attribute of every node image that carries `data-viewer-src` and looks the
- * request up by the *resolved* tier URL.
- */
-function loadedPixelsFromDom(container: ParentNode, url: string): number | undefined {
-  const pixelsBySrc = new Map<string, number>();
-  for (const image of container.querySelectorAll<HTMLImageElement>(
-    '.react-flow__node img[data-viewer-src]'
-  )) {
-    const src = image.getAttribute('src');
-    if (src && image.complete && image.naturalWidth > 0 && image.naturalHeight > 0) {
-      pixelsBySrc.set(src, image.naturalWidth * image.naturalHeight);
-    }
-  }
-  return pixelsBySrc.get(resolveImageDisplayUrl(url));
+function loadedPixelsFromDom(container: ParentNode, url: string) {
+  return createLoadedImageLookup(container, new Map(), new Set())(url);
 }
 
 describe('legacy tier budget reads the displayed image size through the DOM', () => {

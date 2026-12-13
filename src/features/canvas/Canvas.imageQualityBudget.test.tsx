@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { ReactFlowProvider } from '@xyflow/react';
-import { act } from 'react';
+import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
+import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,21 +17,24 @@ import { CANVAS_NODE_TYPES, type CanvasNode } from './domain/canvasNodes';
 vi.mock('./ui/tool-editors/AnnotateToolEditor', () => ({ AnnotateToolEditor: () => null }));
 
 const SETTLE_MS = CANVAS_IMAGE_QUALITY_SETTLE_DELAY_MS;
-const SETTLE_CYCLES = 30;
 const FOCUS = 'file:///focus.png';
 const FOCUS_PREVIEW = 'file:///focus-preview.png';
 
-function focusNode(): CanvasNode {
+function getFocusAssignment() {
+  return useCanvasImageQualityStore.getState().displayUrlByNodeId.focus;
+}
+
+function focusNode(topUrl: string): CanvasNode {
   return {
     id: 'focus',
     type: CANVAS_NODE_TYPES.exportImage,
     position: { x: 0, y: 0 },
-    width: 1400,
-    height: 1400,
+    width: 700,
+    height: 700,
     data: {
       imageUrl: FOCUS,
       previewImageUrl: FOCUS_PREVIEW,
-      referenceImageUrl: FOCUS,
+      referenceImageUrl: topUrl,
       displayTiers: null,
       aspectRatio: '1:1',
     },
@@ -45,9 +48,9 @@ function neighbors(): CanvasNode[] {
     return {
       id: `neighbor-${index}`,
       type: CANVAS_NODE_TYPES.exportImage,
-      position: { x: 1450, y: index * 300 },
-      width: 280,
-      height: 280,
+      position: { x: 735, y: index * 150 },
+      width: 140,
+      height: 140,
       data: {
         imageUrl: url,
         previewImageUrl: url,
@@ -59,30 +62,35 @@ function neighbors(): CanvasNode[] {
   });
 }
 
-describe('Canvas legacy budget after the second round', () => {
+describe('Canvas legacy first-zoom budget', () => {
   let root: Root;
   let container: HTMLDivElement;
+  let zoomTo: ReturnType<typeof useReactFlow>['zoomTo'];
+  const invoke = vi.fn<(command: string, args: { source: string }) => Promise<unknown>>();
+  const convertFileSrc = (path: string) => `asset://localhost/${encodeURIComponent(path)}`;
 
-  function renderCanvas(nodes: CanvasNode[]) {
+  function ZoomControl() {
+    const flow = useReactFlow();
+    useEffect(() => { zoomTo = flow.zoomTo; }, [flow]);
+    return null;
+  }
+
+  function renderCanvas(neighborCount: number, topUrl: string) {
+    const visibleNeighbors = neighbors().slice(0, neighborCount);
     act(() => {
-      useCanvasStore.setState({ nodes, edges: [] });
-      root.render(<ReactFlowProvider><Canvas /></ReactFlowProvider>);
+      useCanvasStore.setState({ nodes: [focusNode(topUrl), ...visibleNeighbors], edges: [] });
+      root.render(<ReactFlowProvider><Canvas /><ZoomControl /></ReactFlowProvider>);
     });
     const wrapper = container.querySelector<HTMLElement>('.canvas-mode-select, .canvas-mode-pan')!;
     wrapper.getBoundingClientRect = () => new DOMRect(0, 0, 2000, 1400);
-  }
-
-  function imageFor(url: string): HTMLImageElement {
-    return container.querySelector<HTMLImageElement>(`img[data-viewer-src="${url}"]`)!;
-  }
-
-  function markLoaded(image: HTMLImageElement, src: string, edge: number) {
-    if (image.getAttribute('src') !== src) image.setAttribute('src', src);
-    Object.defineProperties(image, {
-      complete: { configurable: true, value: true },
-      naturalWidth: { configurable: true, value: edge },
-      naturalHeight: { configurable: true, value: edge },
-    });
+    for (const node of visibleNeighbors) {
+      const src = convertFileSrc(new URL(node.data.imageUrl as string).pathname);
+      const img = container.querySelector<HTMLImageElement>(`img[data-viewer-src="${src}"]`)!;
+      img.setAttribute('src', src);
+      Object.defineProperties(img, {
+        complete: { value: true }, naturalWidth: { value: 2048 }, naturalHeight: { value: 2048 },
+      });
+    }
   }
 
   async function settle() {
@@ -92,6 +100,9 @@ describe('Canvas legacy budget after the second round', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('isTauri', true);
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke, convertFileSrc });
+    invoke.mockReset();
     useCanvasImageQualityStore.setState({ isInteractionActive: false, displayUrlByNodeId: {} });
     container = document.createElement('div');
     document.body.append(container);
@@ -106,46 +117,57 @@ describe('Canvas legacy budget after the second round', () => {
     vi.unstubAllGlobals();
   });
 
-  it('keeps the preview while the focus top tier has never been loaded', async () => {
-    const nodes = [focusNode(), ...neighbors()];
-    renderCanvas(nodes);
-    for (let index = 0; index < 4; index += 1) {
-      markLoaded(imageFor(`file:///neighbor-${index}.png`), `file:///neighbor-${index}.png`, 2048);
-    }
-
-    await settle();
-    // 1.05 MP (focus preview) + 16.8 MP (measured neighbours) + 16 MP top estimate > 32 MP.
-    expect(CANVAS_IMAGE_DECODE_BUDGET_PIXELS).toBe(32_000_000);
-    expect(useCanvasImageQualityStore.getState().displayUrlByNodeId.focus).toBe(FOCUS_PREVIEW);
-
-    // The focus top tier is never displayed, so no load event can ever measure it:
-    // repeated settles keep the same conservative estimate.
-    for (let cycle = 0; cycle < SETTLE_CYCLES; cycle += 1) {
+  it.each([
+    { neighborCount: 4, edge: 3000, fits: true },
+    { neighborCount: 4, edge: 4096, fits: false },
+    { neighborCount: 3, edge: 4600, fits: false },
+  ])('budgets a never-loaded $edge px top tier on first zoom next to $neighborCount neighbours',
+    async ({ neighborCount, edge, fits }) => {
+      const topUrl = `file:///focus-reference-${edge}.png`;
+      const expected = fits ? topUrl : FOCUS_PREVIEW;
+      let finishProbe!: (dimensions: { width: number; height: number }) => void;
+      invoke.mockImplementation(() => new Promise((resolve) => { finishProbe = resolve; }));
+      renderCanvas(neighborCount, topUrl);
       await settle();
-    }
-    expect(useCanvasImageQualityStore.getState().displayUrlByNodeId.focus).toBe(FOCUS_PREVIEW);
-  });
+      expect(getFocusAssignment()).toBe(FOCUS_PREVIEW);
+      expect(invoke).not.toHaveBeenCalled();
 
-  it('upgrades and stays upgraded once the focus top tier is already loaded', async () => {
-    renderCanvas([focusNode(), ...neighbors()]);
-    for (let index = 0; index < 4; index += 1) {
-      markLoaded(imageFor(`file:///neighbor-${index}.png`), `file:///neighbor-${index}.png`, 2048);
-    }
-    await settle();
-    expect(useCanvasImageQualityStore.getState().displayUrlByNodeId.focus).toBe(FOCUS_PREVIEW);
+      await act(async () => { await zoomTo(2); });
+      await settle();
+      // No top-tier img was loaded or seeded. Keep the preview while the header is read.
+      expect(getFocusAssignment()).toBe(FOCUS_PREVIEW);
+      expect(invoke).toHaveBeenCalledExactlyOnceWith('read_image_dimensions', { source: topUrl }, undefined);
+      await act(async () => { finishProbe({ width: edge, height: edge }); });
+      await settle();
+      expect(CANVAS_IMAGE_DECODE_BUDGET_PIXELS).toBe(32_000_000);
+      expect(getFocusAssignment()).toBe(expected);
 
-    // A previously decoded original (earlier zoom or viewer) measures 3000² = 9 MP.
-    const focusImage = imageFor(FOCUS);
-    await act(async () => {
-      markLoaded(focusImage, FOCUS, 3000);
-      focusImage.dispatchEvent(new Event('load'));
-      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      await act(async () => {
+        useCanvasImageQualityStore.getState().setInteractionActive(true);
+        useCanvasImageQualityStore.getState().setInteractionActive(false);
+      });
+      await settle();
+      expect(getFocusAssignment()).toBe(expected);
+      expect(invoke).toHaveBeenCalledTimes(1);
     });
-    expect(useCanvasImageQualityStore.getState().displayUrlByNodeId.focus).toBe(FOCUS);
 
-    for (let cycle = 0; cycle < SETTLE_CYCLES; cycle += 1) {
-      await settle();
-    }
-    expect(useCanvasImageQualityStore.getState().displayUrlByNodeId.focus).toBe(FOCUS);
+  it.each([
+    { topUrl: 'file:///focus-unreadable.png', neighborCount: 3, metadataCalls: 1 },
+    { topUrl: 'file:///focus-unreadable-crowded.png', neighborCount: 4, metadataCalls: 1 },
+    { topUrl: 'https://example.invalid/focus.png', neighborCount: 3, metadataCalls: 0 },
+    { topUrl: 'data:image/png;base64,AA==', neighborCount: 3, metadataCalls: 0 },
+    { topUrl: 'blob:focus', neighborCount: 3, metadataCalls: 0 },
+  ])('uses the normal budget when metadata is unavailable for $topUrl', async ({ topUrl, neighborCount, metadataCalls }) => {
+    invoke.mockRejectedValue(new Error('Cannot read image header'));
+    renderCanvas(neighborCount, topUrl);
+    await settle();
+    expect(getFocusAssignment()).toBe(FOCUS_PREVIEW);
+
+    await act(async () => { await zoomTo(2); });
+    await settle();
+    await settle();
+    // The 16 MP estimate fits next to three neighbors but not four.
+    expect(getFocusAssignment()).toBe(neighborCount === 3 ? topUrl : FOCUS_PREVIEW);
+    expect(invoke).toHaveBeenCalledTimes(metadataCalls);
   });
 });
