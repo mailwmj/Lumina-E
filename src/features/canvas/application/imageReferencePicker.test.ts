@@ -33,6 +33,17 @@ describe('image reference picker', () => {
     expect(resolveImageReferencePickerQuery('看', 1, 1)).toBeNull();
   });
 
+  it('treats the fullwidth trigger as an alias of the ascii one', () => {
+    expect(resolveImageReferencePickerQuery('看＠', 1, 2)).toBe('');
+    expect(resolveImageReferencePickerQuery('看＠12', 1, 4)).toBe('12');
+    expect(resolveImageReferencePickerQuery('看＠1 ', 1, 4)).toBeNull();
+    // The caret must sit after the trigger, not on it.
+    expect(resolveImageReferencePickerQuery('看＠', 1, 1)).toBeNull();
+    // Double triggers keep only the character right before the caret.
+    expect(resolveImageReferencePickerQuery('@@', 1, 2)).toBe('');
+    expect(resolveImageReferencePickerQuery('@@', 0, 2)).toBeNull();
+  });
+
   it('filters references by the number typed after @', () => {
     expect(filterImageReferencePickerItems(12, '')).toHaveLength(12);
     expect(filterImageReferencePickerItems(12, '1')).toEqual([0, 9, 10, 11]);
