@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
+import { act, useLayoutEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { ReactFlowProvider } from '@xyflow/react';
+import { ReactFlowProvider, useStoreApi } from '@xyflow/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
@@ -46,10 +46,17 @@ interface MountOptions {
   videos?: number;
   audios?: number;
   frameCount?: number;
+  zoom?: number;
+}
+
+function ViewportZoom({ zoom }: { zoom: number }) {
+  const store = useStoreApi();
+  useLayoutEffect(() => store.setState({ transform: [0, 0, zoom] }), [store, zoom]);
+  return null;
 }
 
 async function mount(options: MountOptions) {
-  const { field, images = 2, videos = 0, audios = 0, frameCount = 1 } = options;
+  const { field, images = 2, videos = 0, audios = 0, frameCount = 1, zoom = 1 } = options;
   const isVideo = field === 'video prompt';
   const node = isVideo
     ? canvasNodeFactory.createNode(CANVAS_NODE_TYPES.sd2VideoGen, { x: 0, y: 0 }, { prompt: '', generationMode: 'multimodal' })
@@ -88,6 +95,7 @@ async function mount(options: MountOptions) {
     const current = useCanvasStore((state) => state.nodes.find((item) => item.id === node.id)!);
     return (
       <ReactFlowProvider>
+        <ViewportZoom zoom={zoom} />
         {isVideo
           ? <SD2VideoGenNode
             id={node.id} type={CANVAS_NODE_TYPES.sd2VideoGen} data={current.data as SD2VideoGenNodeData}
@@ -186,6 +194,63 @@ describe.each(IMAGE_FIELDS)('%s picker regression', (field) => {
     await key(editor, 'Enter');
     await flushCaret();
     expect(editor.value.trim()).toBe('@图2 @图2 @图1');
+  });
+
+  it('applies every ArrowDown even when React batches the arrows and Enter', async () => {
+    const { editor } = await mount({ field });
+    await typeAt(editor);
+    await act(async () => {
+      for (const key of ['ArrowDown', 'ArrowDown']) {
+        editor.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      }
+    });
+    await key(editor, 'Enter');
+    await flushCaret();
+    expect(editor.value.trim()).toBe('@图1');
+
+    await typeAt(editor);
+    await act(async () => {
+      for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter']) {
+        editor.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      }
+    });
+    await flushCaret();
+    expect(editor.value.trim()).toBe('@图1 @图2');
+  });
+
+  it('filters a numeric query and replaces the trigger and query without touching the suffix', async () => {
+    const { editor } = await mount({ field });
+    await insert(editor, 'ab');
+    editor.setSelectionRange(1, 1);
+    await typeAt(editor, '＠');
+    expect(editor.value).toBe('a＠b');
+    expect(editor.selectionStart).toBe(2);
+    expect(pickerItems()).toHaveLength(2);
+    await insert(editor, '2');
+    expect(editor.value).toBe('a＠2b');
+    expect(pickerItems().map((button) => button.textContent?.trim())).toEqual(['图2']);
+
+    await key(editor, 'Enter');
+    await flushCaret();
+    expect(editor.value).toBe('a @图2 b');
+    expect(editor.selectionStart).toBe('a @图2 '.length);
+  });
+
+  it('restores the full list when Backspace clears the query and preserves a later query on Escape', async () => {
+    const { editor } = await mount({ field });
+    await typeAt(editor);
+    await insert(editor, '2');
+    expect(pickerItems()).toHaveLength(1);
+    expect(await key(editor, 'Backspace')).toBe(true);
+    editor.setSelectionRange(1, 2);
+    await insert(editor, '', { data: null, inputType: 'deleteContentBackward' });
+    expect(pickerItems()).toHaveLength(2);
+
+    await insert(editor, '1');
+    expect(pickerItems()).toHaveLength(1);
+    await key(editor, 'Escape');
+    expect(pickerItems()).toHaveLength(0);
+    expect(editor.value).toBe('@1');
   });
 
   it('replaces the trigger where it was typed and leaves the caret after the reference', async () => {
@@ -295,6 +360,27 @@ describe('video prompt references', () => {
     expect(editor.value.trim()).toBe('@视频1 @音频1');
   });
 
+  it('filters by the displayed number within each media type and inserts the clicked match', async () => {
+    const { editor } = await mount({ field: 'video prompt', images: 2, videos: 2, audios: 2 });
+    await typeAt(editor);
+    await insert(editor, '2');
+    expect(pickerItems().map((button) => button.textContent?.trim())).toEqual(['图2', '视频2', '音频2']);
+    await act(async () => pickerItems()[1].click());
+    await flushCaret();
+    expect(editor.value.trim()).toBe('@视频2');
+  });
+
+  it('anchors in node-local units using the current React Flow zoom', async () => {
+    const { editor } = await mount({ field: 'video prompt', zoom: 2 });
+    const promptContainer = editor.parentElement!.parentElement!;
+    promptContainer.getBoundingClientRect = () => new DOMRect(100, 50, 400, 160);
+    editor.getBoundingClientRect = () => new DOMRect(140, 60, 320, 140);
+    await typeAt(editor);
+    const panel = pickerItems()[0].parentElement!.parentElement!;
+    expect(panel.style.left).toBe('20px');
+    expect(panel.style.top).toBe('25px');
+  });
+
   it('anchors the list 20px below the caret inside the prompt container', async () => {
     const { editor } = await mount({ field: 'video prompt' });
     await typeAt(editor);
@@ -307,6 +393,31 @@ describe('video prompt references', () => {
 });
 
 describe('storyboard pickers', () => {
+  it('filters multi-digit references by prefix without renumbering matches', async () => {
+    const { editor } = await mount({ field: 'storyboard global prompt', images: 12 });
+    await typeAt(editor);
+    await insert(editor, '1');
+    expect(pickerItems().map((button) => button.textContent?.trim())).toEqual(['图1', '图10', '图11', '图12']);
+    await insert(editor, '2');
+    expect(pickerItems().map((button) => button.textContent?.trim())).toEqual(['图12']);
+    await key(editor, 'Enter');
+    await flushCaret();
+    expect(editor.value.trim()).toBe('@图12');
+  });
+
+  it.each([
+    { text: '9', inputType: 'insertText' },
+    { text: 'x', inputType: 'insertText' },
+    { text: '2', inputType: 'insertFromPaste' },
+  ])('closes without consuming $text from $inputType', async ({ text, inputType }) => {
+    const { editor } = await mount({ field: 'storyboard frame' });
+    await typeAt(editor);
+    await insert(editor, text, { inputType });
+    expect(pickerItems()).toHaveLength(0);
+    expect(editor.value).toBe(`@${text}`);
+    expect(await key(editor, 'Enter')).toBe(true);
+  });
+
   it('anchors the frame list at the caret without an extra gap', async () => {
     const { editor } = await mount({ field: 'storyboard frame' });
     await typeAt(editor);

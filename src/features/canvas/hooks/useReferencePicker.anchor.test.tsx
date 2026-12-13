@@ -43,6 +43,10 @@ describe('resolveTextareaPickerAnchor', () => {
     expect(resolveTextareaPickerAnchor(container, textarea, 0, 2, 10)).toEqual({ left: 20, top: 15 });
   });
 
+  it.each([0, -1, NaN, Infinity])('uses unscaled coordinates for invalid zoom %s', (zoom) => {
+    expect(resolveTextareaPickerAnchor(container, textarea, 0, zoom, 20)).toEqual({ left: 40, top: 30 });
+  });
+
   it('keeps the bottom gap configurable per editor', () => {
     expect(resolveTextareaPickerAnchor(container, textarea, 0, 2, 20)).toEqual({ left: 20, top: 25 });
     expect(resolveTextareaPickerAnchor(container, textarea, 0, 1, 0)).toEqual({ left: 40, top: 10 });

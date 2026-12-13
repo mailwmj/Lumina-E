@@ -4,6 +4,7 @@ import {
   useCallback,
   useState,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ChangeEvent,
@@ -12,6 +13,7 @@ import {
 import { createPortal } from 'react-dom';
 import {
   Position,
+  useStoreApi,
   useUpdateNodeInternals,
   type NodeProps,
 } from '@xyflow/react';
@@ -146,6 +148,7 @@ function renderPromptWithHighlights(
 
 export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2VideoGenNodeProps) => {
   const { t } = useTranslation();
+  const flowStore = useStoreApi();
   const updateNodeInternals = useUpdateNodeInternals();
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const updateNodeDataCoalesced = useCanvasStore((state) => state.updateNodeDataCoalesced);
@@ -167,6 +170,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
   const availableResolutions = getResolutionsForModel(currentModel);
 
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const pendingPromptSelection = useRef<{ value: string; start: number; end: number; direction: HTMLTextAreaElement['selectionDirection'] } | null>(null);
   const promptHighlightRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const promptInputContainerRef = useRef<HTMLDivElement>(null);
@@ -179,7 +183,19 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
     anchorRect: DOMRect;
   } | null>(null);
 
-  const [promptDraft, setPromptDraft] = useState(data.prompt || '');
+  const promptData = (workflowNodes.find((node) => node.id === id)?.data as SD2VideoGenNodeData | undefined) ?? data;
+  const prompt = promptData.prompt ?? '';
+
+  useLayoutEffect(() => {
+    // Updating the controlled prompt must not move the caret out of an in-progress query.
+    const selection = pendingPromptSelection.current;
+    pendingPromptSelection.current = null;
+    const textarea = promptRef.current;
+    if (selection?.value !== prompt || !textarea || textarea !== document.activeElement) return;
+    if (textarea.selectionStart !== selection.start || textarea.selectionEnd !== selection.end) {
+      textarea.setSelectionRange(selection.start, selection.end, selection.direction ?? undefined);
+    }
+  }, [prompt]);
 
   // Update node internals when dimensions change
   useEffect(() => {
@@ -292,11 +308,6 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
     return items;
   }, [limits, connectedImageNodes, connectedVideoNodes, connectedAudioNodes, generationMode]);
 
-  // Update promptDraft when data.prompt changes externally
-  useEffect(() => {
-    setPromptDraft(data.prompt || '');
-  }, [data.prompt]);
-
   const syncPromptHighlightScroll = () => {
     if (!promptRef.current || !promptHighlightRef.current) {
       return;
@@ -305,14 +316,9 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
     promptHighlightRef.current.scrollLeft = promptRef.current.scrollLeft;
   };
 
-  const commitPromptDraft = (nextPrompt: string) => {
-    setPromptDraft(nextPrompt);
-    updateNodeData(id, { prompt: nextPrompt });
-  };
   const picker = useReferencePicker({
-    rootRef, itemCount: referencePickerItems.length, syncScroll: syncPromptHighlightScroll,
-    markerAt: (index) => `@${referencePickerItems[index].label}`,
-    onSelect: (_field: null, value) => commitPromptDraft(value),
+    rootRef, items: referencePickerItems, syncScroll: syncPromptHighlightScroll,
+    onSelect: (_field: null, value) => updateNodeData(id, { prompt: value }),
   });
 
   const deletionLimit = Math.max(imageUrlsForHighlight.length, videoUrlsForHighlight.length, audioLabelsForHighlight.length);
@@ -645,7 +651,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
             >
               <div className="min-h-full whitespace-pre-wrap break-words px-1 py-0.5">
                 {renderPromptWithHighlights(
-                  promptDraft,
+                  prompt,
                   imageUrlsForHighlight,
                   videoUrlsForHighlight,
                   audioLabelsForHighlight
@@ -654,12 +660,13 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
             </div>
             <textarea
               ref={promptRef}
-              {...picker.inputProps(null, deletionLimit, (textarea, cursor) => resolveTextareaPickerAnchor(promptInputContainerRef.current, textarea, cursor, 1, 20))}
-              value={promptDraft}
+              {...picker.inputProps(null, deletionLimit, (textarea, cursor) =>
+                resolveTextareaPickerAnchor(promptInputContainerRef.current, textarea, cursor, flowStore.getState().transform[2], 20))}
+              value={prompt}
               onChange={(e) => {
-                const nextValue = e.target.value;
-                setPromptDraft(nextValue);
-                updateNodeDataCoalesced(id, { prompt: nextValue }, 'sd2-video-prompt');
+                const { value, selectionStart, selectionEnd, selectionDirection } = e.currentTarget;
+                pendingPromptSelection.current = { value, start: selectionStart, end: selectionEnd, direction: selectionDirection };
+                updateNodeDataCoalesced(id, { prompt: value }, 'sd2-video-prompt');
               }}
               onScroll={syncPromptHighlightScroll}
               onMouseDown={(e) => e.stopPropagation()}
@@ -681,7 +688,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
                 className="ui-scrollbar nowheel max-h-[180px] overflow-y-auto"
                 onWheelCapture={(event) => event.stopPropagation()}
               >
-                {referencePickerItems.map((item, index) => (
+                {picker.visibleItems.map((item, index) => (
                   <button
                     key={`${item.type}-${item.index}`}
                     type="button"
