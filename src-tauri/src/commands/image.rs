@@ -113,7 +113,7 @@ pub(crate) fn build_generated_image_filename(
     let random_segment = normalize_generated_image_filename_segment(random_suffix, "output");
 
     format!(
-        "luminae_{}_{}.{}",
+        "{}_{}.{}",
         model_segment,
         random_segment,
         normalize_extension(extension)
@@ -3249,18 +3249,16 @@ mod tests {
     }
 
     #[test]
-    fn generated_image_filename_uses_luminae_prefix_public_model_and_random_suffix() {
-        assert_eq!(
-            build_generated_image_filename("studio-image-pro", "a1b2c3d4", "png"),
-            "luminae_studio-image-pro_a1b2c3d4.png"
-        );
+    fn generated_image_filename_uses_public_model_id_or_image_fallback() {
+        assert_eq!(build_generated_image_filename("studio-image-pro", "a1b2c3d4", "png"), "studio-image-pro_a1b2c3d4.png");
+        assert_eq!(build_generated_image_filename("", "a1b2c3d4", "png"), "image_a1b2c3d4.png");
     }
 
     #[test]
     fn generated_image_filename_sanitizes_public_model_id() {
         assert_eq!(
             build_generated_image_filename("Studio / Preview 2", "a1b2c3d4", "webp"),
-            "luminae_Studio_Preview_2_a1b2c3d4.webp"
+            "Studio_Preview_2_a1b2c3d4.webp"
         );
     }
 
@@ -3365,7 +3363,7 @@ mod tests {
             .file_name()
             .and_then(|v| v.to_str())
             .unwrap();
-        assert!(png_name.starts_with("luminae_studio-image-pro_"));
+        assert!(png_name.starts_with("studio-image-pro_"));
         assert!(png_name.ends_with(".png"));
         assert!(!saved_png.windows(4).any(|w| w == b"tEXt" || w == b"iTXt" || w == b"eXIf"));
         assert!(!saved_png
@@ -3406,7 +3404,7 @@ mod tests {
             .file_name()
             .and_then(|v| v.to_str())
             .unwrap();
-        assert!(jpeg_name.starts_with("luminae_studio-image-pro_"));
+        assert!(jpeg_name.starts_with("studio-image-pro_"));
         assert!(jpeg_name.ends_with(".jpg"));
         assert!(!saved_jpeg
             .windows(b"SENTINEL".len())

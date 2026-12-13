@@ -2597,7 +2597,7 @@ mod tests {
             let sync_path = PathBuf::from(sync_job.local_path.as_ref().unwrap());
             assert!(sync_path.is_file());
             let sync_name = sync_path.file_name().unwrap().to_str().unwrap();
-            assert!(sync_name.starts_with("luminae_studio-sync_"));
+            assert!(sync_name.starts_with("studio-sync_"));
             assert!(!sync_name.contains(sentinel_upstream_model));
 
             // Async path
