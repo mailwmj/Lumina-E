@@ -281,6 +281,55 @@ describe('canvas image render policy', () => {
     })).toEqual([{ url: 'file:///512.jpg', edge: 512, costPixels: 512 * 512 }]);
   });
 
+  it.each([
+    {
+      kind: 'with tiers',
+      displayTiers: buildStandardTiers('focus'),
+      overviewUrl: 'file:///tier-focus-512.jpg',
+      zoomedUrl: 'file:///tier-focus-2048.jpg',
+    },
+    {
+      kind: 'without tiers',
+      displayTiers: null,
+      overviewUrl: 'file:///preview-focus.jpg',
+      zoomedUrl: 'file:///original-focus.jpg',
+    },
+  ])('upgrades the zoomed image $kind next to small legacy originals', ({ displayTiers, overviewUrl, zoomedUrl }) => {
+    const focus = createImageNode('focus', { x: 0, y: 0 }, { width: 400, height: 400 }, { displayTiers });
+    const neighbors = [0, 1].map((index) => {
+      const id = `neighbor-${index}`;
+      const url = `file:///original-${id}.jpg`;
+      // The legacy preview pipeline kept the original when it did not need resizing.
+      return createImageNode(id, { x: -130, y: index * 160 }, { width: 120, height: 120 }, {
+        previewImageUrl: url, referenceImageUrl: url,
+      });
+    });
+    const loadedSizes = new Map([
+      ['file:///original-neighbor-0.jpg', 1024 * 1024],
+      ['file:///original-neighbor-1.jpg', 1024 * 1024],
+    ]);
+    const loadedImagePixels = (url: string) => loadedSizes.get(url);
+    const input = {
+      nodes: [focus, ...neighbors],
+      viewportSize: { width: 1600, height: 1000 },
+      devicePixelRatio: 2,
+      focusPoint: { x: 400, y: 400 },
+      loadedImagePixels,
+    };
+    const overview = assignCanvasImageDisplayUrls({ ...input, viewport: { x: 400, y: 100, zoom: 0.5 } });
+    expect(overview.focus).toBe(overviewUrl);
+
+    // At rest after zoom: 400 * 2.5 * 2 = 2000 physical pixels on the focus image.
+    const zoomedInput = { ...input, viewport: { x: 350, y: 0, zoom: 2.5 } };
+    expect(assignCanvasImageDisplayUrls(zoomedInput)).toEqual({
+      focus: zoomedUrl,
+      'neighbor-0': 'file:///original-neighbor-0.jpg',
+      'neighbor-1': 'file:///original-neighbor-1.jpg',
+    });
+    expect(assignCanvasImageDisplayUrls({ ...zoomedInput, loadedImagePixels: undefined }).focus).toBe(overviewUrl);
+    expect(assignCanvasImageDisplayUrls({ ...zoomedInput, loadedImagePixels: () => 4000 * 4000 }).focus).toBe(overviewUrl);
+  });
+
   it('(f) excludes offscreen and non-image nodes from assignment', () => {
     const visible = createImageNode('visible', { x: 0, y: 0 }, { width: 300, height: 300 });
     const offscreen = createImageNode('offscreen', { x: 2000, y: 0 }, { width: 300, height: 300 });

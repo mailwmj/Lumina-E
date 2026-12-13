@@ -39,6 +39,7 @@ export interface CanvasImageDisplayAssignmentInput {
   focusPoint?: { x: number; y: number } | null;
   /** Node directly resized by the user; takes top upgrade priority. */
   preferredNodeId?: string | null;
+  loadedImagePixels?: (url: string) => number | undefined;
   budgetPixels?: number;
 }
 
@@ -274,6 +275,7 @@ export function assignCanvasImageDisplayUrls({
   devicePixelRatio = 1,
   focusPoint = null,
   preferredNodeId = null,
+  loadedImagePixels,
   budgetPixels = CANVAS_IMAGE_DECODE_BUDGET_PIXELS,
 }: CanvasImageDisplayAssignmentInput): Record<string, string> {
   if (viewportSize.width <= 0 || viewportSize.height <= 0) {
@@ -364,7 +366,12 @@ export function assignCanvasImageDisplayUrls({
       || right.screenArea - left.screenArea;
   });
 
-  let usedPixels = candidates.reduce((sum, item) => sum + item.tiers[0].costPixels, 0);
+  let usedPixels = candidates.reduce((sum, { tiers }) => {
+    const base = tiers[0];
+    // A legacy node with only one source already displays it; price it at its loaded size.
+    const loadedPixels = base.edge === null ? loadedImagePixels?.(base.url) : undefined;
+    return sum + (loadedPixels ?? base.costPixels);
+  }, 0);
 
   for (const candidate of prioritized) {
     if (candidate.idealIndex === 0) {

@@ -56,6 +56,7 @@ import {
 import {
   CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
   prepareNodeImageFromFile,
+  resolveImageDisplayUrl,
 } from '@/features/canvas/application/imageData';
 import {
   resolveGenerationPollDelay,
@@ -475,6 +476,19 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       }
 
       const containerRect = container.getBoundingClientRect();
+      let pixelsBySrc: Map<string, number> | undefined;
+      const loadedImagePixels = (url: string) => {
+        if (!pixelsBySrc) {
+          pixelsBySrc = new Map();
+          for (const image of container.querySelectorAll<HTMLImageElement>('.react-flow__node img[data-viewer-src]')) {
+            const src = image.getAttribute('src');
+            if (src && image.complete && image.naturalWidth > 0 && image.naturalHeight > 0) {
+              pixelsBySrc.set(src, image.naturalWidth * image.naturalHeight);
+            }
+          }
+        }
+        return pixelsBySrc.get(resolveImageDisplayUrl(url));
+      };
       setCanvasImageDisplayUrls(assignCanvasImageDisplayUrls({
         nodes: useCanvasStore.getState().nodes,
         viewport: viewport ?? reactFlowInstance.getViewport(),
@@ -485,6 +499,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         devicePixelRatio: window.devicePixelRatio,
         focusPoint: intent.focusPoint,
         preferredNodeId: intent.preferredNodeId,
+        loadedImagePixels,
       }));
     }, CANVAS_IMAGE_QUALITY_SETTLE_DELAY_MS);
   }, [reactFlowInstance, setCanvasImageDisplayUrls]);
