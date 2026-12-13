@@ -51,6 +51,7 @@ describe('ask_user card', () => {
       streaming={streaming}
       interactive={interactive}
       requestedImageCount={null}
+      remainingImages={4}
       onApproval={() => {}}
       onAnswer={onAnswer}
       onLocate={() => {}}

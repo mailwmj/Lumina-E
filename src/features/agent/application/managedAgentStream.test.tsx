@@ -1234,10 +1234,13 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
       expect.objectContaining({ tool_call_id: 'q1', content: JSON.stringify({ name: { selected: [], custom: '慢岛' } }) }),
     ]));
     expect(cardsWithState('pending')).toHaveLength(0);
+    expect(cardsWithState('rejected')).toHaveLength(1);
+    expect(cardsWithState('answered')).toHaveLength(1);
     expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
     expect(useCanvasStore.getState().nodes).toHaveLength(0);
     expect(resolveTurnBudget(chat.messages, 4).used).toBe(0);
   });
+
   it('runs an approved proposal exactly once when the question of the same step is answered at the same time', async () => {
     const requests = replayManagedSteps({ tool_calls: [
       toolDelta('generate_image', 'g1', { prompt: '暖光画室' }),
@@ -1259,35 +1262,6 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     expect(requests).toHaveLength(2);
     expect(mocks.runImageGenerationNodes).toHaveBeenCalledTimes(1);
     expectMatchingExecution(requests[1].messages, chat.messages, { granted: 1 });
-  });
-
-  it('resumes after a plain cancel once the question of the same step is answered, without rerunning the cancelled call', async () => {
-    const requests = replayManagedSteps({ tool_calls: [
-      toolDelta('generate_image', 'g1', { prompt: '暖光画室' }),
-      toolDelta('ask_user', 'q1', askInput, 1),
-    ] }, { content: '收到，店名用慢岛。' });
-    const chat = await mountConversation();
-    await act(async () => chat.sendMessage({ text: '设计一张海报' }));
-
-    await click(cardButton(i18n.t('agent.confirm.cancel'), approvalCards()[0]));
-    // A cancelled proposal alone starts no run; the answered question must still continue the turn.
-    expect(requests).toHaveLength(1);
-    const question = cardsWithState('pending').find((card) => card.textContent?.includes(askInput.questions[0].title))!;
-    await type(question.querySelector('textarea')!, '慢岛');
-    await click(cardButton(i18n.t('agent.ask.submit'), question));
-    await vi.waitFor(() => expect(container.textContent).toContain('收到，店名用慢岛。'));
-
-    expect(requests).toHaveLength(2);
-    expect(requests[1].messages.filter((message) => message.role === 'tool')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ tool_call_id: 'g1', content: 'Tool call execution denied.' }),
-      expect.objectContaining({ tool_call_id: 'q1', content: expect.stringContaining('慢岛') }),
-    ]));
-    expectPairedToolCalls(requests[1].messages);
-    expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
-    expect(useCanvasStore.getState().nodes).toHaveLength(0);
-    expect(resolveTurnBudget(chat.messages, 4).used).toBe(0);
-    expect(cardsWithState('rejected')).toHaveLength(1);
-    expect(cardsWithState('answered')).toHaveLength(1);
   });
 
   it('runs only the approved proposal of a step that also holds a cancelled one and an answered question', async () => {
@@ -1357,6 +1331,7 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
 
     expect(approvalCards()).toHaveLength(1);
     expect(approvalCards()[0].textContent).toContain(i18n.t('agent.confirm.count', { count: 2 }));
+    expect(approvalCards()[0].textContent).not.toContain('本轮剩余');
     await click(cardButton(i18n.t('agent.confirm.generate'), approvalCards()[0]));
     await vi.waitFor(() => expect(container.textContent).toContain('两张好了'));
 
@@ -1365,6 +1340,39 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     expectMatchingExecution(requests[1].messages, chat.messages, { granted: 2 });
   });
 
+  it('shows the shared remaining image allowance before approval without reserving or reordering it', async () => {
+    const requests = replayManagedSteps({ tool_calls: [
+      toolDelta('generate_image', 'g1', { prompt: '暖光画室', count: 3 }),
+      toolDelta('generate_image', 'g2', { prompt: '冷光画室', count: 3 }, 1),
+    ] }, { content: '图片已就绪' });
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '画三张', metadata: { refs: [], requestedImageCount: 3 } }));
+
+    const [first, second] = approvalCards();
+    for (const card of [first, second]) {
+      expect(card.textContent).toContain(i18n.t('agent.confirm.count', { count: 3 }));
+      expect(card.textContent).toContain('本轮剩余 4 张');
+      expect(card.textContent).toContain('按卡片顺序分配');
+    }
+    expect(resolveTurnBudget(chat.messages, 4).used).toBe(0);
+    await click(cardButton(i18n.t('agent.confirm.generate'), second));
+    expect(first.textContent).toContain('本轮剩余 4 张');
+    expect(requests).toHaveLength(1);
+    expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
+    expect(useCanvasStore.getState().nodes).toHaveLength(0);
+    expect(resolveTurnBudget(chat.messages, 4).used).toBe(0);
+
+    await click(cardButton(i18n.t('agent.confirm.generate'), first));
+    await vi.waitFor(() => expect(container.textContent).toContain('图片已就绪'));
+    expect(requests).toHaveLength(2);
+    const messages = requests[1].messages;
+    expectPairedToolCalls(messages);
+    const grants = messages.filter((message) => message.role === 'tool')
+      .map(({ tool_call_id, content }) => [tool_call_id, JSON.parse(content!).grantedCount]);
+    expect(Object.fromEntries(grants)).toEqual({ g1: 3, g2: 1 });
+    expect(mocks.runImageGenerationNodes).toHaveBeenCalledTimes(2);
+    expect(resolveTurnBudget(chat.messages, 4).used).toBe(4);
+  });
 
   it('reopens a persisted pending proposal and executes it once when approved', async () => {
     const requests = replayManagedSteps({ content: '图片好了' });

@@ -14,11 +14,12 @@ import { cn } from '@/components/beui/lib/utils';
 import { prepareAgentMessage, updateAgentThreadModels } from '@/features/agent/application/agentThreadActions';
 import { pendingQuestionCallIds } from '@/features/agent/application/agentChatTransport';
 import type { CanvasAgentUIMessage } from '@/features/agent/application/canvasAgent';
-import { resolveTurnImageCount } from '@/features/agent/application/turnBudget';
+import { resolveTurnBudget, resolveTurnImageCount } from '@/features/agent/application/turnBudget';
 import { ASK_USER_ANSWERED_IN_CHAT } from '@/features/agent/domain/agentTools';
 import { collectAgentNodeIds } from '@/features/agent/application/referenceContext';
 import type { AgentDraftRef } from '@/features/agent/domain/types';
 import { extractAgentManagedError } from '@/features/agent/infrastructure/agentModelFactory';
+import { useAgentSettingsStore } from '@/features/agent/stores/agentSettingsStore';
 import { useAgentUiStore } from '@/features/agent/stores/agentUiStore';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
@@ -101,6 +102,7 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
   const highlightId = useMessageFocus(thread.id);
   const [sendError, setSendError] = useState<string | null>(null);
   const managedModels = useManagedCatalogStore((state) => state.models);
+  const maxImagesPerTurn = useAgentSettingsStore((state) => state.maxImagesPerTurn);
   const choice = threadModelChoice(thread);
   const selectedTextModel = useMemo(
     () => (choice.llmModelId ? resolveTextModelSelection(managedModels, choice.llmModelId) : null),
@@ -136,6 +138,7 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
 
   const lastMessage = messages[messages.length - 1];
   const requestedImageCount = resolveTurnImageCount(messages);
+  const { limit, used } = resolveTurnBudget(messages, maxImagesPerTurn);
   const chatErrorNotice = error ? getManagedErrorMessage(t, extractAgentManagedError(error)) : null;
   const notice = sendError ?? chatErrorNotice
     ?? (vision === false ? t('agent.models.visionUnsupported') : null);
@@ -172,6 +175,7 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
                       streaming={busy && message === lastMessage}
                       interactive={!busy && message === lastMessage}
                       requestedImageCount={message === lastMessage ? requestedImageCount : null}
+                      remainingImages={Math.max(0, limit - used)}
                       onApproval={(response) => void addToolApprovalResponse(response)}
                       onAnswer={(toolCallId, output) => void addToolOutput({ tool: 'ask_user', toolCallId, output })}
                       onLocate={locate}

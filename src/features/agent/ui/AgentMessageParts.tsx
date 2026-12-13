@@ -126,11 +126,14 @@ function AskUserCard({ part, draftKey, interactive, stale, onAnswer }: {
   );
 }
 
-function ImageConfirmation({ part, interactive, stale, requestedImageCount, onApproval }: {
+const proposedImageCount = (count: number | undefined, requestedImageCount: number | null) => requestedImageCount === null ? 1 : count ?? 1;
+
+function ImageConfirmation({ part, interactive, stale, requestedImageCount, budgetNotice, onApproval }: {
   part: GeneratePart;
   interactive: boolean;
   stale: boolean;
   requestedImageCount: number | null;
+  budgetNotice: string | null;
   onApproval: (response: ApprovalResponse) => void;
 }) {
   const { t } = useTranslation();
@@ -144,7 +147,10 @@ function ImageConfirmation({ part, interactive, stale, requestedImageCount, onAp
   return (
     <ApprovalCard
       title={t('agent.confirm.title')}
-      description={t('agent.confirm.count', { count: requestedImageCount === null ? 1 : part.input.count ?? 1 })}
+      description={<>
+        {t('agent.confirm.count', { count: proposedImageCount(part.input.count, requestedImageCount) })}
+        {open && budgetNotice ? <span className="block">{budgetNotice}</span> : null}
+      </>}
       status={status}
       approveLabel={t('agent.confirm.generate')}
       onApprove={open ? () => onApproval({ id, approved: true }) : undefined}
@@ -176,13 +182,14 @@ function ImageConfirmation({ part, interactive, stale, requestedImageCount, onAp
   );
 }
 
-export function AgentMessageParts({ message, streaming, interactive, requestedImageCount, onApproval, onAnswer, onLocate, onContinue }: {
+export function AgentMessageParts({ message, streaming, interactive, requestedImageCount, remainingImages, onApproval, onAnswer, onLocate, onContinue }: {
   message: CanvasAgentUIMessage;
   /** This message is the one currently being generated. */
   streaming: boolean;
   /** The last message's pending cards can be resolved when the agent is idle. */
   interactive: boolean;
   requestedImageCount: number | null;
+  remainingImages: number;
   onApproval: (response: ApprovalResponse) => void;
   onAnswer: (toolCallId: string, output: AskUserOutput) => void;
   onLocate: (nodeId: string) => void;
@@ -200,7 +207,15 @@ export function AgentMessageParts({ message, streaming, interactive, requestedIm
       : streaming && isRunning(part) ? 'active' : 'complete',
   }));
   const stepStart = message.parts.map((part) => part.type).lastIndexOf('step-start');
-  for (const part of streaming ? message.parts.slice(stepStart + 1) : []) {
+  const step = message.parts.slice(stepStart + 1);
+  const proposalCounts = (interactive ? step : []).flatMap((part) => (
+    part.type === 'tool-generate_image' && (part.state === 'approval-requested' || (part.state === 'approval-responded' && part.approval.approved))
+      ? [proposedImageCount(part.input.count, requestedImageCount)] : []
+  ));
+  const budgetNotice = proposalCounts.reduce((sum, count) => sum + count, 0) > remainingImages
+    ? `${t('agent.confirm.remaining', { count: remainingImages })}${proposalCounts.length > 1 ? ` ${t('agent.confirm.allocationOrder')}` : ''}`
+    : null;
+  for (const part of streaming ? step : []) {
     if (part.type !== 'data-preparing-tool' || !part.data) continue;
     activityItems.push({ id: `input-${part.id}`, type: 'step', label: t(`agent.activity.${part.data}`), status: 'active' });
   }
@@ -235,7 +250,7 @@ export function AgentMessageParts({ message, streaming, interactive, requestedIm
         if (part.type === 'tool-generate_image') {
           return (
             <div key={key} className="space-y-2">
-              <ImageConfirmation part={part} interactive={interactive} stale={!interactive && !streaming} requestedImageCount={requestedImageCount} onApproval={onApproval} />
+              <ImageConfirmation part={part} interactive={interactive} stale={!interactive && !streaming} requestedImageCount={requestedImageCount} budgetNotice={budgetNotice} onApproval={onApproval} />
               {part.state === 'output-available' || (streaming && part.state === 'approval-responded' && part.approval.approved)
                 ? <AgentImageGrid part={part as never} onLocate={onLocate} onContinue={onContinue} /> : null}
               {part.state === 'output-error' ? <p className="text-xs text-muted-foreground">{t('agent.image.failed')}</p> : null}

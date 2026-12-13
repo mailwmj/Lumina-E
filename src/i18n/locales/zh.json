@@ -81,6 +81,8 @@
     "confirm": {
       "title": "确认生图",
       "count": "计划生成 {{count}} 张",
+      "remaining": "本轮剩余 {{count}} 张。",
+      "allocationOrder": "已批准的提案按卡片顺序分配额度。",
       "pending": "待确认",
       "generate": "生成",
       "cancel": "取消",
