@@ -12,6 +12,7 @@ pub mod project_state;
 pub mod relay;
 pub mod system;
 pub mod text;
+pub mod updater;
 
 pub use agent_threads::*;
 pub use ai::*;

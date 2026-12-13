@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ChevronRight } from '@/components/ui/icons';
+import { AppUpdateSettings, type UpdateSettings } from '@/features/app-update/AppUpdateSettings';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import {
   deriveCapabilities,
@@ -18,6 +19,7 @@ const LEVEL_STYLE: Record<CapabilityLevel, { card: string; dot: string }> = {
 
 interface SettingsOverviewProps {
   onNavigate: (target: Capability['target']) => void;
+  appUpdate?: UpdateSettings;
 }
 
 function useCapabilities(): Capability[] {
@@ -46,7 +48,7 @@ function useCapabilitySummary() {
   };
 }
 
-export function SettingsOverview({ onNavigate }: SettingsOverviewProps) {
+export function SettingsOverview({ onNavigate, appUpdate }: SettingsOverviewProps) {
   const { t } = useTranslation();
   const capabilities = useCapabilities();
   const summarize = useCapabilitySummary();
@@ -54,6 +56,7 @@ export function SettingsOverview({ onNavigate }: SettingsOverviewProps) {
 
   return (
     <div>
+      {appUpdate && <AppUpdateSettings update={appUpdate} />}
       <p className="mb-4 text-sm text-text-muted">
         {allReady ? t('settings.overviewAllReady') : t('settings.overviewNeedsAttention')}
       </p>

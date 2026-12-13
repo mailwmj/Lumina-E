@@ -44,6 +44,13 @@
       }
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIyQzAwQ0E0M0QwRTc2MEMKUldRTWRnNDlwQXpBSXRUL0hIbnBjUjY4SS9Cc0xUQTc1Rll5UW9FK0ZWcXdCWVR5V0tNS0xQZE8K",
+      "endpoints": ["https://luminae.wmj.lol/updates/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",
