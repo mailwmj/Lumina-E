@@ -243,6 +243,8 @@ pub struct PublicImageModelOptions {
     pub default_aspect_ratio: Option<String>,
     #[serde(default)]
     pub default_resolution: Option<String>,
+    #[serde(default)]
+    pub supports_transparent_background: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -527,6 +529,19 @@ pub(crate) fn parse_expires_at(value: Option<&serde_json::Value>) -> Option<Date
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_image_options_transparency_defaults_false() {
+        for (input, expected) in [
+            (serde_json::json!({}), false),
+            (serde_json::json!({"supports_transparent_background": false}), false),
+            (serde_json::json!({"supports_transparent_background": true}), true),
+        ] {
+            let options: PublicImageModelOptions = serde_json::from_value(input).unwrap();
+            assert_eq!(options.supports_transparent_background, expected);
+            assert_eq!(serde_json::to_value(options).unwrap()["supports_transparent_background"], expected);
+        }
+    }
 
     #[test]
     fn untagged_public_image_options_preserve_aspect_ratios() {

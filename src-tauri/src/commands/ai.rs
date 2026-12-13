@@ -73,6 +73,8 @@ pub struct ImageJobInput {
     pub reference_images: Vec<String>,
     pub output_scope: OutputScope,
     #[serde(default)]
+    pub transparent_background: bool,
+    #[serde(default)]
     pub extra_params: Option<Map<String, Value>>,
 }
 
@@ -849,13 +851,22 @@ pub(crate) async fn submit_generate_image_job_with_env(
 
     let snapshot = state.route(input.public_model_id.trim()).await?;
     let route = snapshot.route;
+    let profile = ImageRequestProfile::from_route_value(route.adapter, &route.request_profile);
+    if input.transparent_background
+        && (route.adapter == Adapter::OpenaiChat
+            || profile.resolve_background(true).is_none()
+            || profile.resolve_output_format().is_some_and(|format| {
+                format.eq_ignore_ascii_case("jpeg") || format.eq_ignore_ascii_case("jpg")
+            }))
+    {
+        return Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
+    }
     if route.adapter == Adapter::OpenaiChat {
         return Err(ManagedError::non_retryable(
             ManagedErrorCode::ModelUnavailable,
         ));
     }
 
-    let profile = ImageRequestProfile::from_route_value(route.adapter, &route.request_profile);
     if !input.reference_images.is_empty() && !profile.supports_reference_images {
         return Err(ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
     }
@@ -884,6 +895,7 @@ pub(crate) async fn submit_generate_image_job_with_env(
         aspect_ratio: input.aspect_ratio,
         resolution: input.resolution,
         reference_images: input.reference_images,
+        transparent_background: input.transparent_background,
         extra_params: input.extra_params,
     };
 
@@ -2421,6 +2433,55 @@ mod tests {
         state
     }
 
+    async fn assert_transparent_input_rejected(adapter: &str, profile: Value) {
+        let (root, env) = temp_runtime_env();
+        let mut cp = mockito::Server::new_async().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let never = upstream.mock("POST", mockito::Matcher::Any).expect(0).create_async().await;
+        let state = setup_managed_state_with_models(&mut cp, json!([{
+            "public_model_id": "studio-test", "display_name": "Studio Test", "capability": "image", "sort_order": 1,
+            "route": {
+                "revision": "rev-0", "adapter_type": adapter, "base_url": upstream.url(), "auth_type": "bearer",
+                "api_key": "test-key-SENTINEL-491af7", "upstream_model_id": "studio-wire", "extra_headers": {},
+                "request_profile": profile
+            }
+        }])).await;
+        let mut input: ImageJobInput = serde_json::from_value(json!({
+            "public_model_id": "studio-test", "prompt": "test", "aspect_ratio": "1:1", "resolution": "2K",
+            "output_scope": {"type":"project", "project_id":"test-proj"}
+        })).unwrap();
+        assert!(!input.transparent_background);
+        if adapter == "openai_chat" {
+            let err = submit_generate_image_job_with_env(env.clone(), None, &state, input.clone()).await.unwrap_err();
+            assert_eq!(err, ManagedError::non_retryable(ManagedErrorCode::ModelUnavailable));
+        }
+        input.transparent_background = true;
+        let err = submit_generate_image_job_with_env(env.clone(), None, &state, input).await.unwrap_err();
+        assert_eq!(serde_json::to_value(err).unwrap(), json!({"code":"invalid_input", "retryable":false}));
+        never.assert_async().await;
+        assert!(!env.db_path.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn transparent_submit_rejects_missing_background_without_upstream() {
+        for profile in [json!({}), json!({"background":"omit"})] {
+            assert_transparent_input_rejected("openai_image", profile).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn transparent_submit_rejects_jpeg_without_upstream() {
+        for format in ["JPEG", "jPg"] {
+            assert_transparent_input_rejected("gemini_image", json!({ "background": "TRANSPARENT", "output_format": format })).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn transparent_submit_rejects_chat_without_upstream() {
+        assert_transparent_input_rejected("openai_chat", json!({"background":"transparent"})).await;
+    }
+
     #[tokio::test]
     async fn sync_and_async_jobs_persist_clean_files_and_never_leak_sentinels_to_public_job_sqlite_or_logs()
     {
@@ -2450,7 +2511,8 @@ mod tests {
                 .mock("POST", "/v1/images/generations")
                 .match_body(mockito::Matcher::PartialJson(json!({
                     "model": sentinel_upstream_model,
-                    "prompt": "sync apple"
+                    "prompt": "sync apple",
+                    "background": "transparent"
                 })))
                 .with_status(200)
                 .with_header("content-type", "application/json")
@@ -2527,6 +2589,7 @@ mod tests {
                         "display_name": "Studio Sync",
                         "capability": "image",
                         "sort_order": 1,
+                        "options": {"supports_transparent_background": true},
                         "route": {
                             "revision": "rev-s1",
                             "adapter_type": "openai_image",
@@ -2535,7 +2598,7 @@ mod tests {
                             "api_key": sentinel_key,
                             "upstream_model_id": sentinel_upstream_model,
                             "extra_headers": {},
-                            "request_profile": {}
+                            "request_profile": {"background": "transparent"}
                         }
                     },
                     {
@@ -2558,6 +2621,13 @@ mod tests {
             )
             .await;
 
+            let catalog = serde_json::to_value(state.catalog().await.unwrap()).unwrap();
+            assert_eq!(catalog[0]["options"]["supports_transparent_background"], true);
+            let catalog = catalog.to_string();
+            for sentinel in [sentinel_key, sentinel_upstream_model, "upstream.invalid", &upstream.url()] {
+                assert!(!catalog.contains(sentinel));
+            }
+
             // Sync path
             let sync_job_id = submit_generate_image_job_with_env(
                 env.clone(),
@@ -2572,6 +2642,7 @@ mod tests {
                     output_scope: OutputScope::Project {
                         project_id: "proj-e2e".to_string(),
                     },
+                    transparent_background: true,
                     extra_params: None,
                 },
             )
@@ -2614,6 +2685,7 @@ mod tests {
                     output_scope: OutputScope::Project {
                         project_id: "proj-e2e".to_string(),
                     },
+                    transparent_background: false,
                     extra_params: None,
                 },
             )
@@ -2756,6 +2828,7 @@ mod tests {
                 output_scope: OutputScope::Project {
                     project_id: "proj-dl".to_string(),
                 },
+                transparent_background: false,
                 extra_params: None,
             },
         )
@@ -2849,6 +2922,7 @@ mod tests {
                 output_scope: OutputScope::BatchCrop {
                     batch_id: "batch-session-42".to_string(),
                 },
+                transparent_background: false,
                 extra_params: None,
             },
         )
@@ -3132,6 +3206,7 @@ mod tests {
                         output_scope: OutputScope::Project {
                             project_id: "proj-err".to_string(),
                         },
+                        transparent_background: false,
                         extra_params: None,
                     },
                 )
@@ -3188,6 +3263,7 @@ mod tests {
                     output_scope: OutputScope::Project {
                         project_id: "proj-err".to_string(),
                     },
+                    transparent_background: false,
                     extra_params: None,
                 },
             )
@@ -3252,6 +3328,7 @@ mod tests {
                     output_scope: OutputScope::Project {
                         project_id: "proj-err".to_string(),
                     },
+                    transparent_background: false,
                     extra_params: None,
                 },
             )
@@ -3390,6 +3467,7 @@ mod tests {
                     output_scope: OutputScope::Project {
                         project_id: "proj-b2".to_string(),
                     },
+                    transparent_background: false,
                     extra_params: None,
                 },
             )
@@ -3525,6 +3603,7 @@ mod tests {
                 output_scope: OutputScope::Project {
                     project_id: "proj-wal".to_string(),
                 },
+                transparent_background: false,
                 extra_params: None,
             },
         )
@@ -3678,6 +3757,7 @@ mod tests {
                 output_scope: OutputScope::Project {
                     project_id: "proj-race".to_string(),
                 },
+                transparent_background: false,
                 extra_params: None,
             },
         )
@@ -3747,6 +3827,7 @@ mod tests {
                     output_scope: OutputScope::Project {
                         project_id: "proj-race".to_string(),
                     },
+                    transparent_background: false,
                     extra_params: None,
                 },
             )
@@ -3820,6 +3901,7 @@ mod tests {
                 output_scope: OutputScope::Project {
                     project_id: "proj-race".to_string(),
                 },
+                transparent_background: false,
                 extra_params: None,
             },
         )

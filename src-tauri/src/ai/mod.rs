@@ -15,6 +15,7 @@ pub struct ManagedImageRequest {
     pub aspect_ratio: String,
     pub resolution: String,
     pub reference_images: Vec<String>,
+    pub transparent_background: bool,
     pub extra_params: Option<Map<String, Value>>,
 }
 

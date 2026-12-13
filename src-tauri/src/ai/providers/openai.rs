@@ -134,6 +134,8 @@ pub struct ImageRequestProfileWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_format: Option<ResponseFormatMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<ResponseFormatMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub async_mode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_reference_images: Option<bool>,
@@ -153,6 +155,7 @@ pub struct ImageRequestProfile {
     pub send_ratio: bool,
     pub response_format: ResponseFormatMode,
     pub output_format: ResponseFormatMode,
+    pub background: ResponseFormatMode,
     pub async_mode: bool,
     pub supports_reference_images: bool,
     pub edit_format: ImageEditFormat,
@@ -171,6 +174,7 @@ impl ImageRequestProfile {
                 send_ratio: false,
                 response_format: ResponseFormatMode::Omit,
                 output_format: ResponseFormatMode::Omit,
+                background: ResponseFormatMode::Omit,
                 async_mode: false,
                 supports_reference_images: true,
                 edit_format: ImageEditFormat::Multipart,
@@ -184,6 +188,7 @@ impl ImageRequestProfile {
                 send_ratio: true,
                 response_format: ResponseFormatMode::Value("url".to_string()),
                 output_format: ResponseFormatMode::Omit,
+                background: ResponseFormatMode::Omit,
                 async_mode: true,
                 supports_reference_images: true,
                 edit_format: ImageEditFormat::Multipart,
@@ -197,6 +202,7 @@ impl ImageRequestProfile {
                 send_ratio: false,
                 response_format: ResponseFormatMode::Omit,
                 output_format: ResponseFormatMode::Omit,
+                background: ResponseFormatMode::Omit,
                 async_mode: false,
                 supports_reference_images: true,
                 edit_format: ImageEditFormat::Multipart,
@@ -240,6 +246,9 @@ impl ImageRequestProfile {
         }
         if let Some(output_format) = wire.output_format {
             profile.output_format = output_format;
+        }
+        if let Some(background) = wire.background {
+            profile.background = background;
         }
         if let Some(async_mode) = wire.async_mode {
             profile.async_mode = async_mode;
@@ -310,6 +319,13 @@ impl ImageRequestProfile {
         match &self.response_format {
             ResponseFormatMode::Omit => None,
             ResponseFormatMode::Value(value) => Some(value.as_str()),
+        }
+    }
+
+    pub fn resolve_background(&self, enabled: bool) -> Option<&str> {
+        match (enabled, &self.background) {
+            (true, ResponseFormatMode::Value(value)) => Some(value),
+            _ => None,
         }
     }
 
@@ -397,6 +413,7 @@ pub(crate) fn build_profile_generation_body(
     prompt: &str,
     aspect_ratio: &str,
     resolution: &str,
+    transparent_background: bool,
 ) -> Value {
     let mut body = json!({
         "model": upstream_model_id,
@@ -415,6 +432,9 @@ pub(crate) fn build_profile_generation_body(
     if let Some(output_format) = profile.resolve_output_format() {
         body["output_format"] = Value::String(output_format.to_string());
     }
+    if let Some(background) = profile.resolve_background(transparent_background) {
+        body["background"] = Value::String(background.to_string());
+    }
     if let Some(response_format) = profile.resolve_response_format() {
         body["response_format"] = Value::String(response_format.to_string());
     }
@@ -430,6 +450,7 @@ pub(crate) fn build_profile_edit_text_fields(
     prompt: &str,
     aspect_ratio: &str,
     resolution: &str,
+    transparent_background: bool,
 ) -> Vec<(String, String)> {
     let mut fields = vec![
         ("model".to_string(), upstream_model_id.to_string()),
@@ -441,6 +462,9 @@ pub(crate) fn build_profile_edit_text_fields(
     }
     if let Some(output_format) = profile.resolve_output_format() {
         fields.push(("output_format".to_string(), output_format.to_string()));
+    }
+    if let Some(background) = profile.resolve_background(transparent_background) {
+        fields.push(("background".to_string(), background.to_string()));
     }
     if let Some(response_format) = profile.resolve_response_format() {
         fields.push(("response_format".to_string(), response_format.to_string()));
@@ -644,6 +668,7 @@ async fn build_edit_multipart_form(
         &request.prompt,
         &request.aspect_ratio,
         &request.resolution,
+        request.transparent_background,
     ) {
         form = form.text(name, value);
     }
@@ -680,6 +705,7 @@ async fn build_edit_json_body(
         &request.prompt,
         &request.aspect_ratio,
         &request.resolution,
+        request.transparent_background,
     );
     let mut images = Vec::with_capacity(request.reference_images.len());
     for source in &request.reference_images {
@@ -753,6 +779,7 @@ pub(crate) async fn submit_managed_openai_image(
             &request.prompt,
             &request.aspect_ratio,
             &request.resolution,
+            request.transparent_background,
         );
         client
             .post(endpoint)
@@ -1063,6 +1090,93 @@ mod tests {
         }
     }
 
+    async fn capture_transparent_wire(
+        server: &mut super::super::wire_test_capture::WireServer,
+        adapter: Adapter,
+        profile: Value,
+        enabled: bool,
+        reference_count: usize,
+    ) -> super::super::wire_test_capture::Capture {
+        let route = make_route(&server.url, adapter, AuthType::Bearer,
+            "test-key-SENTINEL-37d29c", "studio-test", vec![], profile);
+        let request = ManagedImageRequest {
+            job_id: "job-wire".into(),
+            prompt: "test".into(),
+            aspect_ratio: "16:9".into(),
+            resolution: "2K".into(),
+            reference_images: (0..reference_count).map(|_| sample_png_data_url()).collect(),
+            transparent_background: enabled,
+            extra_params: None,
+        };
+        let client = build_upstream_client(Duration::from_secs(10)).unwrap();
+        submit_managed_openai_image(&client, &route, &request).await.unwrap();
+        let capture = server.take();
+        server.assert_empty();
+        capture
+    }
+
+    #[tokio::test]
+    async fn openai_transparent_generation_and_json_edit_only_add_background() {
+        use super::super::wire_test_capture::{Body, WireServer};
+        let mut server = WireServer::start().await;
+        for adapter in [Adapter::OpenaiImage, Adapter::OpenaiImageAsync] {
+            for count in 0..=2 {
+                let mut profile = json!({ "edit_format": "json_data_uri", "background": "transparent" });
+                let enabled = capture_transparent_wire(&mut server, adapter, profile.clone(), true, count).await;
+                let disabled = capture_transparent_wire(&mut server, adapter, profile.clone(), false, count).await;
+                profile["background"] = json!("omit");
+                let omitted = capture_transparent_wire(&mut server, adapter, profile, false, count).await;
+                assert_eq!(enabled.path, if count == 0 { "/v1beta/images/generations" } else { "/v1beta/images/edits" });
+                assert_eq!(enabled.path, disabled.path);
+                assert_eq!(disabled.path, omitted.path);
+                let (Body::Json(enabled), Body::Json(disabled), Body::Json(omitted)) =
+                    (enabled.body, disabled.body, omitted.body) else { panic!("expected JSON requests") };
+                assert_eq!(disabled, omitted);
+                let mut enabled: Value = serde_json::from_str(&enabled).unwrap();
+                assert_eq!(enabled.as_object_mut().unwrap().remove("background"), Some(json!("transparent")));
+                let disabled: Value = serde_json::from_str(&disabled).unwrap();
+                assert_eq!(enabled, disabled);
+                assert!(!disabled.as_object().unwrap().contains_key("background"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn openai_transparent_multipart_edit_preserves_all_reference_parts() {
+        use super::super::wire_test_capture::{Body, WireServer};
+        let mut server = WireServer::start().await;
+        for adapter in [Adapter::OpenaiImage, Adapter::OpenaiImageAsync] {
+            for image_field_mode in ["bracket_when_multiple", "first_single_rest_bracket"] {
+                for count in 1..=2 {
+                    let profile = json!({ "multipart_image_field": image_field_mode, "background": "transparent" });
+                    let enabled = capture_transparent_wire(&mut server, adapter, profile.clone(), true, count).await;
+                    let disabled = capture_transparent_wire(&mut server, adapter, profile, false, count).await;
+                    assert_eq!(enabled.path, "/v1beta/images/edits");
+                    assert_eq!(enabled.path, disabled.path);
+                    let (Body::Multipart(mut enabled), Body::Multipart(disabled)) = (enabled.body, disabled.body)
+                    else { panic!("expected multipart requests") };
+                    let background = STANDARD.encode(b"Content-Disposition: form-data; name=\"background\"\r\n\r\ntransparent");
+                    let index = enabled.iter().position(|part| part == &background).unwrap();
+                    enabled.remove(index);
+                    assert_eq!(enabled, disabled);
+                    let images: Vec<_> = disabled.into_iter().filter_map(|part| {
+                        let bytes = STANDARD.decode(part).unwrap();
+                        let header = bytes.split(|byte| *byte == b'\r').next().unwrap();
+                        let header = std::str::from_utf8(header).unwrap();
+                        let name = header.strip_prefix("Content-Disposition: form-data; name=\"")?.split('"').next()?;
+                        name.starts_with("image").then(|| name.to_owned())
+                    }).collect();
+                    let expected = match (count, image_field_mode) {
+                        (1, _) => vec!["image"],
+                        (2, "first_single_rest_bracket") => vec!["image", "image[]"],
+                        _ => vec!["image[]", "image[]"],
+                    };
+                    assert_eq!(images, expected);
+                }
+            }
+        }
+    }
+
     #[test]
     fn profile_ignores_unknown_fields_and_applies_adapter_defaults() {
         let raw = json!({
@@ -1109,6 +1223,7 @@ mod tests {
             "prompt",
             "16:9",
             "4K",
+            false,
         );
         assert_eq!(
             body,
@@ -1141,6 +1256,7 @@ mod tests {
             "prompt",
             "1:1",
             "1K",
+            false,
         );
         assert_eq!(
             body,
@@ -1173,6 +1289,7 @@ mod tests {
             "prompt",
             "4:3",
             "4K",
+            false,
         );
         assert_eq!(
             body,
@@ -1187,7 +1304,7 @@ mod tests {
         );
         assert!(p_async_omit_ref.supports_reference_images);
         assert_eq!(
-            build_profile_edit_text_fields(&p_async_omit_ref, "upstream-model-h", "prompt", "4:3", "4K"),
+            build_profile_edit_text_fields(&p_async_omit_ref, "upstream-model-h", "prompt", "4:3", "4K", false),
             vec![
                 ("model".to_string(), "upstream-model-h".to_string()),
                 ("prompt".to_string(), "prompt".to_string()),
@@ -1216,6 +1333,7 @@ mod tests {
             "prompt",
             "3:4",
             "512",
+            false,
         );
         assert_eq!(
             body,
@@ -1249,6 +1367,7 @@ mod tests {
             "prompt",
             "4:3",
             "4K",
+            false,
         );
         assert_eq!(
             body,
@@ -1306,7 +1425,7 @@ mod tests {
             ("other", "1:1", "1024x1024"),
         ] {
             let body =
-                build_profile_generation_body(&p_table, "upstream-model-t", "audit", ratio, res);
+                build_profile_generation_body(&p_table, "upstream-model-t", "audit", ratio, res, false);
             assert_eq!(
                 body,
                 json!({
@@ -1321,7 +1440,7 @@ mod tests {
                 "mismatch for resolution_table {res}/{ratio}"
             );
             let edit_fields =
-                build_profile_edit_text_fields(&p_table, "upstream-model-t", "audit", ratio, res);
+                build_profile_edit_text_fields(&p_table, "upstream-model-t", "audit", ratio, res, false);
             assert_eq!(
                 edit_fields,
                 vec![
@@ -1347,6 +1466,7 @@ mod tests {
             "prompt",
             "16:9",
             "2K",
+            false,
         );
         assert_eq!(
             body,
@@ -1442,6 +1562,7 @@ mod tests {
             aspect_ratio: "1:1".to_string(),
             resolution: "1K".to_string(),
             reference_images: vec![],
+            transparent_background: false,
             extra_params: None,
         };
 
@@ -1496,6 +1617,7 @@ mod tests {
             aspect_ratio: "1:1".to_string(),
             resolution: "1K".to_string(),
             reference_images: vec![sample_png_data_url()],
+            transparent_background: false,
             extra_params: None,
         };
         let err = submit_managed_openai_image(&client, &route, &req)
@@ -1529,6 +1651,7 @@ mod tests {
             aspect_ratio: "1:1".to_string(),
             resolution: "1K".to_string(),
             reference_images: vec![],
+            transparent_background: false,
             extra_params: None,
         };
         let err = submit_managed_openai_image(&client, &route, &req)
@@ -1590,6 +1713,7 @@ mod tests {
             aspect_ratio: "1:1".to_string(),
             resolution: "1K".to_string(),
             reference_images: vec![sample_png_data_url()],
+            transparent_background: false,
             extra_params: None,
         };
         let r1 = submit_managed_openai_image(&client, &route_h, &one_ref)
@@ -1989,7 +2113,7 @@ mod tests {
 
                     // 0 reference images: exact full-object JSON equality
                     let actual_gen =
-                        build_profile_generation_body(&profile, codename, "audit", ratio, resolution);
+                        build_profile_generation_body(&profile, codename, "audit", ratio, resolution, false);
                     assert_eq!(
                         actual_gen, expected_gen,
                         "generation body mismatch for {codename} {resolution}/{ratio}"
@@ -2006,6 +2130,7 @@ mod tests {
                             aspect_ratio: ratio.into(),
                             resolution: resolution.into(),
                             reference_images: (0..reference_count).map(|_| sample_png_data_url()).collect(),
+                            transparent_background: false,
                             extra_params: None,
                         }).await;
                         let capture = if reference_count == 0 || expected_supports_refs {
@@ -2028,6 +2153,7 @@ mod tests {
                         if expected_edit_format == ImageEditFormat::Multipart {
                             let edit_map: BTreeMap<String, String> = build_profile_edit_text_fields(
                                 &profile, codename, "audit", ratio, resolution,
+                                false,
                             )
                             .into_iter()
                             .collect();
