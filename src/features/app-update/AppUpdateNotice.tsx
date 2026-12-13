@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 
 import { UiButton, UiModal, UiPanel } from '@/components/ui';
 import { updateErrorKeys } from './appUpdateIpc';
+import { formatReleaseNotes } from './formatReleaseNotes';
 import type { AppUpdateController } from './useAppUpdate';
 
 export function AppUpdateNotice({ update }: { update: AppUpdateController }) {
@@ -16,17 +17,18 @@ export function AppUpdateNotice({ update }: { update: AppUpdateController }) {
     installing: t('appUpdate.installing'),
   }[phase];
   const actionable = phase === 'offered' || phase === 'ready';
+  const notes = phase === 'offered' && info.notes ? formatReleaseNotes(info.notes) : [];
 
   return (
     <>
       <UiPanel className="fixed bottom-16 right-4 z-50 w-[min(20rem,calc(100vw-2rem))] space-y-3 p-4">
         <h2 className="text-sm font-medium text-text-dark"><span role="status">{title}</span></h2>
-        {phase === 'offered' && info.notes && (
+        {notes.length > 0 && (
           <details className="text-xs leading-relaxed text-text-muted">
             <summary className="cursor-pointer">{t('appUpdate.releaseNotes')}</summary>
-            <p className="ui-scrollbar mt-2 max-h-[min(11rem,30vh)] overflow-y-auto whitespace-pre-wrap break-words">
-              {info.notes}
-            </p>
+            <div className="ui-scrollbar mt-2 max-h-[min(11rem,30vh)] overflow-y-auto whitespace-pre-wrap break-words">
+              {notes.map((line, index) => <p key={index}>{line}</p>)}
+            </div>
           </details>
         )}
         {phase === 'downloading' && (
@@ -65,7 +67,7 @@ export function AppUpdateNotice({ update }: { update: AppUpdateController }) {
         onClose={update.cancelRestart}
         footer={confirming && <>
           <UiButton type="button" onClick={update.cancelRestart}>{t('common.cancel')}</UiButton>
-          <UiButton type="button" variant="primary" onClick={() => void update.install(confirming)}>
+          <UiButton type="button" variant="primary" onClick={() => void update.install(confirming, 'confirming')}>
             {t('appUpdate.restart')}
           </UiButton>
         </>}

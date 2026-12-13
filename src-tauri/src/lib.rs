@@ -324,6 +324,12 @@ mod logging_tests {
     }
 
     #[test]
+    fn suppresses_updater_warning_logs() {
+        assert!(!upstream_transport_log_filter()
+            .would_enable("tauri_plugin_updater::updater", &tracing::Level::WARN));
+    }
+
+    #[test]
     fn default_log_level_is_info_without_debug_override() {
         assert_eq!(resolve_log_filter(None), "info");
         assert_eq!(resolve_log_filter(Some("   ")), "info");

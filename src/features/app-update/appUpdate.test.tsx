@@ -14,7 +14,7 @@ import { AppUpdateNotice } from './AppUpdateNotice';
 import { useAppUpdate } from './useAppUpdate';
 import type { UpdateInfo } from './appUpdateIpc';
 
-const release: UpdateInfo = { version: '1.0.0', notes: '<em>Release notes</em>' };
+const release: UpdateInfo = { version: '1.0.0', notes: '## 新增\n- <em>Release notes</em>\n\n* Next item' };
 const period = 6 * 60 * 60 * 1000;
 
 function UpdateUi() {
@@ -82,7 +82,9 @@ describe('desktop app updates', () => {
     const details = container.querySelector('details')!;
     expect(details.open).toBe(false);
     await act(async () => { details.open = true; });
-    expect(details.querySelector('p')?.textContent).toBe(release.notes);
+    expect([...details.querySelectorAll('p')].map((line) => line.textContent)).toEqual([
+      '新增', '• <em>Release notes</em>', '• Next item',
+    ]);
     expect(details.querySelector('em')).toBeNull();
     expect(download).not.toHaveBeenCalled();
 
@@ -189,6 +191,25 @@ describe('desktop app updates', () => {
     expect(install).not.toHaveBeenCalled();
     await click('重启更新');
     await click('重启更新', dialog()!);
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
+  it('only invokes install once when the confirmation button is clicked twice', async () => {
+    useCanvasStore.setState({ nodes: [{
+      id: 'generating', type: CANVAS_NODE_TYPES.textGeneration, position: { x: 0, y: 0 },
+      data: { inputText: '', generatedText: null, isGenerating: true },
+    }] });
+    await render();
+    await click('检查更新');
+    await click('下载');
+    await click('重启更新');
+
+    const confirm = [...dialog()!.querySelectorAll('button')].find((item) => item.textContent === '重启更新');
+    expect(confirm).toBeDefined();
+    await act(async () => {
+      confirm!.click();
+      confirm!.click();
+    });
     expect(install).toHaveBeenCalledTimes(1);
   });
 });

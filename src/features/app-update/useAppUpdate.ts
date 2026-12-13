@@ -24,14 +24,14 @@ export function useAppUpdate({ activeNodes, flush }: { activeNodes: () => readon
   const [checking, setChecking] = useState(false);
   const [confirming, setConfirming] = useState<UpdateInfo | null>(null);
   const dismissed = useRef(new Set<string>());
-  const actionPending = useRef(false);
+  const action = useRef<'idle' | 'confirming' | 'running'>('idle');
   const inFlightCheck = useRef<ReturnType<typeof checkAppUpdate> | null>(null);
   const disposeProgress = useRef<(() => void) | null>(null);
 
   useEffect(() => () => disposeProgress.current?.(), []);
 
   const check = useCallback(async (manual: boolean) => {
-    if (actionPending.current) return;
+    if (action.current !== 'idle') return;
     setChecking(true);
     if (manual) setFeedback(null);
     const result = await (inFlightCheck.current ??= checkAppUpdate());
@@ -72,14 +72,14 @@ export function useAppUpdate({ activeNodes, flush }: { activeNodes: () => readon
     }
   }
 
-  function beginAction() {
-    if (actionPending.current || inFlightCheck.current) return false;
-    actionPending.current = true;
+  function beginAction(from: 'idle' | 'confirming', to: 'confirming' | 'running') {
+    if (action.current !== from || inFlightCheck.current) return false;
+    action.current = to;
     return true;
   }
 
   async function download(info: UpdateInfo) {
-    if (!beginAction()) return;
+    if (!beginAction('idle', 'running')) return;
     setNotice({ phase: 'downloading', info, progress: { downloaded: 0, total: null } });
     let active = true;
     const registration = listenToUpdateProgress((progress) => {
@@ -99,32 +99,36 @@ export function useAppUpdate({ activeNodes, flush }: { activeNodes: () => readon
     dispose();
     disposeProgress.current = null;
     setNotice(result.ok ? { phase: 'ready', info, deferred: false } : { phase: 'offered', info, error: result.code });
-    actionPending.current = false;
+    action.current = 'idle';
   }
 
-  async function install(info: UpdateInfo) {
+  async function install(info: UpdateInfo, from: 'idle' | 'confirming') {
+    if (!beginAction(from, 'running')) return;
     setConfirming(null);
     setNotice({ phase: 'installing', info });
-    const saved = await flush().catch(() => false);
+    const saved = await flush().catch(() => {
+      logger.error('App update cancelled after project persistence failed');
+      return false;
+    });
     const result = saved ? await installAppUpdate() : { ok: false, code: 'save_failed' } as const;
     if (!result.ok) {
       setNotice({ phase: 'ready', info, deferred: false, error: result.code });
-      actionPending.current = false;
+      action.current = 'idle';
     }
   }
 
   function restart(info: UpdateInfo) {
-    if (!beginAction()) return;
-    if (activeNodes().some(({ data }) => data.isGenerating === true)) {
+    if (!activeNodes().some(({ data }) => data.isGenerating === true)) {
+      void install(info, 'idle');
+    } else if (beginAction('idle', 'confirming')) {
       setConfirming(info);
-    } else {
-      void install(info);
     }
   }
 
   function cancelRestart() {
+    if (action.current !== 'confirming') return;
+    action.current = 'idle';
     setConfirming(null);
-    actionPending.current = false;
   }
 
   return { notice, checking, feedback, confirming, check, later, download, restart, install, cancelRestart };
