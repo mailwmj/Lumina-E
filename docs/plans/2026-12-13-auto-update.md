@@ -37,7 +37,7 @@ dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIyQzAwQ0E0M0QwRTc2MEMKUldR
 
 ## 外部操作（lead 执行，需用户确认）
 
-- [x] 生成密钥对（2026-12-13，lead 本机 `~/.tauri/lumina-e-updater.*`）；待用户离线备份。
+- [x] 生成密钥对（2026-12-13，lead 本机 `~/.tauri/lumina-e-updater.*`）；按用户要求备份到私有仓库 `mailwmj/lumina-e-signing-backup`。
 - [x] `gh secret set TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（2026-12-13）。
 - [x] VPS：建 `/srv/lumina-updates`，装 G2c 的 nginx 配置并 reload（2026-12-13，用户同意；旧配置备份 `/root/luminae.nginx.bak-20261213`；公网冒烟 latest.json 200 + no-cache、缺失 404、/healthz 200、API 401）。
 
