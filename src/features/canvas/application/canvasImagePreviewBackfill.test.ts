@@ -166,6 +166,30 @@ function readyTierData(overrides: Record<string, unknown> = {}): Record<string, 
 }
 
 describe('canvas image display tiers backfill', () => {
+  it('collects a legacy node whose preview and reference still point at the original', () => {
+    // Pre-L9 nodes: the preview step kept the original, so the render ladder has a
+    // single tier, but the tier job is still collected and writes displayTiers.
+    const original = 'file:///legacy.jpg';
+    const nodes: CanvasWorkflowNode[] = [
+      createTierNode('legacy', CANVAS_NODE_TYPES.upload, readyTierData({
+        imageUrl: original,
+        previewImageUrl: original,
+        referenceImageUrl: original,
+      })),
+    ];
+
+    expect(collectCanvasImagePreviewJobs(nodes)).toEqual([]);
+    expect(collectCanvasImageDisplayTiersJobs(nodes)).toEqual([
+      {
+        kind: 'displayTiers',
+        nodeId: 'legacy',
+        imageUrl: original,
+        previewImageUrl: original,
+        referenceImageUrl: original,
+      },
+    ]);
+  });
+
   it('collects image nodes whose display tiers are missing or stale', () => {
     const nodes: CanvasWorkflowNode[] = [
       createTierNode('upload', CANVAS_NODE_TYPES.upload, readyTierData()),

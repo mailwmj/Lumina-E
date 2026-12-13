@@ -158,4 +158,50 @@ describe('useCanvasImagePreviewBackfill', () => {
       'ready.png',
     ]);
   });
+
+  it('does not retry a failed display tier job for the same source in the same session', async () => {
+    createNodeImageDisplayTiers.mockRejectedValueOnce(new Error('decode failed'));
+    useCanvasStore.setState({
+      nodes: [
+        imageNode('ready', {
+          previewImageUrl: 'ready.png.preview',
+          referenceImageUrl: 'ready.png.reference',
+        }),
+      ],
+    });
+
+    act(() => root.render(<Harness />));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(createNodeImageDisplayTiers).toHaveBeenCalledTimes(1);
+    expect(
+      (useCanvasStore.getState().nodes[0].data as { displayTiers?: unknown }).displayTiers
+    ).toBeUndefined();
+
+    // A later idle slot (interaction end) does not retry the failed source: the job key
+    // is marked completed on error, so the node keeps the two-tier fallback ladder until
+    // the app restarts or its imageUrl changes.
+    act(() => useCanvasImageQualityStore.getState().setInteractionActive(true));
+    act(() => useCanvasImageQualityStore.getState().setInteractionActive(false));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(createNodeImageDisplayTiers).toHaveBeenCalledTimes(1);
+
+    // Replacing the source changes the job key, so tiers are attempted again.
+    createNodeImageDisplayTiers.mockResolvedValue({
+      source: 'ready-replaced.png',
+      tiers: [{ edge: 1024, url: 'ready-replaced.png.tier', width: 1024, height: 1024 }],
+    });
+    act(() => {
+      useCanvasStore.getState().updateNodeDataWithoutHistory('ready', {
+        imageUrl: 'ready-replaced.png',
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(createNodeImageDisplayTiers).toHaveBeenCalledTimes(2);
+  });
 });
