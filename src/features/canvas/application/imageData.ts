@@ -62,6 +62,7 @@ export interface PreparedNodeImagePreview {
   previewImageUrl: string;
   referenceImageUrl: string;
   aspectRatio: string;
+  sourceHasAlpha?: boolean;
 }
 
 interface ErrorWithDetails extends Error {
@@ -580,6 +581,7 @@ export async function createNodeImagePreview(
         previewImageUrl: prepared.previewImagePath,
         referenceImageUrl: prepared.referenceImagePath || trimmedImageUrl,
         aspectRatio: prepared.aspectRatio,
+        sourceHasAlpha: prepared.sourceHasAlpha,
       };
     } catch (error) {
       logger.warn('[imageData] createNodeImagePreview tauri-source failed, fallback to browser path', {

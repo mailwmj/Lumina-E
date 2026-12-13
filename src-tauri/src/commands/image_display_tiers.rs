@@ -81,7 +81,7 @@ fn resolve_reused_image_display_tier(
     reuse_preview: Option<&(String, Vec<u8>)>,
     source_has_alpha: bool,
 ) -> Option<ReusedImageDisplayTier> {
-    // Previews are always JPEG, so reusing one would drop the source transparency.
+    // A legacy preview may be JPEG even if the source has transparency.
     if source_has_alpha {
         return None;
     }
@@ -273,6 +273,71 @@ mod tests {
     };
     use image::{DynamicImage, GenericImageView, Rgb, RgbImage, Rgba, RgbaImage};
     use std::io::Cursor;
+
+    #[tokio::test]
+    async fn generated_rgba_png_survives_download_strip_and_display_tiers() {
+        use crate::commands::image::download_and_persist_generated_image;
+        use crate::managed::{Adapter, AuthType, Route, Secret};
+        use std::time::Duration;
+
+        let sentinel = "upstream.invalid-SENTINEL-82e95";
+        let mut server = mockito::Server::new_async().await;
+        let route = Route {
+            revision: "rev-test".into(),
+            key_id: None,
+            adapter: Adapter::OpenaiImage,
+            base_url: url::Url::parse(&server.url()).unwrap(),
+            auth: AuthType::Bearer,
+            api_key: Secret::new("test-key-SENTINEL-82e95"),
+            upstream_model_id: "studio-wire".into(),
+            extra_headers: vec![],
+            request_profile: serde_json::json!({}),
+        };
+        let (width, height) = (2700, 900);
+        let pixels = RgbaImage::from_fn(width, height, |x, _| {
+            Rgba([10, 20, 30, [0, 128, 255][(3 * x / width) as usize]])
+        });
+        let mut png_bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png_bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.add_text_chunk("Comment".into(), sentinel.into()).unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(pixels.as_raw()).unwrap();
+        writer.finish().unwrap();
+        let download = server.mock("GET", "/result.png").with_status(200)
+            .with_header("content-type", "image/png").with_body(png_bytes)
+            .expect(1).create_async().await;
+        let dir = std::env::temp_dir().join(format!("g1-alpha-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = download_and_persist_generated_image(
+            &route, &format!("{}/result.png", server.url()), dir.clone(), "studio-test", "test-job",
+            Duration::from_secs(10),
+        ).await.unwrap();
+        download.assert_async().await;
+        assert!(path.ends_with(".png") && !path.contains(sentinel));
+        let original = std::fs::read(&path).unwrap();
+        assert!(!original.windows(sentinel.len()).any(|bytes| bytes == sentinel.as_bytes()));
+        assert_eq!(image::guess_format(&original).unwrap(), image::ImageFormat::Png);
+        let image = image::load_from_memory(&original).unwrap();
+        assert_eq!(image.to_rgba8(), pixels);
+
+        let plan = plan_image_display_tiers(width, height);
+        let tiers = encode_image_display_tiers(&image, &plan, None).unwrap();
+        assert_eq!(tiers.iter().map(|tier| tier.edge).collect::<Vec<_>>(), [512, 1024, 2048]);
+        for tier in tiers {
+            assert_eq!(tier.extension, "png");
+            let path = dir.join(format!("{}.{}", tier.edge, tier.extension));
+            std::fs::write(&path, tier.bytes).unwrap();
+            let bytes = std::fs::read(path).unwrap();
+            assert_eq!(image::guess_format(&bytes).unwrap(), image::ImageFormat::Png);
+            let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
+            let (w, h) = decoded.dimensions();
+            for (x, alpha) in [(w / 6, 0), (w / 2, 128), (5 * w / 6, 255)] {
+                assert_eq!(decoded.get_pixel(x, h / 2)[3], alpha, "{} tier", tier.edge);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn display_tiers_are_planned_only_when_the_source_is_large_enough() {

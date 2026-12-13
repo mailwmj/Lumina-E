@@ -4,8 +4,12 @@ use arboard::{Clipboard, ImageData};
 use directories::UserDirs;
 use fast_image_resize as fir;
 use fast_image_resize::images::Image as FirImage;
-use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Rgba, RgbaImage};
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, Rgba, RgbaImage};
 use imageproc::drawing::{draw_text_mut, text_size};
+
+mod preview;
+pub use preview::CreateImagePreviewResult;
+use preview::{encode_preview_derivative, preview_source_decoder};
 use png::{BitDepth, ColorType, Decoder, Encoder};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -1123,14 +1127,6 @@ pub struct PrepareNodeImageResult {
     pub aspect_ratio: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateImagePreviewResult {
-    pub preview_image_path: String,
-    pub reference_image_path: String,
-    pub aspect_ratio: String,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CropImageSourcePayload {
@@ -1816,12 +1812,9 @@ pub async fn create_image_preview(
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let trimmed = source.trim();
-        let reader = ImageReader::new(Cursor::new(&bytes))
-            .with_guessed_format()
-            .map_err(|e| format!("Failed to guess image format: {}", e))?;
-        let (raw_width, raw_height) = reader
-            .into_dimensions()
-            .map_err(|e| format!("Failed to parse image dimensions: {}", e))?;
+        let decoder = preview_source_decoder(&bytes)?;
+        let source_has_alpha = decoder.color_type().has_alpha();
+        let (raw_width, raw_height) = decoder.dimensions();
         let width = raw_width.max(1);
         let height = raw_height.max(1);
         let aspect_ratio = reduce_aspect_ratio(width, height);
@@ -1835,20 +1828,19 @@ pub async fn create_image_preview(
                 preview_image_path: trimmed.to_string(),
                 reference_image_path: trimmed.to_string(),
                 aspect_ratio,
+                source_has_alpha,
             });
         }
 
-        let image = image::load_from_memory(&bytes)
-            .map_err(|e| format!("Failed to decode image: {}", e))?;
+        let image = DynamicImage::from_decoder(decoder)
+            .map_err(|e| format!("Failed to decode image: {e}"))?;
         let preview_image_path = if needs_preview {
-            let preview_bytes = encode_image_at_dimensions(
+            let (preview_bytes, extension) = encode_preview_derivative(
                 &image,
                 preview_policy.target_dimensions(width, height),
-                ImageFormat::Jpeg,
-                90,
-                true,
+                source_has_alpha,
             )?;
-            persist_image_bytes(&app, &preview_bytes, "jpg", project_id.as_deref())?
+            persist_image_bytes(&app, &preview_bytes, extension, project_id.as_deref())?
         } else {
             trimmed.to_string()
         };
@@ -1872,6 +1864,7 @@ pub async fn create_image_preview(
             preview_image_path,
             reference_image_path,
             aspect_ratio,
+            source_has_alpha,
         })
     })
     .await

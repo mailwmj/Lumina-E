@@ -4,6 +4,7 @@ import { DEFAULT_ASPECT_RATIO } from '../domain/canvasNodes';
 /** Shared success finalizer for the polling path. Durable generationRecord is preserved. */
 export function completeImageGenerationResult(nodeId: string, image: {
   imageUrl: string; previewImageUrl: string; referenceImageUrl: string; aspectRatio?: string;
+  generatedImageHasAlpha?: boolean;
 }): void {
   useCanvasStore.getState().updateNodeData(nodeId, {
     ...image, aspectRatio: image.aspectRatio?.trim() || DEFAULT_ASPECT_RATIO,

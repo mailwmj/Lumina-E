@@ -6,7 +6,7 @@ import i18n from '@/i18n';
 import { ImageViewerModal } from './ImageViewerModal';
 const mocks = vi.hoisted(() => ({ continue: vi.fn(), close: vi.fn(), navigate: vi.fn() }));
 vi.mock('../application/continueFromImage', () => ({ continueFromImage: mocks.continue }));
-vi.mock('../hooks/useImageViewerTransform', () => ({ useImageViewerTransform: () => ({ containerRef: { current: null }, imageRef: { current: null }, scaleDisplayRef: { current: null }, viewerOpacity: 1, resetView: () => {}, handleImageMouseDown: () => {}, handleContainerMouseMove: () => {}, handleContainerMouseUp: () => {}, handleImageMouseMove: () => {}, handleImageLoad: () => {}, isPointOnImageContent: () => true }) }));
+vi.mock('../hooks/useImageViewerTransform', () => ({ useImageViewerTransform: () => ({ containerRef: { current: null }, mediaRef: { current: null }, imageRef: { current: null }, scaleDisplayRef: { current: null }, viewerOpacity: 1, resetView: () => {}, handleImageMouseDown: () => {}, handleContainerMouseMove: () => {}, handleContainerMouseUp: () => {}, handleImageMouseMove: () => {}, handleImageLoad: () => {}, isPointOnImageContent: () => true }) }));
 describe('image viewer result actions', () => {
   let container: HTMLDivElement; let root: Root;
   beforeEach(async () => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.clearAllMocks(); await i18n.changeLanguage('zh'); container = document.createElement('div'); document.body.append(container); root = createRoot(container); });

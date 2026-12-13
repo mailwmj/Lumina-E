@@ -75,6 +75,8 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
     clearImageMattingNodeError(id);
   }, [id]);
   const isExportResultNode = type === CANVAS_NODE_TYPES.exportImage;
+  const hasAlpha = isExportResultNode && data.imageUrl && data.generatedImageHasAlpha === true;
+  const imageSurface = hasAlpha ? 'checkerboard-surface' : 'bg-bg-dark';
   const isGenerating = typeof data.isGenerating === 'boolean' ? data.isGenerating : false;
   const generationError =
     typeof (data as { generationError?: unknown }).generationError === 'string'
@@ -202,7 +204,7 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
       onClick={() => setSelectedNode(id)}
     >
       <div
-        className={`relative h-full w-full overflow-hidden rounded-[var(--node-radius)] ${hasGenerationError ? 'bg-transparent' : 'bg-bg-dark'}`}
+        className={`relative h-full w-full overflow-hidden rounded-[var(--node-radius)] ${hasGenerationError ? 'bg-transparent' : imageSurface}`}
       >
         {data.imageUrl ? (
           <CanvasNodeImage
