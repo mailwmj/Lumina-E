@@ -243,7 +243,7 @@ pub struct PublicImageModelOptions {
     pub default_aspect_ratio: Option<String>,
     #[serde(default)]
     pub default_resolution: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_transparent_background: bool,
 }
 
@@ -539,7 +539,11 @@ mod tests {
         ] {
             let options: PublicImageModelOptions = serde_json::from_value(input).unwrap();
             assert_eq!(options.supports_transparent_background, expected);
-            assert_eq!(serde_json::to_value(options).unwrap()["supports_transparent_background"], expected);
+            let output = serde_json::to_value(options).unwrap();
+            assert_eq!(
+                output.get("supports_transparent_background").and_then(serde_json::Value::as_bool),
+                expected.then_some(true),
+            );
         }
     }
 
