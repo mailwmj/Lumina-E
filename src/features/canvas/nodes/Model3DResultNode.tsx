@@ -132,7 +132,7 @@ export const Model3DResultNode = memo(({ id, data, selected, width, height }: Mo
 
   const badges = (
     <>
-      <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-md border border-white/15 bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-white/90 backdrop-blur-sm">
+      <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-md border border-white/15 bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-white/90">
         <Cube className="h-3 w-3" />{t('model3d.result.badge')}
       </span>
       {isSplitResult && (

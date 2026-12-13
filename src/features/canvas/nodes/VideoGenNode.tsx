@@ -679,7 +679,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
                       />
                     </div>
                   )}
-                  <span className="pointer-events-none absolute bottom-0.5 right-0.5 z-10 max-w-[calc(100%-4px)] truncate rounded border border-white/25 bg-black/70 px-1 text-[10px] font-semibold leading-4 text-white shadow-md backdrop-blur-sm">
+                  <span className="pointer-events-none absolute bottom-0.5 right-0.5 z-10 max-w-[calc(100%-4px)] truncate rounded border border-white/25 bg-black/70 px-1 text-[10px] font-semibold leading-4 text-white shadow-md">
                     {reference.label}
                   </span>
                 </div>

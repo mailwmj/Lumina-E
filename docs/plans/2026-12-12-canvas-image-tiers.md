@@ -61,5 +61,7 @@ interface CanvasImageDisplayTiers { source: string; tiers: CanvasImageDisplayTie
 - Q1：60 张 2000² 全局视图（有 `displayTiers`），页面渲染进程 RSS ≤ 512 预览组（308 MiB）+10%，平移窗口解码 CPU ≤ 512 预览组 2×，无 > 100ms 长任务。
 - Q2：同屏 3 张各 ≥ 1200 物理像素，3/3 显示 ≥ 2048 档或顶档。
 - S3：单张放大到 zoom 5 且超出视口，显示顶档。
+- WebKit 桌面窗口：将 3:4 的细线测试图连到生图节点，保持「引用图片」编号可见，放大到图片约 722 × 965 CSS 像素。停稳后截取窗口，与同一档图片在画布外同尺寸直显对比，检查细线、文字和连线清晰度。仅检查 `naturalWidth` 或无头截图会漏掉合成时的模糊。
+  - 节点角标用半透明深色底，避免 `backdrop-filter` 让 WebKit 把整个缩放视口按低分辨率合成。2026-12-13 在 WebKitGTK 复测，DPR 1 下黑白竖线的灰度标准差从 70 恢复到直显的 104，DPR 2 下节点和直显均为 116。
 - 无 `displayTiers` 的旧节点：行为不劣于现状（预览 → 按需顶档）。
 - L7 缩放、L8 平移 bench 不劣于 v0.2.70 +10%；`npm run verify`、`cargo test` 通过。
