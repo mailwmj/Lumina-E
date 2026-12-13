@@ -293,6 +293,62 @@ describe('resume and replay guards', () => {
     })).toBe(false);
   });
 
+  const approval = (state: string, approved: boolean, reason?: string) => ({
+    type: 'tool-generate_image', toolCallId: 'g', state, input: {}, approval: { id: 'a', approved, reason },
+  });
+
+  it('waits for every image proposal of a step before resuming', () => {
+    expect(shouldResumeAfterToolOutput({ messages: assistantWith(approval('approval-requested', false)) })).toBe(false);
+    expect(shouldResumeAfterToolOutput({
+      messages: assistantWith(approval('approval-responded', true), { type: 'tool-generate_image', toolCallId: 'h', state: 'approval-requested', input: {}, approval: { id: 'b' } }),
+    })).toBe(false);
+  });
+
+  it('resumes after an approval or a change request, and not after a plain cancel', () => {
+    expect(shouldResumeAfterToolOutput({ messages: assistantWith(approval('approval-responded', true)) })).toBe(true);
+    expect(shouldResumeAfterToolOutput({ messages: assistantWith(approval('approval-responded', false, '改成冷光')) })).toBe(true);
+    // AI SDK answers a plain cancellation by returning to idle, so it must not start a run of its own.
+    expect(shouldResumeAfterToolOutput({ messages: assistantWith(approval('approval-responded', false)) })).toBe(false);
+  });
+
+  it('does not resume while another question of the step is still open', () => {
+    expect(shouldResumeAfterToolOutput({
+      messages: assistantWith({ ...ask('output-available'), output: { q: { selected: ['a'] } } }, ask('input-available')),
+    })).toBe(false);
+  });
+
+  it('finds every question still waiting at the end of the conversation', () => {
+    expect(pendingQuestionCallIds(assistantWith(
+      ask('input-available'),
+      { type: 'tool-ask_user', toolCallId: 'q2', state: 'input-available', input: {} },
+    ))).toEqual(['q', 'q2']);
+  });
+
+  it('denies image proposals a later message superseded and leaves the rest alone', () => {
+    const messages = [
+      userMessage('x'),
+      { id: 'a', role: 'assistant', parts: [approval('approval-requested', false)] } as unknown as CanvasAgentUIMessage,
+      userMessage('y'),
+    ];
+    expect(withoutIncompleteToolCalls(messages)[1].parts[0]).toMatchObject({
+      state: 'approval-responded', approval: { approved: false },
+    });
+    const approved = [
+      userMessage('x'),
+      { id: 'a', role: 'assistant', parts: [approval('approval-responded', true)] } as unknown as CanvasAgentUIMessage,
+      userMessage('y'),
+    ];
+    expect(withoutIncompleteToolCalls(approved)[1].parts[0]).toMatchObject({ approval: { approved: false } });
+    // A decision the model already saw, and the last message, are sent as they are.
+    const decided = [
+      userMessage('x'),
+      { id: 'a', role: 'assistant', parts: [approval('approval-responded', false, '改成冷光')] } as unknown as CanvasAgentUIMessage,
+      userMessage('y'),
+    ];
+    expect(withoutIncompleteToolCalls(decided)[1]).toBe(decided[1]);
+    expect(withoutIncompleteToolCalls([userMessage('x'), decided[1]])[1]).toBe(decided[1]);
+  });
+
   it('drops stopped tool calls but keeps a skipped question visible as unanswered', () => {
     const [, assistant] = withoutIncompleteToolCalls(assistantWith(generate('input-available'), ask('input-available')));
     expect(assistant.parts).toEqual([expect.objectContaining({
