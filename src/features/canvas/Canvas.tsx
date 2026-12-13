@@ -24,6 +24,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type DragEvent as ReactDragEvent,
   type WheelEvent as ReactWheelEvent,
+  type SyntheticEvent,
 } from 'react';
 import {
   ReactFlow,
@@ -316,6 +317,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const imageClipboardSession = useRef(new CanvasImageClipboardSession());
   const nodeContextMenuSequenceRef = useRef(0);
   const imageQualitySettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const imageQualityIntentRef = useRef<CanvasImageFocusIntent>({});
+  const pendingImageSizesRef = useRef(new Set<string>());
   const latestZoomFocusPointRef = useRef<{
     point: { x: number; y: number };
     timestamp: number;
@@ -459,6 +462,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     viewport?: Viewport,
     intent: CanvasImageFocusIntent = {}
   ) => {
+    imageQualityIntentRef.current = intent;
     if (imageQualitySettleTimerRef.current) {
       window.clearTimeout(imageQualitySettleTimerRef.current);
     }
@@ -476,6 +480,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       }
 
       const containerRect = container.getBoundingClientRect();
+      const pendingImageSizes = pendingImageSizesRef.current;
+      pendingImageSizes.clear();
       let pixelsBySrc: Map<string, number> | undefined;
       const loadedImagePixels = (url: string) => {
         if (!pixelsBySrc) {
@@ -487,7 +493,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
             }
           }
         }
-        return pixelsBySrc.get(resolveImageDisplayUrl(url));
+        const src = resolveImageDisplayUrl(url);
+        const pixels = pixelsBySrc.get(src);
+        if (pixels === undefined) pendingImageSizes.add(src);
+        return pixels;
       };
       setCanvasImageDisplayUrls(assignCanvasImageDisplayUrls({
         nodes: useCanvasStore.getState().nodes,
@@ -504,11 +513,27 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     }, CANVAS_IMAGE_QUALITY_SETTLE_DELAY_MS);
   }, [reactFlowInstance, setCanvasImageDisplayUrls]);
 
+  useEffect(() => useCanvasImageQualityStore.subscribe((state, previous) => {
+    if (previous.isInteractionActive && !state.isInteractionActive) {
+      scheduleCanvasImageFocus(undefined, imageQualityIntentRef.current);
+    }
+  }), [scheduleCanvasImageFocus]);
+
+  const handleCanvasImageLoad = useCallback(({ target }: SyntheticEvent) => {
+    if (!(target instanceof HTMLImageElement) || !target.hasAttribute('data-viewer-src')) return;
+    const wasPending = pendingImageSizesRef.current.delete(target.getAttribute('src') ?? '');
+    if (wasPending && imageQualitySettleTimerRef.current === null) {
+      scheduleCanvasImageFocus(undefined, imageQualityIntentRef.current);
+    }
+  }, [scheduleCanvasImageFocus]);
+
   useEffect(() => {
     if (imageQualitySettleTimerRef.current) {
       window.clearTimeout(imageQualitySettleTimerRef.current);
       imageQualitySettleTimerRef.current = null;
     }
+    pendingImageSizesRef.current.clear();
+    imageQualityIntentRef.current = {};
     setCanvasImageDisplayUrls({});
     resetInteractions();
   }, [currentProjectId, resetInteractions, setCanvasImageDisplayUrls]);
@@ -2460,6 +2485,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       className={`relative h-full w-full canvas-mode-${interactionMode} ${isSpacePanActive ? 'canvas-space-pan-active' : ''} ${hasMultiSelectionConnector ? 'canvas-multi-select-active' : ''}`}
       onPointerDownCapture={handleCanvasPointerDownCapture}
       onWheelCapture={handleCanvasWheelCapture}
+      onLoadCapture={handleCanvasImageLoad}
       onDrop={handleCanvasDrop}
       onDragOver={handleCanvasDragOver}
     >

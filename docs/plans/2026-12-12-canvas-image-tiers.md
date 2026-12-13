@@ -21,7 +21,7 @@
 - 只生成有意义的档：源长边 > `T × 1.25` 才生成档 `T`。例：源 2000 → 512、1024、顶档 2000；源 600 → 只有顶档；源 5000 → 512、1024、2048、顶档（参考图 4096 级）。
 - 逐级缩小（2048 从源缩，1024 从 2048 缩，512 从 1024 缩），沿用 `encode_image_at_dimensions` 的快速缩放；有透明通道存 PNG，否则 JPEG q88；用 `persist_image_bytes` 写入项目目录。
 - 复用已有预览：传入的 `previewImageUrl` 若与源不同且长边落在 `(768, 1024]`，直接作为 1024 档，不再编码。
-- 新节点与旧节点统一由现有的后台补齐（`useCanvasImagePreviewBackfill`）在空闲时生成并写入节点数据 `displayTiers`；不改任何生成/导入入口，`previewImageUrl` 语义不变（其他使用方不受影响）。
+- 新节点与旧节点统一由现有的后台补齐（`useCanvasImagePreviewBackfill`）在空闲时生成并写入节点数据 `displayTiers`；档位生成失败时同一任务最多尝试三次（700 ms / 1400 ms 退避），不阻塞其它任务。不改任何生成/导入入口，`previewImageUrl` 语义不变。
 
 ### 数据接口（已在基础分支提交，`canvasNodes.ts`）
 
@@ -41,9 +41,9 @@ interface CanvasImageDisplayTiers { source: string; tiers: CanvasImageDisplayTie
   - 需求 = 节点内图片（`object-contain` 后）长边 × zoom × DPR，上限为顶档长边。
   - 理想档 = 第一档满足 `edge ≥ 需求`，否则顶档（不允许放大显示；内存由预算兜底。2026-12-12 由 1.25 容差改定，因 1.25 会让 1024 档覆盖到 1280 物理像素，与 Q2 验收冲突）。
   - 优先级：缩放点下的节点（或刚缩放大小的节点）> 离缩放点/视口中心近 > 屏幕面积大。
-  - 预算：全部可见节点先占最低档；再按优先级逐个升到理想档，超出预算则取预算内能升到的最高档。成本 = 档位像素数（档位尺寸未知时按 `edge²`，回退顶档按 16MP；L10 起，只有一档且已加载的旧图按实际像素计费）。预算 `CANVAS_IMAGE_DECODE_BUDGET_PIXELS = 32_000_000`（约 128MB RGBA）。
+  - 预算：全部可见节点先占最低档；再按优先级逐个升到理想档，超出预算则取预算内能升到的最高档。成本 = 档位像素数（档位尺寸未知时按 `edge²`，回退顶档能读取已加载图的实际像素时按实计费，否则按 16MP）。预算 `CANVAS_IMAGE_DECODE_BUDGET_PIXELS = 32_000_000`（约 128MB RGBA）。
 - 视口外节点不分配，显示最低档（现有 IntersectionObserver 仍在 320px 外卸载 src）。
-- 交互中（平移/缩放/拖拽）不改分配；不再在移动开始时清空。
+- 交互中（平移/缩放/拖拽）不改分配；不再在移动开始时清空。全局交互状态结束时重新排期；若分配时用到了估算值，对应图片加载完成后再合并补算一次。
 - 换档：目标档先经解码队列预解码，完成后才换 `src`，期间保持当前图；目标变化时取消旧任务。降档同样先预解码。
 - store 改为 `{ isInteractionActive, displayUrlByNodeId }`，删除 `focusedNodeId / retainedOriginalNodeIds / requestedOriginalNodeIds / isOriginalImageMode` 及相关动作；bench `getImageQuality()` 与 `--pan-originals` 检查同步改为读新状态。
 

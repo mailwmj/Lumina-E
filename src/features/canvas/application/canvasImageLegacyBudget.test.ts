@@ -168,26 +168,29 @@ describe('canvas image budget for legacy nodes (L10)', () => {
     expect(withMeasuredDom.b).toBe('file:///tier-b-2048.jpg');
   });
 
-  it('still refuses the upgrade when four legacy neighbours leave no room for the 16 MP top tier', () => {
+  it('upgrades the focus when its measured top tier fits next to four legacy neighbours', () => {
     const focus = imageNode('focus', { x: 0, y: 0 }, 400);
-    const assigned = assignCanvasImageDisplayUrls({
+    const input = {
       nodes: [focus, ...neighbors(4)],
       viewport: ZOOMED_VIEWPORT,
       viewportSize: VIEWPORT_SIZE,
       devicePixelRatio: DPR,
       focusPoint: { x: 400, y: 400 },
-      loadedImagePixels: loadedPixels({
-        'file:///original-neighbor-0.jpg': 2048 * 2048,
-        'file:///original-neighbor-1.jpg': 2048 * 2048,
-        'file:///original-neighbor-2.jpg': 2048 * 2048,
-        'file:///original-neighbor-3.jpg': 2048 * 2048,
-      }),
-    });
+    };
+    const neighborsPixels = {
+      'file:///original-neighbor-0.jpg': 2048 * 2048,
+      'file:///original-neighbor-1.jpg': 2048 * 2048,
+      'file:///original-neighbor-2.jpg': 2048 * 2048,
+      'file:///original-neighbor-3.jpg': 2048 * 2048,
+    };
 
-    // 1.05 + 16.8 (measured) + 15 (delta to the *estimated* 16 MP top) = 32.8 MP.
-    // The real top of a legacy node that kept a separate preview is only 2048-4096 px,
-    // yet the fallback ladder has no dimensions for it, so this upgrade stays refused.
+    // 16.8 MP + 16 MP does not fit, but 16.8 MP + 9 MP does.
     expect(CANVAS_IMAGE_DECODE_BUDGET_PIXELS).toBe(32_000_000);
-    expect(assigned.focus).toBe('file:///preview-focus.jpg');
+    expect(assignCanvasImageDisplayUrls({ ...input, loadedImagePixels: loadedPixels(neighborsPixels) }).focus)
+      .toBe('file:///preview-focus.jpg');
+    expect(assignCanvasImageDisplayUrls({
+      ...input,
+      loadedImagePixels: loadedPixels({ ...neighborsPixels, 'file:///original-focus.jpg': 3000 * 3000 }),
+    }).focus).toBe('file:///original-focus.jpg');
   });
 });

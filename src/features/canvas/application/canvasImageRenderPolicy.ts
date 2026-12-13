@@ -366,20 +366,17 @@ export function assignCanvasImageDisplayUrls({
       || right.screenArea - left.screenArea;
   });
 
-  let usedPixels = candidates.reduce((sum, { tiers }) => {
-    const base = tiers[0];
-    // A legacy node with only one source already displays it; price it at its loaded size.
-    const loadedPixels = base.edge === null ? loadedImagePixels?.(base.url) : undefined;
-    return sum + (loadedPixels ?? base.costPixels);
-  }, 0);
+  const tierCost = (tier: CanvasImageResolvedTier) =>
+    (tier.edge === null ? loadedImagePixels?.(tier.url) : undefined) ?? tier.costPixels;
+  let usedPixels = candidates.reduce((sum, { tiers }) => sum + tierCost(tiers[0]), 0);
 
   for (const candidate of prioritized) {
     if (candidate.idealIndex === 0) {
       continue;
     }
-    const baseCost = candidate.tiers[0].costPixels;
+    const baseCost = tierCost(candidate.tiers[0]);
     for (let tierIndex = candidate.idealIndex; tierIndex >= 1; tierIndex -= 1) {
-      const delta = candidate.tiers[tierIndex].costPixels - baseCost;
+      const delta = tierCost(candidate.tiers[tierIndex]) - baseCost;
       if (usedPixels + delta <= normalizedBudget) {
         candidate.assignedIndex = tierIndex;
         usedPixels += delta;
