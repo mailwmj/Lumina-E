@@ -65,6 +65,15 @@ describe('managedModelMapping and availableModels integration', () => {
     expect(mapped.maxReferenceImages).toBeUndefined();
   });
 
+  it.each([undefined, false, true])('only enables transparent backgrounds with capability %s', (capability) => {
+    const model: PublicModel = {
+      public_model_id: 'studio-alpha-test', display_name: 'Studio Test', capability: 'image', sort_order: 1,
+      options: { aspect_ratios: ['1:1'], resolutions: ['2K'], supports_transparent_background: capability },
+    };
+    useManagedCatalogStore.getState().setModels([model]);
+    expect(listConfiguredImageModels()[0].supportsTransparentBackground).toBe(capability === true);
+  });
+
   it('adds only the 2 image models when managed catalog has 2 image models and 1 text model', () => {
     const settings = createEmptySettings();
     const beforeCount = listConfiguredImageModels(settings).length;

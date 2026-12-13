@@ -131,6 +131,7 @@ describe('shared image generation execution', () => {
     expect(sentInput).toEqual({
       public_model_id: STUDIO_MODEL_ID,
       prompt: 'A very long production prompt that should remain in node data, not the result title.',
+      transparent_background: false,
       aspect_ratio: '4:5',
       resolution: '2K',
       reference_images: [],

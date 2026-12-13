@@ -61,6 +61,7 @@ export interface ImageModelDefinition {
   aspectRatios: AspectRatioOption[];
   resolutions: ResolutionOption[];
   supportsEdit?: boolean;
+  supportsTransparentBackground: boolean;
   maxReferenceImages?: number;
   resolveResolutions?: (context: ImageModelRuntimeContext) => ResolutionOption[];
   extraParamsSchema?: ExtraParamDefinition[];

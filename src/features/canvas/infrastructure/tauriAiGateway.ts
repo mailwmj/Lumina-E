@@ -76,6 +76,9 @@ function buildImageJobInput(
     resolution: payload.resolution,
     reference_images: referenceImages,
     output_scope: payload.outputScope,
+    ...(payload.transparentBackground !== undefined
+      ? { transparent_background: payload.transparentBackground }
+      : {}),
     ...(payload.extraParams !== undefined ? { extra_params: payload.extraParams } : {}),
   };
 }

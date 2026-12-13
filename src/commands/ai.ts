@@ -13,6 +13,7 @@ export interface ImageJobInput {
   resolution: string;
   reference_images: string[];
   output_scope: ImageJobOutputScope;
+  transparent_background?: boolean;
   extra_params?: Record<string, unknown> | null;
 }
 
@@ -51,6 +52,9 @@ function buildSanitizedImageJobInput(input: ImageJobInput): ImageJobInput {
       ? { type: 'project', project_id: input.output_scope.project_id }
       : { type: 'batch_crop', batch_id: input.output_scope.batch_id },
     ...(input.extra_params !== undefined ? { extra_params: input.extra_params } : {}),
+    ...(input.transparent_background !== undefined
+      ? { transparent_background: input.transparent_background }
+      : {}),
   };
 }
 

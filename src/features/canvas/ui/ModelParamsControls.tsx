@@ -22,6 +22,7 @@ import {
   UiInput,
   UiCheckbox,
   UiSelect,
+  UiSwitch,
 } from '@/components/ui';
 
 interface ModelParamsControlsProps {
@@ -36,6 +37,7 @@ interface ModelParamsControlsProps {
   onAspectRatioChange: (aspectRatio: string) => void;
   outputCount?: ImageOutputCount;
   onOutputCountChange?: (outputCount: ImageOutputCount) => void;
+  transparentBackgroundControl?: { checked: boolean; onCheckedChange: (checked: boolean) => void };
   extraParams?: Record<string, unknown>;
   onExtraParamChange?: (key: string, value: boolean | number | string) => void;
   showWebSearchToggle?: boolean;
@@ -151,6 +153,7 @@ export const ModelParamsControls = memo(({
   onAspectRatioChange,
   outputCount,
   onOutputCountChange,
+  transparentBackgroundControl,
   extraParams,
   onExtraParamChange,
   showWebSearchToggle = false,
@@ -264,6 +267,7 @@ export const ModelParamsControls = memo(({
     [extraParamSchema]
   );
   const hasOtherParamsPanel = showWebSearchToggle || inlineExtraParamSchema.length > 0;
+  const transparency = selectedModel.supportsTransparentBackground ? transparentBackgroundControl : undefined;
 
   const togglePanel = (panel: PanelKind) => {
     if (openPanel === panel) {
@@ -402,6 +406,9 @@ export const ModelParamsControls = memo(({
           <SlidersHorizontal className={paramsIconClassName} />
           <span className={`${paramsPrimaryTextClassName} font-mono`}>{selectedAspectRatio.label}</span>
           <span className={paramsSecondaryTextClassName}>· {selectedResolution.label}</span>
+          {transparency?.checked && (
+            <span className={paramsSecondaryTextClassName}>· {t('modelParams.transparentBackgroundSummary')}</span>
+          )}
         </UiChipButton>
       </div>
 
@@ -706,6 +713,16 @@ export const ModelParamsControls = memo(({
                     );
                   })}
                 </div>
+              </div>
+            )}
+            {transparency && (
+              <div className="flex items-center justify-between rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-3 py-2 text-xs font-medium text-text-dark">
+                <span>{t('modelParams.transparentBackground')}</span>
+                <UiSwitch
+                  ariaLabel={t('modelParams.transparentBackground')}
+                  checked={transparency.checked}
+                  onCheckedChange={transparency.onCheckedChange}
+                />
               </div>
             )}
           </UiPanel>

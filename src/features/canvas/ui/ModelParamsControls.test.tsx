@@ -12,6 +12,7 @@ function model(id: string, providerId: string, displayName: string): ImageModelD
   return {
     id, providerId, providerName: providerId, displayName, mediaType: 'image', description: '', eta: '',
     defaultAspectRatio: '1:1', defaultResolution: '1K', aspectRatios: [], resolutions: [],
+    supportsTransparentBackground: false,
     resolveRequest: () => ({ requestModel: id, modeLabel: '' }),
   };
 }
@@ -68,7 +69,7 @@ it('closes the open panel on Escape', async () => {
 
 it('preserves exact displayName and catalog order for managed models with parenthesized suffixes', async () => {
   const managedModels = [
-    model('studio-std', MANAGED_PROVIDER_ID, 'Studio (Standard)'),
+    { ...model('studio-std', MANAGED_PROVIDER_ID, 'Studio (Standard)'), supportsTransparentBackground: true },
     model('studio-hd', MANAGED_PROVIDER_ID, 'Studio (HD)'),
   ];
   await act(async () => root.render(
@@ -88,4 +89,6 @@ it('preserves exact displayName and catalog order for managed models with parent
   expect(options.map((el) => el.textContent)).toEqual(['Studio (Standard)', 'Studio (HD)']);
   await act(async () => options[1].click());
   expect(onModelChange).toHaveBeenCalledWith('studio-hd');
+  await act(() => triggers()[1].click());
+  expect(document.body.querySelector('[role="switch"]')).toBeNull();
 });

@@ -258,6 +258,8 @@
     "storyboardLine": "分镜 {{index}}：{{content}}"
   },
   "modelParams": {
+    "transparentBackground": "透明背景",
+    "transparentBackgroundSummary": "透明",
     "provider": "供应商",
     "model": "模型",
     "noImageModel": "暂无可用模型",

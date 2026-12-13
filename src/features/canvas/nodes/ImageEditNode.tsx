@@ -506,6 +506,9 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
                 model: modelId,
                 size: nextSize,
                 requestAspectRatio: nextAspectRatio,
+                ...(modelId !== selectedModel.id && !model.supportsTransparentBackground
+                  ? { transparentBackground: false }
+                  : {}),
               });
               setLastImageModelSelection({ providerId: model.providerId, modelId });
             }}
@@ -520,6 +523,10 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
               updateLastImageGenerationOptions({ requestAspectRatio: aspectRatio });
             }
             }
+            transparentBackgroundControl={{
+              checked: data.transparentBackground === true,
+              onCheckedChange: (checked) => updateNodeData(id, { transparentBackground: checked }),
+            }}
             outputCount={outputCount}
             onOutputCountChange={(nextOutputCount) => {
               updateNodeData(id, { outputCount: nextOutputCount });

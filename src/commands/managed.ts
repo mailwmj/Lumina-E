@@ -49,6 +49,7 @@ export interface PublicImageModelOptions {
   resolutions: string[];
   default_aspect_ratio?: string | null;
   default_resolution?: string | null;
+  supports_transparent_background?: boolean;
 }
 
 /** Model3d parameters an upstream may not support; absent means all are supported. */

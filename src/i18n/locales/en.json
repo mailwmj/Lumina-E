@@ -261,6 +261,8 @@
     "storyboardLine": "Storyboard {{index}}: {{content}}"
   },
   "modelParams": {
+    "transparentBackground": "Transparent background",
+    "transparentBackgroundSummary": "Transparent",
     "provider": "Provider",
     "model": "Model",
     "noImageModel": "No model available",
