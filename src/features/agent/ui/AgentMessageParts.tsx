@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { useTranslation } from 'react-i18next';
 
 import { AgentActivity } from '@/components/beui/agents/agent-activity';
-import type { AgentActivityItem } from '@/components/beui/agents/agent-activity/types';
+import type { AgentActivityStep } from '@/components/beui/agents/agent-activity/types';
 import { ApprovalCard, type ApprovalCardAnswers } from '@/components/beui/agents/approval-card';
 import { ReasoningText } from '@/components/beui/agents/loading-states';
 import { StreamingResponse } from '@/components/beui/agents/streaming-response';
@@ -190,16 +190,21 @@ export function AgentMessageParts({ message, streaming, interactive, requestedIm
 }) {
   const { t } = useTranslation();
   const toolParts = message.parts.filter(isToolPart);
-  const working = streaming && toolParts.some(isRunning);
   const awaitingAnswer = interactive && toolParts.some(isUnansweredQuestion);
   const images = useReadyImageCount(toolParts);
-  const activityItems: AgentActivityItem[] = toolParts.map((part) => ({
+  const activityItems: AgentActivityStep[] = toolParts.map((part) => ({
     id: part.toolCallId,
     type: 'step',
     label: t(`agent.activity.${part.type.slice('tool-'.length)}`),
     status: interactive && (isUnansweredQuestion(part) || needsConfirmation(part)) ? 'pending'
       : streaming && isRunning(part) ? 'active' : 'complete',
   }));
+  const stepStart = message.parts.map((part) => part.type).lastIndexOf('step-start');
+  for (const part of streaming ? message.parts.slice(stepStart + 1) : []) {
+    if (part.type !== 'data-preparing-tool' || !part.data) continue;
+    activityItems.push({ id: `input-${part.id}`, type: 'step', label: t(`agent.activity.${part.data}`), status: 'active' });
+  }
+  const working = activityItems.some((item) => item.status === 'active');
   const lastPart = message.parts[message.parts.length - 1];
   const thinking = streaming && (!lastPart || lastPart.type === 'reasoning' || lastPart.type === 'step-start');
 

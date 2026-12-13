@@ -23,6 +23,7 @@ import { useAgentUiStore } from '@/features/agent/stores/agentUiStore';
 import { AgentConversation } from '@/features/agent/ui/AgentConversation';
 import { AgentImageGrid } from '@/features/agent/ui/AgentImageGrid';
 import { ModelPickers } from '@/features/agent/ui/ModelPickers';
+import { disposeAgentChat, ensureAgentChat } from '@/features/agent/ui/agentChatRegistry';
 import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import i18n from '@/i18n';
@@ -534,7 +535,9 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    disposeAgentChat(makeThread().id);
     useAgentUiStore.getState().removeThread(makeThread().id);
+    resetAgentThreadPersistence();
     vi.unstubAllGlobals();
   });
 
@@ -550,10 +553,16 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     imageResolution: '2K',
   });
 
-  const mountConversation = async (messages: CanvasAgentUIMessage[] = []) => {
+  const mountConversation = async (messages: CanvasAgentUIMessage[] = [], reload = false) => {
     const thread = makeThread();
     useAgentUiStore.getState().upsertThread(thread);
-    const chat = new Chat<CanvasAgentUIMessage>({
+    if (reload) {
+      const invoke = mocks.invoke.getMockImplementation()!;
+      mocks.invoke.mockImplementation((command, args) => command === 'get_agent_thread_messages'
+        ? Promise.resolve(messages.map((message, index) => serializeAgentMessage(message, thread.id, index, 0)))
+        : invoke(command, args));
+    }
+    const chat = reload ? await ensureAgentChat(thread.projectId, thread.id) : new Chat<CanvasAgentUIMessage>({
       id: thread.id, messages,
       transport: new AgentChatTransport(() => ({
         llmModelId: thread.llmModelId, imageModelId: thread.imageModelId, imageResolution: thread.imageResolution,
@@ -668,6 +677,18 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
     expect(useCanvasStore.getState().nodes).toHaveLength(0);
     expect(resolveTurnBudget(chat.messages, 4).used).toBe(0);
+  });
+
+  it('removes all action buttons from a closed image proposal', async () => {
+    replayManagedSteps({ tool_calls: [toolDelta('generate_image', 'g1', { prompt: '暖光画室' })] });
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '画画室' }));
+    const card = container.querySelector('[data-state="pending"]')!;
+    expect(card.querySelector('button')?.textContent).toBe(i18n.t('agent.confirm.generate'));
+    await click(button(i18n.t('agent.confirm.cancel')));
+
+    expect(card.getAttribute('data-state')).toBe('rejected');
+    expect(card.querySelectorAll('button')).toHaveLength(0);
   });
 
   it('sends change feedback to the model as a tool denial and asks again with a revised prompt', async () => {
@@ -1177,20 +1198,21 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     expect(container.textContent).toContain('图片好了');
   });
 
-  it('shows a persisted approval that was answered before reload as decided and denies it in the next request', async () => {
+  const interruptedApproval = {
+    type: 'tool-generate_image', toolCallId: 'g1', state: 'approval-responded',
+    input: { prompt: '暖光画室' }, approval: { id: 'approval-1', approved: true },
+  } as const;
+
+  it('shows a persisted approval with no execution result as cancelled on reload and denies it in the next request', async () => {
     const requests = replayManagedSteps({ content: '好的' });
     await mountConversation([userMessage('画画室'), {
-      id: 'a1', role: 'assistant', parts: [
-        { type: 'step-start' },
-        {
-          type: 'tool-generate_image', toolCallId: 'g1', state: 'approval-responded',
-          input: { prompt: '暖光画室' }, approval: { id: 'approval-1', approved: true },
-        },
-      ],
-    } as never]);
+      id: 'a1', role: 'assistant', parts: [{ type: 'step-start' }, interruptedApproval],
+    }], true);
 
     expect(approvalCards()).toHaveLength(0);
-    expect(cardsWithState('approved')).toHaveLength(1);
+    expect(cardsWithState('approved')).toHaveLength(0);
+    expect(cardsWithState('rejected')).toHaveLength(1);
+    expect(cardsWithState('rejected')[0].textContent).toContain(i18n.t('agent.confirm.rejected'));
     expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
 
     const composer = container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${i18n.t('agent.composer.placeholder')}"]`)!;
@@ -1202,6 +1224,23 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     expectPairedToolCalls(requests[0].messages);
     expect(requests[0].messages.find((message) => message.tool_call_id === 'g1')).toMatchObject({ content: 'Tool call execution denied.' });
     expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
+  });
+
+  it('does not replay an interrupted approval when another proposal is approved after reload', async () => {
+    const requests = replayManagedSteps({ content: '好了' });
+    const chat = await mountConversation([userMessage('画画室'), {
+      id: 'a1', role: 'assistant', parts: [{ type: 'step-start' }, interruptedApproval, {
+        type: 'tool-generate_image', toolCallId: 'g2', state: 'approval-requested',
+        input: { prompt: '冷光画室' }, approval: { id: 'approval-2' },
+      }],
+    }], true);
+    expect(approvalCards()).toHaveLength(1);
+    await click(cardButton(i18n.t('agent.confirm.generate'), approvalCards()[0]));
+    await vi.waitFor(() => expect(chat.status).toBe('ready'));
+
+    expect(mocks.runImageGenerationNodes).toHaveBeenCalledTimes(1);
+    expectPairedToolCalls(requests[0].messages);
+    expect(requests[0].messages.find((message) => message.tool_call_id === 'g1')?.content).toBe('Tool call execution denied.');
   });
 
   it('stops a run that is executing after approval and keeps the next request paired', async () => {
@@ -1295,7 +1334,12 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     expectPairedToolCalls(requests[1].messages);
   });
 
-  it('hides streamed card arguments until the input validates and then shows the card', async () => {
+  it.each([
+    { tool: 'generate_image', head: '{"prompt":"暖光画室",', tail: '"count":1}', label: '暖光画室' },
+    { tool: 'ask_user', head: '{"questions":[{"title":"店名是什么？",', tail: '"id":"name"}]}', label: '店名是什么？' },
+  ])('shows $tool activity without exposing streamed card arguments before validation', async ({ tool, head, tail, label }) => {
+    const sentinels = ['test-key-SENTINEL-34a5be', 'upstream.invalid'];
+    const fragment = `{"ignored":${JSON.stringify(sentinels)},${head.slice(1)}`;
     let release!: () => void;
     const released = new Promise<void>((resolve) => { release = resolve; });
     mocks.invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
@@ -1304,9 +1348,9 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
       queueMicrotask(async () => {
         onEvent.emit({ type: 'head', status: 200, content_type: 'text/event-stream; charset=utf-8' });
         onEvent.emit({ type: 'chunk', text: sseFrame({ choices: [{ index: 0, delta: { content: '先确认一下：' }, finish_reason: null }] }) });
-        onEvent.emit({ type: 'chunk', text: sseFrame({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'g1', type: 'function', function: { name: 'generate_image', arguments: '{"prompt":"暖光画室",' } }] }, finish_reason: null }] }) });
+        onEvent.emit({ type: 'chunk', text: sseFrame({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'g1', type: 'function', function: { name: tool, arguments: fragment } }] }, finish_reason: null }] }) });
         await released;
-          onEvent.emit({ type: 'chunk', text: sseFrame({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"count":1}' } }] }, finish_reason: null }] }) });
+        onEvent.emit({ type: 'chunk', text: sseFrame({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: tail } }] }, finish_reason: null }] }) });
         onEvent.emit({ type: 'chunk', text: sseFrame({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) });
         onEvent.emit({ type: 'chunk', text: 'data: [DONE]\n\n' });
         onEvent.emit({ type: 'end' });
@@ -1315,16 +1359,22 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     });
     const chat = await mountConversation();
     await act(async () => { void chat.sendMessage({ text: '画画室' }); });
-    await vi.waitFor(() => expect(container.textContent).toContain('先确认一下：'));
-
-    // Card inputs only appear once the arguments validate; partial JSON never reaches the panel.
-    expect(container.textContent).not.toContain('暖光画室');
-    expect(container.textContent).not.toContain('{"prompt"');
-    expect(approvalCards()).toHaveLength(0);
-
-    release();
-    await vi.waitFor(() => expect(approvalCards()).toHaveLength(1));
-    expect(approvalCards()[0].textContent).toContain('暖光画室');
+    try {
+      await vi.waitFor(() => expect(container.querySelector('[data-state="working"]')?.textContent ?? '').toContain(i18n.t(`agent.activity.${tool}`)));
+      expect(cardsWithState('pending')).toHaveLength(0);
+      const stored = serializeAgentMessage(chat.messages[chat.messages.length - 1], chat.id, 1, 0).partsJson;
+      for (const secret of [label, ...sentinels]) {
+        expect(container.textContent).not.toContain(secret);
+        expect(JSON.stringify(chat.messages)).not.toContain(secret);
+        expect(stored).not.toContain(secret);
+      }
+      expect(stored).not.toContain('data-preparing-tool');
+    } finally {
+      await act(async () => release());
+    }
+    await vi.waitFor(() => expect(cardsWithState('pending')).toHaveLength(1));
+    expect(cardsWithState('pending')[0].textContent).toContain(label);
+    expect(container.querySelector('[data-state="working"]')).toBeNull();
   });
 
   it('asks the same question again after a resume without leaving two answerable cards', async () => {

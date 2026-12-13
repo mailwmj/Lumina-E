@@ -494,16 +494,13 @@ export function ApprovalCard({
                   )}
                 </Button>
               </div>
-            ) : (
+            ) : interactive && (onApprove || onReject || onRequestChanges) ? (
               <div className="mt-4 flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  disabled={busy}
-                  onClick={onApprove}
-                  className="rounded-full"
-                >
-                  {approveLabel}
-                </Button>
+                {onApprove ? (
+                  <Button size="sm" disabled={busy} onClick={onApprove} className="rounded-full">
+                    {approveLabel}
+                  </Button>
+                ) : null}
                 {onRequestChanges ? (
                   <Button
                     variant="secondary"
@@ -527,7 +524,7 @@ export function ApprovalCard({
                   </Button>
                 ) : null}
               </div>
-            )}
+            ) : null}
           </AgentDisclosure>
 
           {!interactive ? (

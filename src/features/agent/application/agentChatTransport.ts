@@ -90,12 +90,16 @@ function agentToolChunks() {
         questions.clear();
         hiddenInputs.clear();
       }
-      // Cards only need validated inputs. Partial arguments may include fields outside the tool schema.
+      // Show activity without materializing a tool part whose input hasn't been validated.
       if (chunk.type === 'tool-input-start' && isCardTool(chunk.toolName)) {
         hiddenInputs.add(chunk.toolCallId);
+        controller.enqueue({ type: 'data-preparing-tool', id: chunk.toolCallId, data: chunk.toolName });
         return;
       }
       if (chunk.type === 'tool-input-delta' && hiddenInputs.has(chunk.toolCallId)) return;
+      if ((chunk.type === 'tool-input-available' || chunk.type === 'tool-input-error') && hiddenInputs.delete(chunk.toolCallId)) {
+        controller.enqueue({ type: 'data-preparing-tool', id: chunk.toolCallId, data: null });
+      }
       if (chunk.type === 'tool-input-error' && isCardTool(chunk.toolName)) chunk = { ...chunk, input: undefined };
       // Our schema only strips unknown keys, so approval can revalidate the parsed input.
       if (chunk.type === 'tool-approval-request') delete chunk.inputSchemaInput;
@@ -168,7 +172,10 @@ export class AgentChatTransport implements ChatTransport<CanvasAgentUIMessage> {
       },
     }).sendMessages({
       ...options,
-      messages: withReferenceContext(withoutIncompleteToolCalls(options.messages), useCanvasStore.getState().nodes),
+      messages: withReferenceContext(withoutIncompleteToolCalls(options.messages).map((message) => ({
+        ...message,
+        parts: message.parts.filter((part) => part.type !== 'data-preparing-tool'),
+      })), useCanvasStore.getState().nodes),
     });
     return stream.pipeThrough(agentToolChunks());
   }

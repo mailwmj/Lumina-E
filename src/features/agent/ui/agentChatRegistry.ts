@@ -32,7 +32,13 @@ function isBusy(chat: AgentChat): boolean {
 function createChat(threadId: string, messages: CanvasAgentUIMessage[]): AgentChat {
   const chat: AgentChat = new Chat<CanvasAgentUIMessage>({
     id: threadId,
-    messages,
+    // A restored approval without a result has no active run to finish it.
+    messages: messages.map((message) => ({
+      ...message,
+      parts: message.parts.map((part) => part.type === 'tool-generate_image' && part.state === 'approval-responded' && part.approval.approved
+        ? { ...part, approval: { id: part.approval.id, approved: false } }
+        : part),
+    })),
     transport: new AgentChatTransport(() => threadModels(threadId)),
     sendAutomaticallyWhen: shouldResumeAfterToolOutput,
   });
