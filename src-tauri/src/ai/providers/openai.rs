@@ -1776,8 +1776,12 @@ mod tests {
         evil_never_hit.assert_async().await;
     }
 
-    #[test]
-    fn v1_differential_all_19_registered_archetypes_full_matrix_exact_equality() {
+    #[tokio::test]
+    async fn v1_differential_all_19_registered_archetypes_full_matrix_exact_equality() {
+        use crate::ai::providers::wire_test_capture::{WireGoldens, WireServer};
+        let mut server = WireServer::start().await;
+        let client = build_upstream_client(Duration::from_secs(10)).unwrap();
+        let mut goldens = WireGoldens::default();
         // Complete codename differential matrix covering all 19 currently registered upstream
         // image models across 7 behavioral archetypes (Standard=1, PixelAsync=1, ResolutionTable=1,
         // AsyncFixedWithQuality=12, AsyncFixedOmitQualityNoEdit=3, AsyncFixedOmitQualityWithEdit=1,
@@ -1875,8 +1879,11 @@ mod tests {
         let resolutions = ["1K", "2K", "4K", "4096x1024", "other"];
         let ratios = ["1:1", "16:9", "3:2", "3:4", "1:2"];
 
-        for (codename, adapter, wire, spec) in registered_models {
-            let profile = ImageRequestProfile::from_route_value(adapter, &wire);
+        for (codename, adapter, mut wire, spec) in registered_models {
+            wire["background"] = json!("transparent");
+            let route = make_route(&server.url, adapter, AuthType::Bearer,
+                "test-key-SENTINEL-4c7ab1", codename, vec![], wire);
+            let profile = ImageRequestProfile::from_route_value(adapter, &route.request_profile);
             for resolution in resolutions {
                 for ratio in ratios {
                     let expected_gen = match spec {
@@ -1992,6 +1999,25 @@ mod tests {
                     let expected_supports_refs =
                         !matches!(spec, LegacySpec::AsyncFixedOmitQualityNoEdit);
                     assert_eq!(profile.supports_reference_images, expected_supports_refs);
+                    for reference_count in 0..=2 {
+                        let result = submit_managed_openai_image(&client, &route, &ManagedImageRequest {
+                            job_id: "wire-audit".into(),
+                            prompt: "audit".into(),
+                            aspect_ratio: ratio.into(),
+                            resolution: resolution.into(),
+                            reference_images: (0..reference_count).map(|_| sample_png_data_url()).collect(),
+                            extra_params: None,
+                        }).await;
+                        let capture = if reference_count == 0 || expected_supports_refs {
+                            assert!(matches!(result.unwrap(), ManagedTaskSubmission::Succeeded(_)));
+                            Some(server.take())
+                        } else {
+                            assert_eq!(result.unwrap_err(), ManagedError::non_retryable(ManagedErrorCode::InvalidInput));
+                            None
+                        };
+                        server.assert_empty();
+                        goldens.push(format!("{codename}/{resolution}/{ratio}/{reference_count}"), capture);
+                    }
                     if expected_supports_refs {
                         let expected_edit_format = if matches!(spec, LegacySpec::PixelAsync) {
                             ImageEditFormat::JsonDataUri
@@ -2044,5 +2070,6 @@ mod tests {
                 }
             }
         }
+        goldens.assert_matches(include_str!("fixtures/g1-openai-wire.json"));
     }
 }

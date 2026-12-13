@@ -420,6 +420,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gemini_opaque_wire_matches_pre_g1_matrix() {
+        use crate::ai::providers::wire_test_capture::{WireGoldens, WireServer};
+        use image::{DynamicImage, ImageFormat};
+        use std::io::Cursor;
+
+        let mut server = WireServer::start().await;
+        let mut route = make_gemini_route(&server.url, "test-key-SENTINEL-6bb4ca");
+        route.request_profile = json!({"background":"TRANSPARENT"});
+        let client = build_upstream_client(Duration::from_secs(10)).unwrap();
+        let refs: Vec<_> = [2, 4].into_iter().map(|size| {
+            let mut bytes = Cursor::new(Vec::new());
+            DynamicImage::new_rgb8(size, size).write_to(&mut bytes, ImageFormat::Png).unwrap();
+            format!("data:image/png;base64,{}", STANDARD.encode(bytes.into_inner()))
+        }).collect();
+        let mut goldens = WireGoldens::default();
+        for resolution in ["1K", "2K", "4K", "4096x1024", "other"] {
+            for aspect_ratio in ["1:1", "16:9", "3:2", "3:4", "1:2"] {
+                for reference_count in 0..=2 {
+                    let request = ManagedImageRequest {
+                        job_id: "wire-audit".into(),
+                        prompt: "audit".into(),
+                        aspect_ratio: aspect_ratio.into(),
+                        resolution: resolution.into(),
+                        reference_images: refs[..reference_count].to_vec(),
+                        extra_params: None,
+                    };
+                    assert!(matches!(submit_managed_gemini_image(&client, &route, &request).await.unwrap(), ManagedTaskSubmission::Succeeded(_)));
+                    goldens.push(format!("{resolution}/{aspect_ratio}/{reference_count}"), Some(server.take()));
+                    server.assert_empty();
+                }
+            }
+        }
+        goldens.assert_matches(include_str!("fixtures/g1-gemini-wire.json"));
+    }
+
+    #[tokio::test]
     async fn submits_sync_inline_image_with_route_auth_headers() {
         let mut server = mockito::Server::new_async().await;
         let sentinel_key = "test-key-SENTINEL-gemini-1";
