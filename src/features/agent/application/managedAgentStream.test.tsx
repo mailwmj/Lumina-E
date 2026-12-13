@@ -1175,6 +1175,44 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
   });
 
+  it.each(['cancel-first', 'answer-first'] as const)('resumes once with the question answer and a denied image proposal (%s)', async (order) => {
+    const requests = replayManagedSteps({ tool_calls: [
+      toolDelta('generate_image', 'g1', { prompt: '暖光画室' }),
+      toolDelta('ask_user', 'q1', askInput, 1),
+    ] }, { content: '收到，店名用慢岛。' });
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '设计一张海报' }));
+
+    const cancel = () => click(cardButton(i18n.t('agent.confirm.cancel'), approvalCards()[0]));
+    const answer = async () => {
+      const question = cardsWithState('pending').find((card) => card.textContent?.includes(askInput.questions[0].title))!;
+      await type(question.querySelector('textarea')!, '慢岛');
+      await click(cardButton(i18n.t('agent.ask.submit'), question));
+    };
+    const [first, second] = order === 'cancel-first' ? [cancel, answer] : [answer, cancel];
+    await first();
+    expect(requests).toHaveLength(1);
+    await second();
+    await vi.waitFor(() => {
+      expect(chat.status).toBe('ready');
+      expect(container.textContent).toContain('收到，店名用慢岛。');
+    });
+
+    expect(requests).toHaveLength(2);
+    const messages = requests[1].messages;
+    expectPairedToolCalls(messages);
+    const results = messages.filter((message) => message.role === 'tool');
+    expect(results).toHaveLength(2);
+    expect(results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool_call_id: 'g1', content: 'Tool call execution denied.' }),
+      expect.objectContaining({ tool_call_id: 'q1', content: JSON.stringify({ name: { selected: [], custom: '慢岛' } }) }),
+    ]));
+    expect(cardsWithState('pending')).toHaveLength(0);
+    expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
+    expect(useCanvasStore.getState().nodes).toHaveLength(0);
+    expect(resolveTurnBudget(chat.messages, 4).used).toBe(0);
+  });
+
   it('reopens a persisted pending proposal and executes it once when approved', async () => {
     const requests = replayManagedSteps({ content: '图片好了' });
     const chat = await mountConversation([userMessage('画画室'), {

@@ -73,11 +73,10 @@ export function shouldResumeAfterToolOutput({ messages }: { messages: CanvasAgen
   if (tools.some((part) => part.state === 'input-available' || part.state === 'input-streaming' || part.state === 'approval-requested')) return false;
   const questions = step.filter((part) => part.type === 'tool-ask_user');
   if (questions.some((part) => part.state === 'output-available' && !isAskUserAnswers(part.output))) return false;
-  if (tools.some((part) => part.state === 'approval-responded')) {
-    return lastAssistantMessageIsCompleteWithApprovalResponses({ messages })
-      && tools.some((part) => part.state === 'approval-responded' && (part.approval.approved || part.approval.reason));
-  }
-  return questions.some((part) => part.state === 'output-available');
+  const hasAnswer = questions.some((part) => part.state === 'output-available');
+  if (!tools.some((part) => part.state === 'approval-responded')) return hasAnswer;
+  return lastAssistantMessageIsCompleteWithApprovalResponses({ messages })
+    && (hasAnswer || tools.some((part) => part.state === 'approval-responded' && (part.approval.approved || part.approval.reason)));
 }
 
 function agentToolChunks() {
