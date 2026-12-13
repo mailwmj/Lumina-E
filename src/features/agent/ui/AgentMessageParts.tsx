@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTranslation } from 'react-i18next';
@@ -12,6 +13,7 @@ import type { CanvasAgentUIMessage } from '@/features/agent/application/canvasAg
 import {
   ASK_USER_ANSWERED_IN_CHAT,
   ASK_USER_CANCELLED,
+  ASK_USER_UNANSWERED,
   askUserClosedStatus,
   isAskUserAnswers,
   type AskUserAnswers,
@@ -22,13 +24,17 @@ import {
 import { type AgentQuestionDraft, useAgentUiStore } from '@/features/agent/stores/agentUiStore';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { AgentImageGrid } from './AgentImageGrid';
+import { MessageRefChips } from './AgentRefChips';
 
 type Part = CanvasAgentUIMessage['parts'][number];
+type GeneratePart = Extract<Part, { type: 'tool-generate_image' }>;
+type ApprovalResponse = { id: string; approved: boolean; reason?: string };
 type ToolPart = Part & { type: `tool-${string}`; toolCallId: string; state: string; input?: unknown; output?: unknown };
 
 const isToolPart = (part: Part): part is ToolPart => part.type.startsWith('tool-');
 const isRunning = (part: ToolPart) => part.state === 'input-streaming' || part.state === 'input-available';
 const isUnansweredQuestion = (part: ToolPart) => part.type === 'tool-ask_user' && part.state === 'input-available';
+const needsConfirmation = (part: ToolPart) => part.state === 'approval-requested';
 
 /** Counts results that are on the canvas now, so failures and later retries are reflected. */
 function useReadyImageCount(parts: ToolPart[]): number {
@@ -87,7 +93,8 @@ function AskUserCard({ part, draftKey, interactive, stale, onAnswer }: {
       questions={input.questions.map((question) => ({ ...question, allowCustom: true }))}
       status={answers || closed === ASK_USER_ANSWERED_IN_CHAT.status
         ? 'answered'
-        : closed === ASK_USER_CANCELLED.status ? 'cancelled' : stale ? 'skipped' : 'pending'}
+        : closed === ASK_USER_CANCELLED.status ? 'cancelled'
+          : stale || closed === ASK_USER_UNANSWERED.status ? 'skipped' : open ? 'pending' : 'submitting'}
       answers={draft?.answers ?? NO_ANSWERS}
       onAnswersChange={(next) => saveDraft({ answers: next })}
       step={draft?.step ?? 0}
@@ -119,12 +126,64 @@ function AskUserCard({ part, draftKey, interactive, stale, onAnswer }: {
   );
 }
 
-export function AgentMessageParts({ message, streaming, interactive, onAnswer, onLocate, onContinue }: {
+function ImageConfirmation({ part, interactive, stale, requestedImageCount, onApproval }: {
+  part: GeneratePart;
+  interactive: boolean;
+  stale: boolean;
+  requestedImageCount: number | null;
+  onApproval: (response: ApprovalResponse) => void;
+}) {
+  const { t } = useTranslation();
+  const [feedback, setFeedback] = useState('');
+  if (!part.approval || !part.input) return null;
+  const { id, approved, reason } = part.approval;
+  const open = interactive && part.state === 'approval-requested';
+  const status = part.state === 'approval-requested' ? open ? 'pending' : stale ? 'rejected' : 'submitting'
+    : approved ? (stale && part.state === 'approval-responded' ? 'rejected' : 'approved')
+      : reason ? 'changes-requested' : 'rejected';
+  return (
+    <ApprovalCard
+      title={t('agent.confirm.title')}
+      description={t('agent.confirm.count', { count: requestedImageCount === null ? 1 : part.input.count ?? 1 })}
+      status={status}
+      approveLabel={t('agent.confirm.generate')}
+      onApprove={open ? () => onApproval({ id, approved: true }) : undefined}
+      onReject={open ? () => onApproval({ id, approved: false }) : undefined}
+      onRequestChanges={open && feedback.trim() ? () => onApproval({ id, approved: false, reason: feedback.trim() }) : undefined}
+      labels={{
+        reject: t('agent.confirm.cancel'),
+        requestChanges: t('agent.confirm.requestChanges'),
+        status: {
+          pending: t('agent.confirm.pending'), submitting: t('agent.ask.submitting'),
+          approved: t('agent.confirm.approved'), rejected: t('agent.confirm.rejected'),
+          'changes-requested': t('agent.confirm.changesRequested'), answered: t('agent.ask.answered'),
+          skipped: t('agent.ask.skipped'), cancelled: t('agent.ask.cancelled'),
+        },
+      }}
+      result={reason}
+    >
+      <p className="mb-2 whitespace-pre-wrap break-words">{part.input.prompt}</p>
+      {part.input.referenceNodeIds?.length ? <MessageRefChips refs={part.input.referenceNodeIds.map((nodeId) => ({ nodeId }))} /> : null}
+      <textarea
+        className="mt-2 w-full rounded-md border border-border bg-background px-2 py-1"
+        aria-label={t('agent.confirm.feedback')}
+        placeholder={t('agent.confirm.feedback')}
+        value={feedback}
+        disabled={!open}
+        onChange={(event) => setFeedback(event.target.value)}
+      />
+    </ApprovalCard>
+  );
+}
+
+export function AgentMessageParts({ message, streaming, interactive, requestedImageCount, onApproval, onAnswer, onLocate, onContinue }: {
   message: CanvasAgentUIMessage;
   /** This message is the one currently being generated. */
   streaming: boolean;
-  /** ask_user can still be answered (last message, agent idle). */
+  /** The last message's pending cards can be resolved when the agent is idle. */
   interactive: boolean;
+  requestedImageCount: number | null;
+  onApproval: (response: ApprovalResponse) => void;
   onAnswer: (toolCallId: string, output: AskUserOutput) => void;
   onLocate: (nodeId: string) => void;
   onContinue: (nodeId: string, index: number) => void;
@@ -138,7 +197,8 @@ export function AgentMessageParts({ message, streaming, interactive, onAnswer, o
     id: part.toolCallId,
     type: 'step',
     label: t(`agent.activity.${part.type.slice('tool-'.length)}`),
-    status: isUnansweredQuestion(part) && !streaming ? 'pending' : isRunning(part) ? 'active' : 'complete',
+    status: interactive && (isUnansweredQuestion(part) || needsConfirmation(part)) ? 'pending'
+      : streaming && isRunning(part) ? 'active' : 'complete',
   }));
   const lastPart = message.parts[message.parts.length - 1];
   const thinking = streaming && (!lastPart || lastPart.type === 'reasoning' || lastPart.type === 'step-start');
@@ -168,9 +228,16 @@ export function AgentMessageParts({ message, streaming, interactive, onAnswer, o
           );
         }
         if (part.type === 'tool-generate_image') {
-          return <AgentImageGrid key={key} part={part as never} onLocate={onLocate} onContinue={onContinue} />;
+          return (
+            <div key={key} className="space-y-2">
+              <ImageConfirmation part={part} interactive={interactive} stale={!interactive && !streaming} requestedImageCount={requestedImageCount} onApproval={onApproval} />
+              {part.state === 'output-available' || (streaming && part.state === 'approval-responded' && part.approval.approved)
+                ? <AgentImageGrid part={part as never} onLocate={onLocate} onContinue={onContinue} /> : null}
+              {part.state === 'output-error' ? <p className="text-xs text-muted-foreground">{t('agent.image.failed')}</p> : null}
+            </div>
+          );
         }
-        if (part.type === 'tool-ask_user') {
+        if (part.type === 'tool-ask_user' && (part.state === 'input-available' || part.state === 'output-available')) {
           return <AskUserCard key={key} part={part as ToolPart} draftKey={`${message.id}/${(part as ToolPart).toolCallId}`} interactive={interactive} stale={!interactive && !streaming} onAnswer={onAnswer} />;
         }
         return null;

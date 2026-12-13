@@ -12,8 +12,9 @@ import { MessageScroller } from '@/components/beui/agents/message-scroller';
 import { EASE_OUT, SPRING_LAYOUT } from '@/components/beui/lib/ease';
 import { cn } from '@/components/beui/lib/utils';
 import { prepareAgentMessage, updateAgentThreadModels } from '@/features/agent/application/agentThreadActions';
-import { pendingQuestionCallId } from '@/features/agent/application/agentChatTransport';
+import { pendingQuestionCallIds } from '@/features/agent/application/agentChatTransport';
 import type { CanvasAgentUIMessage } from '@/features/agent/application/canvasAgent';
+import { resolveTurnImageCount } from '@/features/agent/application/turnBudget';
 import { ASK_USER_ANSWERED_IN_CHAT } from '@/features/agent/domain/agentTools';
 import { collectAgentNodeIds } from '@/features/agent/application/referenceContext';
 import type { AgentDraftRef } from '@/features/agent/domain/types';
@@ -95,7 +96,7 @@ function EmptyState({ onPick }: { onPick: (text: string) => void }) {
 
 export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMessage>; thread: AgentThreadRecord }) {
   const { t } = useTranslation();
-  const { messages, status, error, stop, addToolOutput } = useChat({ chat });
+  const { messages, status, error, stop, addToolOutput, addToolApprovalResponse } = useChat({ chat });
   const { reveal, locate } = useAgentCanvasCamera();
   const highlightId = useMessageFocus(thread.id);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -114,8 +115,9 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
     try {
       const prepared = await prepareAgentMessage(thread.id, text, refs);
       // A reply while questions are open answers them; closing the call this way does not resume on its own.
-      const questionCallId = pendingQuestionCallId(chat.messages);
-      if (questionCallId) await addToolOutput({ tool: 'ask_user', toolCallId: questionCallId, output: ASK_USER_ANSWERED_IN_CHAT });
+      for (const toolCallId of pendingQuestionCallIds(chat.messages)) {
+        await addToolOutput({ tool: 'ask_user', toolCallId, output: ASK_USER_ANSWERED_IN_CHAT });
+      }
       // Not awaited: sendMessage resolves when the reply ends, the draft should clear now.
       void chat.sendMessage({ text: prepared.text, metadata: prepared.metadata });
       return true;
@@ -133,6 +135,7 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
   };
 
   const lastMessage = messages[messages.length - 1];
+  const requestedImageCount = resolveTurnImageCount(messages);
   const chatErrorNotice = error ? getManagedErrorMessage(t, extractAgentManagedError(error)) : null;
   const notice = sendError ?? chatErrorNotice
     ?? (vision === false ? t('agent.models.visionUnsupported') : null);
@@ -168,6 +171,8 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
                       message={message}
                       streaming={busy && message === lastMessage}
                       interactive={!busy && message === lastMessage}
+                      requestedImageCount={message === lastMessage ? requestedImageCount : null}
+                      onApproval={(response) => void addToolApprovalResponse(response)}
                       onAnswer={(toolCallId, output) => void addToolOutput({ tool: 'ask_user', toolCallId, output })}
                       onLocate={locate}
                       onContinue={continueFrom}
@@ -183,7 +188,7 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
       <AgentComposer
         thread={thread}
         busy={busy}
-        awaitingAnswer={!busy && pendingQuestionCallId(messages) !== null}
+        awaitingAnswer={!busy && pendingQuestionCallIds(messages).length > 0}
         onSend={send}
         onStop={() => void stop()}
         onModelChange={(next) => void updateAgentThreadModels(thread.id, next)}

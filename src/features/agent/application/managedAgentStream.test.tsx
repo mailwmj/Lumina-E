@@ -18,6 +18,8 @@ import {
   resetAgentThreadPersistence,
 } from '@/features/agent/application/agentThreadService';
 import { serializeAgentMessage } from '@/features/agent/infrastructure/agentThreadRepository';
+import { resolveTurnBudget } from '@/features/agent/application/turnBudget';
+import { useAgentUiStore } from '@/features/agent/stores/agentUiStore';
 import { AgentConversation } from '@/features/agent/ui/AgentConversation';
 import { AgentImageGrid } from '@/features/agent/ui/AgentImageGrid';
 import { ModelPickers } from '@/features/agent/ui/ModelPickers';
@@ -132,6 +134,28 @@ function sseFrame(payload: Record<string, unknown>): string {
     model: 'studio-chat-vision',
     ...payload,
   })}\n\n`;
+}
+
+function toolDelta(name: string, id: string, input: unknown, index = 0) {
+  return { index, id, type: 'function', function: { name, arguments: JSON.stringify(input) } };
+}
+
+function replayManagedSteps(...steps: Array<Record<string, unknown>>) {
+  const requests: Array<{ messages: Array<{ role: string; content: string | null; tool_call_id?: string }> }> = [];
+  mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+    if (command !== 'agent_chat_stream') return;
+    const delta = steps[requests.length] ?? { content: 'Script exhausted' };
+    requests.push(JSON.parse(String(args.bodyJson)));
+    const channel = args.onEvent as MockChannelInstance<AgentStreamEvent>;
+    queueMicrotask(() => {
+      channel.emit({ type: 'head', status: 200, content_type: 'text/event-stream; charset=utf-8' });
+      channel.emit({ type: 'chunk', text: sseFrame({ choices: [{ index: 0, delta, finish_reason: null }] }) });
+      channel.emit({ type: 'chunk', text: sseFrame({ choices: [{ index: 0, delta: {}, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }] }) });
+      channel.emit({ type: 'chunk', text: 'data: [DONE]\n\n' });
+      channel.emit({ type: 'end' });
+    });
+  });
+  return requests;
 }
 
 function userMessage(text: string): CanvasAgentUIMessage {
@@ -352,6 +376,13 @@ describe('managed agent stream end-to-end with real createOpenAICompatible', () 
       });
     });
 
+    const proposal = chat.messages[chat.messages.length - 1].parts.find((p) => p.type === 'tool-generate_image');
+    expect(proposal?.state).toBe('approval-requested');
+    expect(useCanvasStore.getState().nodes).toHaveLength(0);
+    if (proposal?.state !== 'approval-requested') throw new Error('Expected image approval');
+    await chat.addToolApprovalResponse({ id: proposal.approval.id, approved: true });
+    await vi.waitFor(() => expect(chat.status).toBe('ready'));
+
     const finished = chat.messages[chat.messages.length - 1];
     expect(streamCalls).toHaveLength(3);
     expect(streamCalls.every((c) => c.publicModelId === 'studio-chat-vision')).toBe(true);
@@ -503,6 +534,7 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    useAgentUiStore.getState().removeThread(makeThread().id);
     vi.unstubAllGlobals();
   });
 
@@ -516,6 +548,164 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     llmModelId: 'studio-chat-vision',
     imageModelId: 'studio-image-1',
     imageResolution: '2K',
+  });
+
+  const mountConversation = async (messages: CanvasAgentUIMessage[] = []) => {
+    const thread = makeThread();
+    useAgentUiStore.getState().upsertThread(thread);
+    const chat = new Chat<CanvasAgentUIMessage>({
+      id: thread.id, messages,
+      transport: new AgentChatTransport(() => ({
+        llmModelId: thread.llmModelId, imageModelId: thread.imageModelId, imageResolution: thread.imageResolution,
+      })),
+      sendAutomaticallyWhen: shouldResumeAfterToolOutput,
+    });
+    await act(async () => root.render(<ReactFlowProvider><AgentConversation chat={chat} thread={thread} /></ReactFlowProvider>));
+    return chat;
+  };
+
+  const askInput = { questions: [{ id: 'name', title: '店名是什么？' }] };
+  const button = (label: string) => [...container.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)!;
+  const click = (element: HTMLElement) => act(async () => element.click());
+  const type = (field: HTMLTextAreaElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  it('shows one answerable card when a model step calls ask_user twice for the same question', async () => {
+    const requests = replayManagedSteps({ tool_calls: [
+      toolDelta('ask_user', 'q1', askInput),
+      toolDelta('ask_user', 'q2', { questions: [{ ...askInput.questions[0], id: 'other-id' }] }, 1),
+    ] }, { content: '明白了' });
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '设计海报' }));
+
+    expect(container.querySelectorAll('[data-state="pending"]')).toHaveLength(1);
+    const field = container.querySelector<HTMLTextAreaElement>('[data-state="pending"] textarea')!;
+    expect(field.disabled).toBe(false);
+    await type(field, '慢岛');
+    await click(button(i18n.t('agent.ask.submit')));
+    await vi.waitFor(() => expect(chat.status).toBe('ready'));
+    expect(requests).toHaveLength(2);
+    expect(requests[1].messages.filter((m) => m.role === 'tool')).toEqual([
+      expect.objectContaining({ tool_call_id: 'q1', content: expect.stringContaining('慢岛') }),
+    ]);
+  });
+
+  it.each([{ reasoning_content: '确定排版' }, {}])('does not replay an answered ask_user when the resumed step has no text or tool calls: %j', async (delta) => {
+    const requests = replayManagedSteps(
+      delta,
+      { tool_calls: [toolDelta('ask_user', 'q2', askInput)] },
+    );
+    const chat = await mountConversation([userMessage('设计海报'), {
+      id: 'asked', role: 'assistant', parts: [
+        { type: 'step-start' },
+        { type: 'tool-ask_user', state: 'output-available', toolCallId: 'q1', input: askInput, output: { name: { selected: [], custom: '慢岛' } } },
+      ],
+    }]);
+    await act(async () => chat.sendMessage());
+
+    expect(requests).toHaveLength(1);
+    expect(container.querySelectorAll('[data-state="pending"]')).toHaveLength(0);
+  });
+
+  it('shows a superseded question as closed even if the later turn asks the same question', async () => {
+    replayManagedSteps({ tool_calls: [toolDelta('ask_user', 'q2', askInput)] });
+    const chat = await mountConversation([userMessage('设计海报'), {
+      id: 'asked', role: 'assistant', parts: [
+        { type: 'tool-ask_user', state: 'input-available', toolCallId: 'q1', input: askInput },
+      ],
+    }]);
+    await act(async () => chat.sendMessage({ text: '换个任务' }));
+    expect(container.querySelectorAll('[data-state="pending"]')).toHaveLength(1);
+    expect(container.querySelector('[data-state="skipped"]')?.textContent).toContain(i18n.t('agent.ask.skipped'));
+  });
+
+  it('shows the entire proposal and references, then submits only after Generate is clicked', async () => {
+    const sentinels = ['test-key-SENTINEL-7f1e34', 'upstream.invalid', 'upstream-model-sentinel-7f1e34', 'upstream-vendor-sentinel-7f1e34'];
+    const nodeId = useCanvasStore.getState().addNode(CANVAS_NODE_TYPES.upload, { x: 0, y: 0 }, { imageUrl: 'data:image/png;base64,AA' });
+    const prompt = '暖光下的画室。\n请保留图片1中窗户的轮廓。';
+    const requests = replayManagedSteps({ tool_calls: [toolDelta('generate_image', 'g1', { prompt, count: 2, referenceNodeIds: [nodeId], ignored: sentinels })] }, { content: '图片已就绪' });
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '做两张图', metadata: { refs: [{ nodeId }], requestedImageCount: 2 } }));
+
+    const card = container.querySelector('[data-state="pending"]');
+    expect(card?.textContent).toContain(prompt);
+    expect(card?.textContent).toContain(i18n.t('agent.confirm.count', { count: 2 }));
+    expect(card?.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AA');
+    expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
+    expect(useCanvasStore.getState().nodes).toHaveLength(1);
+    expect(resolveTurnBudget(chat.messages, 4).used).toBe(0);
+    for (const sentinel of sentinels) {
+      expect(card?.textContent).not.toContain(sentinel);
+      expect(JSON.stringify(chat.messages)).not.toContain(sentinel);
+    }
+
+    await click(button(i18n.t('agent.confirm.generate')));
+    await vi.waitFor(() => expect(chat.status).toBe('ready'));
+    expect(mocks.runImageGenerationNodes).toHaveBeenCalledTimes(1);
+    expect(resolveTurnBudget(chat.messages, 4).used).toBe(2);
+    expect(requests[1].messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'g1', content: expect.stringContaining('completed') }));
+    const stored = serializeAgentMessage(chat.messages[chat.messages.length - 1], chat.id, 1, 0).partsJson;
+    for (const sentinel of sentinels) {
+      expect(container.textContent).not.toContain(sentinel);
+      expect(stored).not.toContain(sentinel);
+      expect(JSON.stringify(requests[1])).not.toContain(sentinel);
+    }
+  });
+
+  it('cancels an image proposal without a new model run, nodes, or budget use', async () => {
+    const requests = replayManagedSteps({ tool_calls: [toolDelta('generate_image', 'g1', { prompt: '暖光画室' })] });
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '画画室' }));
+    await click(button(i18n.t('agent.confirm.cancel')));
+
+    expect(container.querySelector('[data-state="rejected"]')).not.toBeNull();
+    expect(requests).toHaveLength(1);
+    expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
+    expect(useCanvasStore.getState().nodes).toHaveLength(0);
+    expect(resolveTurnBudget(chat.messages, 4).used).toBe(0);
+  });
+
+  it('sends change feedback to the model as a tool denial and asks again with a revised prompt', async () => {
+    const requests = replayManagedSteps(
+      { tool_calls: [toolDelta('generate_image', 'g1', { prompt: '暖光画室' })] },
+      { tool_calls: [toolDelta('generate_image', 'g2', { prompt: '冷光画室' })] },
+    );
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '画画室' }));
+    await type(container.querySelector('[data-state="pending"] textarea')!, '把暖光改成冷光');
+    await click(button(i18n.t('agent.confirm.requestChanges')));
+    await vi.waitFor(() => expect(chat.status).toBe('ready'));
+
+    expect(requests[1].messages.filter((m) => m.role === 'tool')).toEqual([
+      expect.objectContaining({ tool_call_id: 'g1', content: '把暖光改成冷光' }),
+    ]);
+    expect(container.querySelector('[data-state="changes-requested"]')).not.toBeNull();
+    expect(container.querySelector('[data-state="pending"]')?.textContent).toContain('冷光画室');
+    expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
+    expect(useCanvasStore.getState().nodes).toHaveLength(0);
+    expect(resolveTurnBudget(chat.messages, 4).used).toBe(0);
+  });
+
+  it('denies a pending proposal in the model transcript when the user sends another message', async () => {
+    const requests = replayManagedSteps({ tool_calls: [toolDelta('generate_image', 'g1', { prompt: '暖光画室' })] }, { content: '明白了，先不生成。' });
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '画画室' }));
+    const composer = container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${i18n.t('agent.composer.placeholder')}"]`)!;
+    await type(composer, '先不生成，讨论一下背景');
+    await click(container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('agent.composer.send')}"]`)!);
+    await vi.waitFor(() => expect(container.textContent).toContain('明白了，先不生成。'));
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1].messages.slice(-2)).toEqual([
+      expect.objectContaining({ role: 'tool', tool_call_id: 'g1', content: 'Tool call execution denied.' }),
+      expect.objectContaining({ role: 'user', content: '先不生成，讨论一下背景' }),
+    ]);
+    expect(container.querySelector('[data-state="rejected"]')).not.toBeNull();
+    expect(container.querySelector('[data-state="pending"]')).toBeNull();
+    expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
+    expect(useCanvasStore.getState().nodes).toHaveLength(0);
   });
 
   it('shows managed.error.rate_limited without raw text when failed arrives before head', async () => {
@@ -809,6 +999,7 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
         imageModelId: 'studio-image-1',
         imageResolution: '2K',
       })),
+      sendAutomaticallyWhen: shouldResumeAfterToolOutput,
     });
 
     await act(async () => {
@@ -821,6 +1012,8 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     await act(async () => {
       await chat.sendMessage({ text: '画一只橘猫', metadata: { refs: [], requestedImageCount: 1 } });
     });
+    await click(button(i18n.t('agent.confirm.generate')));
+    await vi.waitFor(() => expect(chat.status).toBe('ready'));
     await persistAgentMessages({
       projectId: thread.projectId,
       threadId: thread.id,

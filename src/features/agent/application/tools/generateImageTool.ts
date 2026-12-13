@@ -164,6 +164,7 @@ export function createGenerateImageTool(context: GenerateImageToolContext) {
       'Returns result node IDs with their final status and the remaining turn budget.',
     ].join(' '),
     inputSchema: generateImageInputSchema,
+    needsApproval: true,
     execute: (input, { abortSignal }) => executeGenerateImage(input, context, abortSignal),
   });
 }

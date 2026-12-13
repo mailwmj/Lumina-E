@@ -78,6 +78,18 @@
       "refused": "本轮额度已用完",
       "noImageModel": "未选择生图模型，请在输入框下方选择"
     },
+    "confirm": {
+      "title": "确认生图",
+      "count": "计划生成 {{count}} 张",
+      "pending": "待确认",
+      "generate": "生成",
+      "cancel": "取消",
+      "feedback": "修改意见（可选）",
+      "requestChanges": "请 Agent 修改",
+      "changesRequested": "已要求修改",
+      "approved": "已批准",
+      "rejected": "已取消"
+    },
     "ask": {
       "title": "需要你确认",
       "submit": "继续",

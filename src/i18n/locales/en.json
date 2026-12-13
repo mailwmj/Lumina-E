@@ -81,6 +81,19 @@
       "refused": "This turn's image limit is used up",
       "noImageModel": "No image model selected. Pick one below the input."
     },
+    "confirm": {
+      "title": "Confirm image generation",
+      "count_one": "Proposed: {{count}} image",
+      "count_other": "Proposed: {{count}} images",
+      "pending": "Awaiting approval",
+      "generate": "Generate",
+      "cancel": "Cancel",
+      "feedback": "Changes to the prompt (optional)",
+      "requestChanges": "Request changes",
+      "changesRequested": "Changes requested",
+      "approved": "Approved",
+      "rejected": "Cancelled"
+    },
     "ask": {
       "title": "Your input",
       "submit": "Continue",

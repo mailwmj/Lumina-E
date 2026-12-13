@@ -7,7 +7,7 @@ import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
 import { useCanvasStore } from '@/stores/canvasStore';
 import {
   AgentChatTransport,
-  pendingQuestionCallId,
+  pendingQuestionCallIds,
   shouldResumeAfterToolOutput,
   withoutIncompleteToolCalls,
 } from './agentChatTransport';
@@ -78,6 +78,15 @@ async function runTurn(transport: AgentChatTransport, messages: CanvasAgentUIMes
   return assistant!;
 }
 
+function approveImages(message: CanvasAgentUIMessage): CanvasAgentUIMessage {
+  return {
+    ...message,
+    parts: message.parts.map((part) => part.type === 'tool-generate_image' && part.state === 'approval-requested'
+      ? { ...part, state: 'approval-responded', approval: { ...part.approval, approved: true } }
+      : part),
+  };
+}
+
 function transportFor(model: MockLanguageModelV4) {
   return new AgentChatTransport(
     () => ({ llmModelId: 'studio-chat', imageModelId: 'image-model', imageResolution: '4K' }),
@@ -124,7 +133,8 @@ describe('AgentChatTransport', () => {
         ? { ...part, state: 'output-available' as const, output: { style: { selected: ['ink'] } } }
         : part)),
     } as CanvasAgentUIMessage;
-    const finished = await runTurn(transport, [user, answered]);
+    const preview = await runTurn(transport, [user, answered]);
+    const finished = await runTurn(transport, [user, approveImages(preview)]);
 
     expect(JSON.stringify(calls[1].prompt)).toContain('"ink"');
     const imageEdits = useCanvasStore.getState().nodes.filter((node) => node.type === CANVAS_NODE_TYPES.imageEdit);
@@ -142,9 +152,13 @@ describe('AgentChatTransport', () => {
       () => ({ llmModelId: 'studio-chat', imageModelId: 'image-model', imageResolution }),
       { resolveModel: () => ({ model, providerOptions: {} }) },
     );
-    await runTurn(transport, [userMessage('cat')]);
+    const cat = userMessage('cat');
+    const catPreview = await runTurn(transport, [cat]);
+    await runTurn(transport, [cat, approveImages(catPreview)]);
     imageResolution = '1K';
-    await runTurn(transport, [userMessage('dog')]);
+    const dog = userMessage('dog');
+    const dogPreview = await runTurn(transport, [dog]);
+    await runTurn(transport, [dog, approveImages(dogPreview)]);
 
     const sources = useCanvasStore.getState().nodes.filter((node) => node.type === CANVAS_NODE_TYPES.imageEdit);
     expect(sources.map((node) => (node.data as { size: string }).size)).toEqual(['2K', '1K']);
@@ -207,7 +221,9 @@ describe('AgentChatTransport', () => {
       }],
     } as unknown as CanvasAgentUIMessage;
 
-    const finished = await runTurn(transport, [userMessage('画猫'), spent]);
+    const user = userMessage('画猫');
+    const preview = await runTurn(transport, [user, spent]);
+    const finished = await runTurn(transport, [user, approveImages(preview)]);
     const generate = finished.parts.filter((part) => part.type === 'tool-generate_image').pop();
     expect(generate).toMatchObject({ state: 'output-available', output: { status: 'refused' } });
     expect(run.runImageGenerationNodes).not.toHaveBeenCalled();
@@ -265,9 +281,9 @@ describe('resume and replay guards', () => {
   });
 
   it('finds the question still waiting at the end of the conversation', () => {
-    expect(pendingQuestionCallId(assistantWith(ask('input-available')))).toBe('q');
-    expect(pendingQuestionCallId(assistantWith(ask('output-available')))).toBeNull();
-    expect(pendingQuestionCallId([...assistantWith(ask('input-available')), userMessage('y')])).toBeNull();
+    expect(pendingQuestionCallIds(assistantWith(ask('input-available')))).toEqual(['q']);
+    expect(pendingQuestionCallIds(assistantWith(ask('output-available')))).toEqual([]);
+    expect(pendingQuestionCallIds([...assistantWith(ask('input-available')), userMessage('y')])).toEqual([]);
   });
 
   it('does not resume after a stopped generation or once the model replied to the answer', () => {
