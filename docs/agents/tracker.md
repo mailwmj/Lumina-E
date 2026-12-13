@@ -28,6 +28,7 @@
 
 ## 携带的建议（下一张碰到同区域的卡处理）
 
+- G2b 建议（DeepSeek 评审 `834ae75`，未纳入修复轮）：`updater.rs:146-152` 并发 download 的第二调用方在首个下载失败后仍得 `Ok(())`，目前靠前端 `actionPending` 兜住；`updater.rs:112-116` 清单返回 None 会丢弃已下载字节（回滚 `latest.json` 时需重下）；`AppUpdateNotice.tsx:60` 主按钮文案三元嵌套可改映射表。
 - G2a 建议（DeepSeek 评审 `b785fa6`）：`build.yml` macOS DMG 名改为硬编码断言 `Lumina_${V}_universal.dmg`，首次 tag run 确认；`action-gh-release` v1→v2 首次 run 观察；新测试临时目录建在仓库根（`publishUpdate.test.mjs:38`、`updateManifest.test.mjs:48`），应改 `os.tmpdir()`；`versionFromTag` 拒绝预发布 tag，将来发预发布需同步；`latest.json` notes 只取 `docs/releases/<tag>.md`，与 dispatch `release_notes` 可能分叉。
 > 服务端控制面 `tranapi` 的待办与建议已独立维护于关联仓库 `../tranapi/docs/agents/tracker.md`；涉及接口契约或跨端联调时须双向核对。
 
