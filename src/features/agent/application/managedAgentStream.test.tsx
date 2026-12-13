@@ -1071,6 +1071,32 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     expect(new Set(answered)).toEqual(new Set(called));
   };
 
+  /**
+   * A confirmation card is one call: it must have exactly one execution outcome, and the images it
+   * promised are the images the tool granted (and what the canvas rows actually contain).
+   */
+  const expectMatchingExecution = (
+    providerMessages: Array<{ role: string; tool_call_id?: string; content?: string | null; tool_calls?: Array<{ id: string }> }>,
+    uiMessages: CanvasAgentUIMessage[],
+    { granted }: { granted: number },
+  ) => {
+    expectPairedToolCalls(providerMessages);
+    const generateParts = uiMessages.flatMap((message) => message.parts)
+      .filter((part) => part.type === 'tool-generate_image');
+    expect(generateParts).toHaveLength(new Set(generateParts.map((part) => part.toolCallId)).size);
+    const outputs = generateParts.flatMap((part) => {
+      if (part.state !== 'output-available') return [];
+      const output = part.output as { status: string; grantedCount: number; sourceNodeIds: string[] };
+      return output.status === 'completed' ? [output] : [];
+    });
+    expect(outputs.map((output) => output.grantedCount)).toEqual([granted]);
+    expect(mocks.runImageGenerationNodes).toHaveBeenCalledTimes(outputs.length);
+    expect(outputs[0].sourceNodeIds).toHaveLength(mocks.runImageGenerationNodes.mock.calls[0][0].length);
+    expect(resolveTurnBudget(uiMessages, 4).used).toBe(
+      outputs.reduce((total, output) => total + output.grantedCount, 0),
+    );
+  };
+
   it('executes an approved proposal exactly once even when Generate is clicked twice', async () => {
     const sentinels = ['test-key-SENTINEL-2c9d', 'upstream.invalid', 'upstream-model-sentinel-2c9d'];
     const requests = replayManagedSteps(
@@ -1212,6 +1238,133 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     expect(useCanvasStore.getState().nodes).toHaveLength(0);
     expect(resolveTurnBudget(chat.messages, 4).used).toBe(0);
   });
+  it('runs an approved proposal exactly once when the question of the same step is answered at the same time', async () => {
+    const requests = replayManagedSteps({ tool_calls: [
+      toolDelta('generate_image', 'g1', { prompt: '暖光画室' }),
+      toolDelta('ask_user', 'q1', askInput, 1),
+    ] }, { content: '收到，店名用慢岛。' });
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '设计一张海报' }));
+
+    const approval = approvalCards()[0];
+    const question = cardsWithState('pending').find((card) => card.textContent?.includes(askInput.questions[0].title))!;
+    await type(question.querySelector('textarea')!, '慢岛');
+    // Both resolve in the same batch: the two automatic requests must not run the tool twice.
+    await act(async () => {
+      cardButton(i18n.t('agent.confirm.generate'), approval).click();
+      cardButton(i18n.t('agent.ask.submit'), question).click();
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain('收到，店名用慢岛。'));
+
+    expect(requests).toHaveLength(2);
+    expect(mocks.runImageGenerationNodes).toHaveBeenCalledTimes(1);
+    expectMatchingExecution(requests[1].messages, chat.messages, { granted: 1 });
+  });
+
+  it('resumes after a plain cancel once the question of the same step is answered, without rerunning the cancelled call', async () => {
+    const requests = replayManagedSteps({ tool_calls: [
+      toolDelta('generate_image', 'g1', { prompt: '暖光画室' }),
+      toolDelta('ask_user', 'q1', askInput, 1),
+    ] }, { content: '收到，店名用慢岛。' });
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '设计一张海报' }));
+
+    await click(cardButton(i18n.t('agent.confirm.cancel'), approvalCards()[0]));
+    // A cancelled proposal alone starts no run; the answered question must still continue the turn.
+    expect(requests).toHaveLength(1);
+    const question = cardsWithState('pending').find((card) => card.textContent?.includes(askInput.questions[0].title))!;
+    await type(question.querySelector('textarea')!, '慢岛');
+    await click(cardButton(i18n.t('agent.ask.submit'), question));
+    await vi.waitFor(() => expect(container.textContent).toContain('收到，店名用慢岛。'));
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1].messages.filter((message) => message.role === 'tool')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool_call_id: 'g1', content: 'Tool call execution denied.' }),
+      expect.objectContaining({ tool_call_id: 'q1', content: expect.stringContaining('慢岛') }),
+    ]));
+    expectPairedToolCalls(requests[1].messages);
+    expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
+    expect(useCanvasStore.getState().nodes).toHaveLength(0);
+    expect(resolveTurnBudget(chat.messages, 4).used).toBe(0);
+    expect(cardsWithState('rejected')).toHaveLength(1);
+    expect(cardsWithState('answered')).toHaveLength(1);
+  });
+
+  it('runs only the approved proposal of a step that also holds a cancelled one and an answered question', async () => {
+    const requests = replayManagedSteps({ tool_calls: [
+      toolDelta('generate_image', 'g1', { prompt: '暖光画室' }),
+      toolDelta('generate_image', 'g2', { prompt: '冷光画室' }, 1),
+      toolDelta('ask_user', 'q1', askInput, 2),
+    ] }, { content: '收到，只画暖光版。' });
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '设计一张海报' }));
+
+    const [warm, cool] = approvalCards();
+    await click(cardButton(i18n.t('agent.confirm.generate'), warm));
+    await click(cardButton(i18n.t('agent.confirm.cancel'), cool));
+    const question = cardsWithState('pending').find((card) => card.textContent?.includes(askInput.questions[0].title))!;
+    await type(question.querySelector('textarea')!, '慢岛');
+    await click(cardButton(i18n.t('agent.ask.submit'), question));
+    await vi.waitFor(() => expect(container.textContent).toContain('收到，只画暖光版。'));
+
+    expect(requests).toHaveLength(2);
+    expect(mocks.runImageGenerationNodes).toHaveBeenCalledTimes(1);
+    expect(requests[1].messages.filter((message) => message.role === 'tool')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool_call_id: 'g1', content: expect.stringContaining('completed') }),
+      expect.objectContaining({ tool_call_id: 'g2', content: 'Tool call execution denied.' }),
+      expect.objectContaining({ tool_call_id: 'q1', content: expect.stringContaining('慢岛') }),
+    ]));
+    expect(cardsWithState('approved')).toHaveLength(1);
+    expect(cardsWithState('rejected')).toHaveLength(1);
+    expect(cardsWithState('answered')).toHaveLength(1);
+    expectMatchingExecution(requests[1].messages, chat.messages, { granted: 1 });
+  });
+
+  it('keeps a cancelled card of an earlier turn closed and runs only the new proposal', async () => {
+    const requests = replayManagedSteps(
+      { tool_calls: [toolDelta('generate_image', 'g1', { prompt: '暖光画室' })] },
+      { tool_calls: [toolDelta('generate_image', 'g2', { prompt: '冷光画室' })] },
+      { content: '冷光版好了' },
+    );
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '画一个画室' }));
+    await click(cardButton(i18n.t('agent.confirm.cancel')));
+
+    const composer = container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${i18n.t('agent.composer.placeholder')}"]`)!;
+    await type(composer, '再来一个冷光的');
+    await click(container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('agent.composer.send')}"]`)!);
+    await vi.waitFor(() => expect(approvalCards()).toHaveLength(1));
+
+    // One closed card from the earlier turn, one answerable card from this turn.
+    expect(cardsWithState('rejected')).toHaveLength(1);
+    expect(cardsWithState('pending')).toHaveLength(1);
+    expect(mocks.runImageGenerationNodes).not.toHaveBeenCalled();
+    await click(cardButton(i18n.t('agent.confirm.generate'), approvalCards()[0]));
+    await vi.waitFor(() => expect(container.textContent).toContain('冷光版好了'));
+
+    expect(requests).toHaveLength(3);
+    expect(mocks.runImageGenerationNodes).toHaveBeenCalledTimes(1);
+    expect(requests[2].messages.find((message) => message.tool_call_id === 'g1')).toMatchObject({
+      content: 'Tool call execution denied.',
+    });
+    expectMatchingExecution(requests[2].messages, chat.messages, { granted: 1 });
+  });
+
+  it('generates the image count the card shows', async () => {
+    const requests = replayManagedSteps({ tool_calls: [toolDelta('generate_image', 'g1', { prompt: '暖光画室', count: 2 })] }, { content: '两张好了' });
+    const chat = await mountConversation();
+    await act(async () => chat.sendMessage({ text: '来两张', metadata: { refs: [], requestedImageCount: 2 } }));
+
+    expect(approvalCards()).toHaveLength(1);
+    expect(approvalCards()[0].textContent).toContain(i18n.t('agent.confirm.count', { count: 2 }));
+    await click(cardButton(i18n.t('agent.confirm.generate'), approvalCards()[0]));
+    await vi.waitFor(() => expect(container.textContent).toContain('两张好了'));
+
+    expect(requests).toHaveLength(2);
+    expect(mocks.runImageGenerationNodes).toHaveBeenCalledTimes(1);
+    expectMatchingExecution(requests[1].messages, chat.messages, { granted: 2 });
+  });
+
 
   it('reopens a persisted pending proposal and executes it once when approved', async () => {
     const requests = replayManagedSteps({ content: '图片好了' });
