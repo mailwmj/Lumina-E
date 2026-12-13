@@ -17,6 +17,7 @@
     "canvas-agent:test": "npm test --prefix canvas-agent",
     "sync:version": "node scripts/sync-version.mjs",
     "release": "node scripts/release.mjs",
+    "release:publish-update": "node scripts/publishUpdate.mjs",
     "check:white-label": "node scripts/check-white-label.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --max-warnings=0",

@@ -54,11 +54,13 @@ jobs:
       - name: Update version
         if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
         shell: pwsh
+        env:
+          RELEASE_TAG_INPUT: ${{ github.event.inputs.release_tag }}
         run: |
           if ($env:GITHUB_REF -like 'refs/tags/v*') {
             $VERSION = $env:GITHUB_REF -replace 'refs/tags/v', ''
-          } elseif ("${{ github.event.inputs.release_tag }}" -like 'v*') {
-            $VERSION = "${{ github.event.inputs.release_tag }}" -replace '^v', ''
+          } elseif ($env:RELEASE_TAG_INPUT -like 'v*') {
+            $VERSION = $env:RELEASE_TAG_INPUT -replace '^v', ''
           } else {
             throw "Invalid release_tag. Use format like v0.1.0"
           }
@@ -73,6 +75,9 @@ jobs:
         run: npm run canvas-agent:test
 
       - name: Build application
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri -- build
 
       - name: White-label scan
@@ -91,33 +96,24 @@ jobs:
           }
           node scripts/check-white-label.mjs dist $APP_BIN $SIDECAR_BIN
 
-      - name: Rename Windows installer
+      - name: Verify signed Windows installer
         shell: pwsh
         run: |
-          $RELEASE_APP_NAME = "Lumina"
-          if ($env:GITHUB_REF -like 'refs/tags/v*') {
-            $VERSION = $env:GITHUB_REF -replace 'refs/tags/v', ''
-          } elseif ("${{ github.event.inputs.release_tag }}" -like 'v*') {
-            $VERSION = "${{ github.event.inputs.release_tag }}" -replace '^v', ''
-          } else {
-            $VERSION = (Get-Content package.json | ConvertFrom-Json).version
-          }
-          # Rename NSIS installer
-          $NSIS_PATH = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
-          if ($NSIS_PATH) {
-            $NEW_NAME = "${RELEASE_APP_NAME}_${VERSION}_x64-setup.exe"
-            $NEW_PATH = Join-Path (Split-Path $NSIS_PATH.FullName) $NEW_NAME
-            Move-Item -Path $NSIS_PATH.FullName -Destination $NEW_PATH -Force
-            Write-Host "Renamed to: $NEW_NAME"
-          } else {
-            throw "No NSIS installer found under src-tauri/target/release/bundle/nsis"
+          $VERSION = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $INSTALLER = "src-tauri/target/release/bundle/nsis/Lumina_${VERSION}_x64-setup.exe"
+          foreach ($FILE in @($INSTALLER, "${INSTALLER}.sig")) {
+            if (-not (Test-Path -LiteralPath $FILE -PathType Leaf)) {
+              throw "Missing signed installer asset: $FILE"
+            }
           }
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: src-tauri/target/release/bundle/nsis/*.exe
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.exe.sig
           if-no-files-found: error
 
   build-macos:
@@ -154,12 +150,13 @@ jobs:
 
       - name: Update version
         if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+        env:
+          RELEASE_TAG_INPUT: ${{ github.event.inputs.release_tag }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION=${GITHUB_REF#refs/tags/v}
-          elif [[ "${{ github.event.inputs.release_tag }}" == v* ]]; then
-            VERSION=${{ github.event.inputs.release_tag }}
-            VERSION=${VERSION#v}
+          elif [[ "$RELEASE_TAG_INPUT" == v* ]]; then
+            VERSION=${RELEASE_TAG_INPUT#v}
           else
             echo "Invalid release_tag. Use format like v0.1.0"
             exit 1
@@ -178,6 +175,8 @@ jobs:
         env:
           CC: ""
           CXX: ""
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri -- build --target universal-apple-darwin
 
       - name: Verify bundled Canvas Agent
@@ -204,32 +203,34 @@ jobs:
           fi
           node scripts/check-white-label.mjs dist "$APP_BIN" "$SIDECAR_BIN"
 
-      - name: Rename macOS DMG
+      - name: Rename macOS release files
         run: |
-          RELEASE_APP_NAME="Lumina"
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            VERSION=${GITHUB_REF#refs/tags/v}
-          elif [[ "${{ github.event.inputs.release_tag }}" == v* ]]; then
-            VERSION=${{ github.event.inputs.release_tag }}
-            VERSION=${VERSION#v}
-          else
-            VERSION=$(node -p "require('./package.json').version")
-          fi
-          DMG_PATH=$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -name "*.dmg" | head -n 1)
-          if [ -z "$DMG_PATH" ]; then
-            echo "No DMG found under src-tauri/target/universal-apple-darwin/release/bundle/dmg"
+          VERSION=$(node -p "require('./package.json').version")
+          BUNDLE_DIR=src-tauri/target/universal-apple-darwin/release/bundle
+          DMG_PATH="$BUNDLE_DIR/dmg/Lumina_${VERSION}_universal.dmg"
+          if [[ ! -f "$DMG_PATH" ]]; then
+            echo "Missing universal DMG: $DMG_PATH"
             exit 1
           fi
-          NEW_NAME="${RELEASE_APP_NAME}_${VERSION}_universal.dmg"
-          NEW_PATH="$(dirname "$DMG_PATH")/$NEW_NAME"
-          mv "$DMG_PATH" "$NEW_PATH"
-          echo "Renamed to: $NEW_NAME"
+          UPDATE_PATH="$BUNDLE_DIR/macos/Lumina.app.tar.gz"
+          RELEASE_PATH="$BUNDLE_DIR/macos/Lumina_${VERSION}_universal.app.tar.gz"
+          mv "$UPDATE_PATH" "$RELEASE_PATH"
+          mv "${UPDATE_PATH}.sig" "${RELEASE_PATH}.sig"
 
       - name: Upload macOS DMG
         uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
           path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+      - name: Upload macOS updater
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-updater
+          path: |
+            src-tauri/target/universal-apple-darwin/release/bundle/macos/Lumina_*_universal.app.tar.gz
+            src-tauri/target/universal-apple-darwin/release/bundle/macos/Lumina_*_universal.app.tar.gz.sig
           if-no-files-found: error
 
       - name: Upload macOS App Bundle
@@ -252,21 +253,27 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+
       - name: Resolve release metadata
         id: resolve_release
         shell: bash
+        env:
+          RELEASE_TAG_INPUT: ${{ github.event.inputs.release_tag }}
+          NOTES_INPUT: ${{ github.event.inputs.release_notes }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           else
-            TAG="${{ github.event.inputs.release_tag }}"
+            TAG="$RELEASE_TAG_INPUT"
           fi
           if [[ -z "$TAG" || "$TAG" != v* ]]; then
             echo "Invalid release tag: $TAG"
             exit 1
           fi
-
-          NOTES_INPUT="${{ github.event.inputs.release_notes }}"
           if [[ -n "$NOTES_INPUT" ]]; then
             BODY="$NOTES_INPUT"
           else
@@ -307,15 +314,31 @@ jobs:
           name: macos-dmg
           path: artifacts/macos
 
+      - name: Download macOS updater
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-updater
+          path: artifacts/macos-updater
+
+      - name: Generate update manifest
+        env:
+          TAG: ${{ steps.resolve_release.outputs.tag }}
+        run: node scripts/updateManifest.mjs "$TAG" artifacts/windows artifacts/macos-updater artifacts/latest.json
+
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.resolve_release.outputs.tag }}
           target_commitish: ${{ github.sha }}
           body: ${{ steps.resolve_release.outputs.body }}
           files: |
             artifacts/windows/*.exe
+            artifacts/windows/*.exe.sig
             artifacts/macos/*.dmg
+            artifacts/macos-updater/*.app.tar.gz
+            artifacts/macos-updater/*.app.tar.gz.sig
+            artifacts/latest.json
+          fail_on_unmatched_files: true
           draft: false
           prerelease: false
           generate_release_notes: false
