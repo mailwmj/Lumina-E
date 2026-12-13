@@ -19,6 +19,8 @@ Lumina-E：企业托管版桌面 AI 视觉创作工作台（Tauri 2 + Rust + SQL
 
 ## 发布
 
-「推送更新」：写 `docs/releases/vX.Y.Z.md`（只含 `## 新增` / `## 优化` / `## 修复` 与列表项，release 脚本会校验），再 `npm run release -- patch --notes-file docs/releases/vX.Y.Z.md`（用户指定 minor/major/版本号则替换 `patch`）。安装包由 GitHub Actions `build.yml` 构建；tag 推送未触发时用 `gh workflow run build.yml --ref vX.Y.Z -f release_tag=vX.Y.Z -f release_notes="$(cat docs/releases/vX.Y.Z.md)"`。
+「推送更新」：先提交 `docs/releases/vX.Y.Z.md`（只含 `## 新增` / `## 优化` / `## 修复` 与列表项，release 脚本会校验），再 `npm run release -- patch --notes-file docs/releases/vX.Y.Z.md`（用户指定 minor/major/版本号则替换 `patch`）。安装包由 GitHub Actions `build.yml` 构建；tag 推送未触发时用 `gh workflow run build.yml --ref vX.Y.Z -f release_tag=vX.Y.Z -f release_notes="$(cat docs/releases/vX.Y.Z.md)"`。
+
+Actions 完成后执行 `npm run release:publish-update -- vX.Y.Z`；签名私钥在 GitHub Secrets，丢失则已安装客户端无法更新。
 
 任务卡的范围、验收和停止条件优先于本文件；完成整张卡再回复，按卡片 `[交付]` 报告。
