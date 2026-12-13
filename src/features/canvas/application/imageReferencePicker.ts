@@ -57,7 +57,7 @@ export function resolveImageReferencePickerQuery(
   triggerOffset: number,
   cursor: number | null
 ): string | null {
-  if (cursor === null || cursor <= triggerOffset || value[triggerOffset] !== '@') {
+  if (cursor === null || cursor <= triggerOffset || !/[@＠]/.test(value.charAt(triggerOffset))) {
     return null;
   }
   const query = value.slice(triggerOffset + 1, cursor);

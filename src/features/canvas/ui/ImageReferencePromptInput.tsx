@@ -87,19 +87,28 @@ function readEditorValue(root: HTMLElement): string {
   return Array.from(root.childNodes).map(readEditorNode).join('');
 }
 
+function getEditorOffset(root: HTMLElement, node: Node, offset: number): number {
+  let length = node instanceof Text
+    ? node.data.slice(0, offset).replace(/\u200B/g, '').length
+    : Array.from(node.childNodes).slice(0, offset).map(readEditorNode).join('').length;
+  // A block's implicit newline lies after the caret when the caret is inside it.
+  for (let child = node; child !== root; child = child.parentNode!) {
+    if (child instanceof HTMLElement && child.dataset.imageReferenceEdgeId) {
+      length = readEditorNode(child).length;
+    }
+    for (let sibling = child.previousSibling; sibling; sibling = sibling.previousSibling) {
+      length += readEditorNode(sibling).length;
+    }
+  }
+  return length;
+}
+
 function getSelectionOffset(root: HTMLElement): number | null {
   const selection = window.getSelection();
   if (!selection?.rangeCount || !selection.anchorNode || !root.contains(selection.anchorNode)) {
     return null;
   }
-  const range = document.createRange();
-  range.selectNodeContents(root);
-  try {
-    range.setEnd(selection.anchorNode, selection.anchorOffset);
-  } catch {
-    return null;
-  }
-  return Array.from(range.cloneContents().childNodes).map(readEditorNode).join('').length;
+  return getEditorOffset(root, selection.anchorNode, selection.anchorOffset);
 }
 
 function getSelectionOffsets(root: HTMLElement): { start: number; end: number } | null {
@@ -111,22 +120,8 @@ function getSelectionOffsets(root: HTMLElement): { start: number; end: number } 
     return null;
   }
 
-  const getOffset = (node: Node, offset: number): number | null => {
-    const range = document.createRange();
-    range.selectNodeContents(root);
-    try {
-      range.setEnd(node, offset);
-    } catch {
-      return null;
-    }
-    return Array.from(range.cloneContents().childNodes).map(readEditorNode).join('').length;
-  };
-
-  const anchor = getOffset(selection.anchorNode, selection.anchorOffset);
-  const focus = getOffset(selection.focusNode, selection.focusOffset);
-  if (anchor === null || focus === null) {
-    return null;
-  }
+  const anchor = getEditorOffset(root, selection.anchorNode, selection.anchorOffset);
+  const focus = getEditorOffset(root, selection.focusNode, selection.focusOffset);
   return { start: Math.min(anchor, focus), end: Math.max(anchor, focus) };
 }
 
@@ -253,11 +248,6 @@ function findDeletionRange(
 
 function isCompositionKeyboardEvent(event: KeyboardEvent<HTMLDivElement>): boolean {
   return event.nativeEvent.isComposing === true || event.nativeEvent.keyCode === 229;
-}
-
-function isImageReferenceTrigger(event: KeyboardEvent<HTMLDivElement>): boolean {
-  return event.key === '@'
-    || (event.key === '2' && event.shiftKey && event.code === 'Digit2');
 }
 
 export function resolveImageReferenceCursorMove(
@@ -551,46 +541,27 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
     },
   }), [imageInputs, insertReference, value]);
 
-  // Opens the picker for an `@` at `triggerOffset`. Without an offset the `@`
-  // was intercepted before reaching the editor, so it is inserted here; either
-  // way it stays in the text and Escape simply leaves it there.
-  const openPicker = useCallback((triggerOffset?: number) => {
-    const root = rootRef.current;
-    if (!root || imageInputs.length === 0 || isComposingRef.current) {
-      return;
+  const openPickerForInput = useCallback((
+    root: HTMLDivElement,
+    text: string,
+    cursor: number | null,
+    insertedText: string | null
+  ) => {
+    if (cursor === null || cursor === 0 || imageInputs.length === 0) {
+      return false;
     }
-    let start = triggerOffset;
-    if (start === undefined) {
-      const selection = getSelectionOffsets(root) ?? { start: value.length, end: value.length };
-      start = selection.start;
-      pendingSelectionOffsetRef.current = start + 1;
-      emitValue(`${value.slice(0, selection.start)}@${value.slice(selection.end)}`, false);
-    }
-    const session = { start, query: '' };
-    updatePickerSession(session);
-    requestAnimationFrame(() => {
-      if (pickerSessionRef.current !== session) {
-        return;
-      }
-      root.focus();
-      setSelectionOffset(root, session.start + 1);
-      setPickerCaret(readCaretRect(root));
-    });
-  }, [emitValue, imageInputs.length, updatePickerSession, value]);
-
-  const handleBeforeInput = useCallback((event: FormEvent<HTMLDivElement>) => {
-    const nativeEvent = event.nativeEvent as InputEvent;
+    const start = cursor - 1;
     if (
-      nativeEvent.data !== '@'
-      || nativeEvent.isComposing === true
-      || isComposingRef.current
-      || imageInputs.length === 0
+      pickerSessionRef.current?.start === start
+      || resolveImageReferencePickerQuery(text, start, cursor) !== ''
+      || (insertedText !== null && !insertedText.endsWith(text[start]))
     ) {
-      return;
+      return false;
     }
-    event.preventDefault();
-    openPicker();
-  }, [imageInputs.length, openPicker]);
+    updatePickerSession({ start, query: '' });
+    setPickerCaret(readCaretRect(root));
+    return true;
+  }, [imageInputs.length, updatePickerSession]);
 
   const handleInput = useCallback((event: FormEvent<HTMLDivElement>) => {
     const root = event.currentTarget;
@@ -600,19 +571,12 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
     const cursor = getSelectionOffset(root);
     const isTyping = !nativeIsComposing && !isComposingRef.current;
 
-    // `beforeinput` is not consistently emitted by every keyboard/input-method
-    // combination. If a literal @ reached the editor, open the picker for it.
     if (
       isTyping
-      && imageInputs.length > 0
-      && cursor !== null
-      && cursor > 0
-      && nextValue[cursor - 1] === '@'
-      && (nativeEvent.inputType ?? '').startsWith('insert')
-      && pickerSessionRef.current?.start !== cursor - 1
+      && nativeEvent.inputType?.startsWith('insert')
+      && openPickerForInput(root, nextValue, cursor, nativeEvent.data ?? null)
     ) {
       emitValue(nextValue, false);
-      openPicker(cursor - 1);
       return;
     }
 
@@ -634,7 +598,7 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
     }
 
     emitValue(nextValue, nativeIsComposing);
-  }, [closePicker, emitValue, imageInputs.length, normalizeReferenceShortcuts, openPicker, updatePickerSession]);
+  }, [closePicker, emitValue, imageInputs.length, normalizeReferenceShortcuts, openPickerForInput, updatePickerSession]);
 
   const handleCompositionStart = useCallback(() => {
     isComposingRef.current = true;
@@ -644,18 +608,18 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
 
   const handleCompositionEnd = useCallback((event: CompositionEvent<HTMLDivElement>) => {
     isComposingRef.current = false;
-    const nextValue = readEditorValue(event.currentTarget);
-    const normalizedValue = normalizeReferenceShortcuts(
-      event.currentTarget,
-      nextValue,
-      getSelectionOffset(event.currentTarget)
-    );
+    const root = event.currentTarget;
+    const nextValue = readEditorValue(root);
+    const cursor = getSelectionOffset(root);
+    // The final input may have arrived while composition was still active.
+    const openedPicker = openPickerForInput(root, nextValue, cursor, event.data);
+    const normalizedValue = openedPicker ? null : normalizeReferenceShortcuts(root, nextValue, cursor);
     const emittedValue = normalizedValue ?? nextValue;
     if (normalizedValue === null) {
       emitValue(emittedValue, false);
     }
     onCompositionEnd?.(emittedValue);
-  }, [emitValue, normalizeReferenceShortcuts, onCompositionEnd]);
+  }, [emitValue, normalizeReferenceShortcuts, onCompositionEnd, openPickerForInput]);
 
   const handleBlur = useCallback((event: FocusEvent<HTMLDivElement>) => {
     closePicker();
@@ -681,18 +645,6 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
   }, []);
 
   const handleKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
-    // Some IMEs report keyCode 229 for punctuation even when they emit a real
-    // `@` character. Handle the trigger before the composition-key fallback.
-    if (
-      isImageReferenceTrigger(event)
-      && event.nativeEvent.isComposing !== true
-      && imageInputs.length > 0
-    ) {
-      event.preventDefault();
-      openPicker();
-      return;
-    }
-
     if (isCompositionKeyboardEvent(event)) {
       return;
     }
@@ -789,7 +741,7 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
     }
 
     onKeyDown?.(event);
-  }, [closePicker, emitValue, imageInputs.length, insertReference, onKeyDown, openPicker, setActivePickerIndex, value]);
+  }, [closePicker, emitValue, imageInputs.length, insertReference, onKeyDown, setActivePickerIndex, value]);
 
   const pickerGeometry = pickerCaret && pickerIndices.length > 0
     ? resolveImageReferencePickerGeometry(pickerCaret, pickerIndices.length, {
@@ -813,7 +765,6 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
         aria-label={ariaLabel}
         aria-disabled={disabled || undefined}
         data-placeholder={isVisuallyEmpty ? placeholder : undefined}
-        onBeforeInput={handleBeforeInput}
         onInput={handleInput}
         onKeyDown={handleKeyDown}
         onCompositionStart={handleCompositionStart}
