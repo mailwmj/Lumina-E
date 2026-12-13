@@ -1,4 +1,4 @@
-import { isStepCount, ToolLoopAgent, type InferAgentUIMessage, type LanguageModel } from 'ai';
+import { isStepCount, ToolLoopAgent, type InferUITools, type LanguageModel, type UIMessage } from 'ai';
 
 import type { AgentMessageMetadata, AgentTurnBudget } from '@/features/agent/domain/types';
 import { extractAgentManagedError } from '@/features/agent/infrastructure/agentModelFactory';
@@ -82,4 +82,6 @@ export function createCanvasAgent(config: CanvasAgentConfig) {
   return agent;
 }
 
-export type CanvasAgentUIMessage = InferAgentUIMessage<ReturnType<typeof createCanvasAgent>, AgentMessageMetadata>;
+export type CanvasAgentUIMessage = UIMessage<AgentMessageMetadata, {
+  'preparing-tool': 'ask_user' | 'generate_image' | null;
+}, InferUITools<ReturnType<typeof createCanvasAgent>['tools']>>;

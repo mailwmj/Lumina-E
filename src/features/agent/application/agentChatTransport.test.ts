@@ -7,7 +7,7 @@ import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
 import { useCanvasStore } from '@/stores/canvasStore';
 import {
   AgentChatTransport,
-  pendingQuestionCallId,
+  pendingQuestionCallIds,
   shouldResumeAfterToolOutput,
   withoutIncompleteToolCalls,
 } from './agentChatTransport';
@@ -78,6 +78,15 @@ async function runTurn(transport: AgentChatTransport, messages: CanvasAgentUIMes
   return assistant!;
 }
 
+function approveImages(message: CanvasAgentUIMessage): CanvasAgentUIMessage {
+  return {
+    ...message,
+    parts: message.parts.map((part) => part.type === 'tool-generate_image' && part.state === 'approval-requested'
+      ? { ...part, state: 'approval-responded', approval: { ...part.approval, approved: true } }
+      : part),
+  };
+}
+
 function transportFor(model: MockLanguageModelV4) {
   return new AgentChatTransport(
     () => ({ llmModelId: 'studio-chat', imageModelId: 'image-model', imageResolution: '4K' }),
@@ -124,7 +133,8 @@ describe('AgentChatTransport', () => {
         ? { ...part, state: 'output-available' as const, output: { style: { selected: ['ink'] } } }
         : part)),
     } as CanvasAgentUIMessage;
-    const finished = await runTurn(transport, [user, answered]);
+    const preview = await runTurn(transport, [user, answered]);
+    const finished = await runTurn(transport, [user, approveImages(preview)]);
 
     expect(JSON.stringify(calls[1].prompt)).toContain('"ink"');
     const imageEdits = useCanvasStore.getState().nodes.filter((node) => node.type === CANVAS_NODE_TYPES.imageEdit);
@@ -142,9 +152,13 @@ describe('AgentChatTransport', () => {
       () => ({ llmModelId: 'studio-chat', imageModelId: 'image-model', imageResolution }),
       { resolveModel: () => ({ model, providerOptions: {} }) },
     );
-    await runTurn(transport, [userMessage('cat')]);
+    const cat = userMessage('cat');
+    const catPreview = await runTurn(transport, [cat]);
+    await runTurn(transport, [cat, approveImages(catPreview)]);
     imageResolution = '1K';
-    await runTurn(transport, [userMessage('dog')]);
+    const dog = userMessage('dog');
+    const dogPreview = await runTurn(transport, [dog]);
+    await runTurn(transport, [dog, approveImages(dogPreview)]);
 
     const sources = useCanvasStore.getState().nodes.filter((node) => node.type === CANVAS_NODE_TYPES.imageEdit);
     expect(sources.map((node) => (node.data as { size: string }).size)).toEqual(['2K', '1K']);
@@ -207,7 +221,9 @@ describe('AgentChatTransport', () => {
       }],
     } as unknown as CanvasAgentUIMessage;
 
-    const finished = await runTurn(transport, [userMessage('画猫'), spent]);
+    const user = userMessage('画猫');
+    const preview = await runTurn(transport, [user, spent]);
+    const finished = await runTurn(transport, [user, approveImages(preview)]);
     const generate = finished.parts.filter((part) => part.type === 'tool-generate_image').pop();
     expect(generate).toMatchObject({ state: 'output-available', output: { status: 'refused' } });
     expect(run.runImageGenerationNodes).not.toHaveBeenCalled();
@@ -265,9 +281,9 @@ describe('resume and replay guards', () => {
   });
 
   it('finds the question still waiting at the end of the conversation', () => {
-    expect(pendingQuestionCallId(assistantWith(ask('input-available')))).toBe('q');
-    expect(pendingQuestionCallId(assistantWith(ask('output-available')))).toBeNull();
-    expect(pendingQuestionCallId([...assistantWith(ask('input-available')), userMessage('y')])).toBeNull();
+    expect(pendingQuestionCallIds(assistantWith(ask('input-available')))).toEqual(['q']);
+    expect(pendingQuestionCallIds(assistantWith(ask('output-available')))).toEqual([]);
+    expect(pendingQuestionCallIds([...assistantWith(ask('input-available')), userMessage('y')])).toEqual([]);
   });
 
   it('does not resume after a stopped generation or once the model replied to the answer', () => {
@@ -275,6 +291,62 @@ describe('resume and replay guards', () => {
     expect(shouldResumeAfterToolOutput({
       messages: assistantWith(ask('output-available'), { type: 'step-start' }, { type: 'text', text: '好的' }),
     })).toBe(false);
+  });
+
+  const approval = (state: string, approved: boolean, reason?: string) => ({
+    type: 'tool-generate_image', toolCallId: 'g', state, input: {}, approval: { id: 'a', approved, reason },
+  });
+
+  it('waits for every image proposal of a step before resuming', () => {
+    expect(shouldResumeAfterToolOutput({ messages: assistantWith(approval('approval-requested', false)) })).toBe(false);
+    expect(shouldResumeAfterToolOutput({
+      messages: assistantWith(approval('approval-responded', true), { type: 'tool-generate_image', toolCallId: 'h', state: 'approval-requested', input: {}, approval: { id: 'b' } }),
+    })).toBe(false);
+  });
+
+  it('resumes after an approval or a change request, and not after a plain cancel', () => {
+    expect(shouldResumeAfterToolOutput({ messages: assistantWith(approval('approval-responded', true)) })).toBe(true);
+    expect(shouldResumeAfterToolOutput({ messages: assistantWith(approval('approval-responded', false, '改成冷光')) })).toBe(true);
+    // AI SDK answers a plain cancellation by returning to idle, so it must not start a run of its own.
+    expect(shouldResumeAfterToolOutput({ messages: assistantWith(approval('approval-responded', false)) })).toBe(false);
+  });
+
+  it('does not resume while another question of the step is still open', () => {
+    expect(shouldResumeAfterToolOutput({
+      messages: assistantWith({ ...ask('output-available'), output: { q: { selected: ['a'] } } }, ask('input-available')),
+    })).toBe(false);
+  });
+
+  it('finds every question still waiting at the end of the conversation', () => {
+    expect(pendingQuestionCallIds(assistantWith(
+      ask('input-available'),
+      { type: 'tool-ask_user', toolCallId: 'q2', state: 'input-available', input: {} },
+    ))).toEqual(['q', 'q2']);
+  });
+
+  it('denies image proposals a later message superseded and leaves the rest alone', () => {
+    const messages = [
+      userMessage('x'),
+      { id: 'a', role: 'assistant', parts: [approval('approval-requested', false)] } as unknown as CanvasAgentUIMessage,
+      userMessage('y'),
+    ];
+    expect(withoutIncompleteToolCalls(messages)[1].parts[0]).toMatchObject({
+      state: 'approval-responded', approval: { approved: false },
+    });
+    const approved = [
+      userMessage('x'),
+      { id: 'a', role: 'assistant', parts: [approval('approval-responded', true)] } as unknown as CanvasAgentUIMessage,
+      userMessage('y'),
+    ];
+    expect(withoutIncompleteToolCalls(approved)[1].parts[0]).toMatchObject({ approval: { approved: false } });
+    // A decision the model already saw, and the last message, are sent as they are.
+    const decided = [
+      userMessage('x'),
+      { id: 'a', role: 'assistant', parts: [approval('approval-responded', false, '改成冷光')] } as unknown as CanvasAgentUIMessage,
+      userMessage('y'),
+    ];
+    expect(withoutIncompleteToolCalls(decided)[1]).toBe(decided[1]);
+    expect(withoutIncompleteToolCalls([userMessage('x'), decided[1]])[1]).toBe(decided[1]);
   });
 
   it('drops stopped tool calls but keeps a skipped question visible as unanswered', () => {

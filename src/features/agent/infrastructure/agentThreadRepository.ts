@@ -67,7 +67,7 @@ export function serializeAgentMessage(
     threadId,
     seq,
     role: message.role,
-    partsJson: JSON.stringify(stripInlineData(stripReasoningParts(message.parts))),
+    partsJson: JSON.stringify(stripInlineData(stripReasoningParts(message.parts.filter((part) => part.type !== 'data-preparing-tool')))),
     metadataJson: message.metadata === undefined ? null : JSON.stringify(message.metadata),
     createdAt,
   };

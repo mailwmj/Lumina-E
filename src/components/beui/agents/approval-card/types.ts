@@ -40,6 +40,8 @@ export type ApprovalCardAnswers = Record<string, ApprovalCardAnswer>;
 export interface ApprovalCardLabels {
   status: Record<ApprovalCardStatus, string>;
   dismiss: string;
+  reject: string;
+  requestChanges: string;
   previousQuestion: string;
   nextQuestion: string;
   customOption: string;

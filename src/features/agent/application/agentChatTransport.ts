@@ -1,4 +1,4 @@
-import { DirectChatTransport, type ChatTransport, type LanguageModel, type UIMessageChunk } from 'ai';
+import { DirectChatTransport, isToolUIPart, lastAssistantMessageIsCompleteWithApprovalResponses, type ChatTransport, type LanguageModel, type UIMessageChunk } from 'ai';
 
 import {
   createAgentLanguageModel,
@@ -6,7 +6,7 @@ import {
   ManagedStreamError,
 } from '@/features/agent/infrastructure/agentModelFactory';
 import { useAgentSettingsStore } from '@/features/agent/stores/agentSettingsStore';
-import { ASK_USER_UNANSWERED, isAskUserAnswers } from '@/features/agent/domain/agentTools';
+import { ASK_USER_UNANSWERED, isAskUserAnswers, type AskUserInput } from '@/features/agent/domain/agentTools';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
 import {
   listConfiguredImageModels,
@@ -33,12 +33,18 @@ const INCOMPLETE_TOOL_STATES = new Set(['input-streaming', 'input-available']);
 /**
  * A stopped run or an ask_user the user skipped leaves tool calls without results, which
  * providers reject. A skipped ask_user is closed as unanswered so the model still sees what
- * it asked; other incomplete calls are dropped from the model's copy of the transcript.
+ * it asked. Image proposals superseded by a later message are denied; other incomplete
+ * calls are dropped from the model's copy of the transcript.
  */
 export function withoutIncompleteToolCalls<M extends CanvasAgentUIMessage>(messages: readonly M[]): M[] {
-  return messages.map((message) => {
+  return messages.map((message, index) => {
     let changed = false;
     const parts = message.parts.flatMap((part) => {
+      if (part.type === 'tool-generate_image' && index < messages.length - 1
+        && (part.state === 'approval-requested' || (part.state === 'approval-responded' && part.approval.approved))) {
+        changed = true;
+        return [{ ...part, state: 'approval-responded', approval: { ...part.approval, approved: false } } as M['parts'][number]];
+      }
       if (!part.type.startsWith('tool-') || !INCOMPLETE_TOOL_STATES.has((part as { state?: string }).state ?? '')) {
         return [part];
       }
@@ -52,27 +58,59 @@ export function withoutIncompleteToolCalls<M extends CanvasAgentUIMessage>(messa
   });
 }
 
-/** The ask_user call still waiting for the user, if the conversation ends on one. */
-export function pendingQuestionCallId(messages: readonly CanvasAgentUIMessage[]): string | null {
+/** The calls still waiting for an answer in the last assistant message. */
+export function pendingQuestionCallIds(messages: readonly CanvasAgentUIMessage[]): string[] {
   const last = messages[messages.length - 1];
-  if (last?.role !== 'assistant') return null;
-  const pending = last.parts.find((part) => part.type === 'tool-ask_user' && part.state === 'input-available');
-  return pending && 'toolCallId' in pending ? pending.toolCallId : null;
+  if (last?.role !== 'assistant') return [];
+  return last.parts.flatMap((part) => part.type === 'tool-ask_user' && part.state === 'input-available' ? [part.toolCallId] : []);
 }
 
-/**
- * Resubmit only right after the user answered ask_user. Never after a stopped generation,
- * and never once the model already replied to the answer (that would loop).
- */
 export function shouldResumeAfterToolOutput({ messages }: { messages: CanvasAgentUIMessage[] }): boolean {
   const last = messages[messages.length - 1];
   if (last?.role !== 'assistant') return false;
-  const lastToolIndex = last.parts.map((part) => part.type.startsWith('tool-')).lastIndexOf(true);
-  const lastTool = last.parts[lastToolIndex] as { type: string; state?: string; output?: unknown } | undefined;
-  const repliedAfter = last.parts.slice(lastToolIndex + 1).some((part) => part.type === 'text');
-  // A cancel or a chat reply also closes the question, but must not trigger a run of its own.
-  return lastTool?.type === 'tool-ask_user' && lastTool.state === 'output-available'
-    && isAskUserAnswers(lastTool.output) && !repliedAfter;
+  const step = last.parts.slice(last.parts.map((part) => part.type).lastIndexOf('step-start') + 1);
+  const tools = step.filter(isToolUIPart);
+  if (tools.some((part) => part.state === 'input-available' || part.state === 'input-streaming' || part.state === 'approval-requested')) return false;
+  const questions = step.filter((part) => part.type === 'tool-ask_user');
+  if (questions.some((part) => part.state === 'output-available' && !isAskUserAnswers(part.output))) return false;
+  const hasAnswer = questions.some((part) => part.state === 'output-available');
+  if (!tools.some((part) => part.state === 'approval-responded')) return hasAnswer;
+  return lastAssistantMessageIsCompleteWithApprovalResponses({ messages })
+    && (hasAnswer || tools.some((part) => part.state === 'approval-responded' && (part.approval.approved || part.approval.reason)));
+}
+
+function agentToolChunks() {
+  const hiddenInputs = new Set<string>();
+  const questions = new Set<string>();
+  const isCardTool = (name: string) => name === 'ask_user' || name === 'generate_image';
+  return new TransformStream<UIMessageChunk, UIMessageChunk>({
+    transform(chunk, controller) {
+      if (chunk.type === 'start-step' || chunk.type === 'reset-step') {
+        questions.clear();
+        hiddenInputs.clear();
+      }
+      // Show activity without materializing a tool part whose input hasn't been validated.
+      if (chunk.type === 'tool-input-start' && isCardTool(chunk.toolName)) {
+        hiddenInputs.add(chunk.toolCallId);
+        controller.enqueue({ type: 'data-preparing-tool', id: chunk.toolCallId, data: chunk.toolName });
+        return;
+      }
+      if (chunk.type === 'tool-input-delta' && hiddenInputs.has(chunk.toolCallId)) return;
+      if ((chunk.type === 'tool-input-available' || chunk.type === 'tool-input-error') && hiddenInputs.delete(chunk.toolCallId)) {
+        controller.enqueue({ type: 'data-preparing-tool', id: chunk.toolCallId, data: null });
+      }
+      if (chunk.type === 'tool-input-error' && isCardTool(chunk.toolName)) chunk = { ...chunk, input: undefined };
+      // Our schema only strips unknown keys, so approval can revalidate the parsed input.
+      if (chunk.type === 'tool-approval-request') delete chunk.inputSchemaInput;
+      if (chunk.type === 'tool-input-available' && chunk.toolName === 'ask_user') {
+        const input = chunk.input as AskUserInput;
+        const key = JSON.stringify(input.questions.map(({ id: _id, ...question }) => question));
+        if (questions.has(key)) return;
+        questions.add(key);
+      }
+      controller.enqueue(chunk);
+    },
+  });
 }
 
 export interface AgentChatTransportDeps {
@@ -81,7 +119,7 @@ export interface AgentChatTransportDeps {
 
 /**
  * Builds a fresh agent for every run. Each run recomputes the turn budget from the transcript,
- * so the ask_user round-trip (which re-sends) continues the same turn instead of resetting it.
+ * so answers and approvals continue the same turn instead of resetting it.
  */
 export class AgentChatTransport implements ChatTransport<CanvasAgentUIMessage> {
   constructor(
@@ -122,8 +160,10 @@ export class AgentChatTransport implements ChatTransport<CanvasAgentUIMessage> {
       vision: selectedTextModel?.supportsVision ?? true,
     });
 
-    return new DirectChatTransport({
+    const stream = await new DirectChatTransport({
       agent,
+      // Chat doesn't commit a bare step-start. Publish it even after an empty model step.
+      messageMetadata: ({ part }) => part.type === 'finish-step' ? {} : undefined,
       // Always map errors to white-label ManagedError payloads; never surface raw upstream text.
       onError: (error) => {
         const managed = extractAgentManagedError(error);
@@ -131,8 +171,12 @@ export class AgentChatTransport implements ChatTransport<CanvasAgentUIMessage> {
       },
     }).sendMessages({
       ...options,
-      messages: withReferenceContext(withoutIncompleteToolCalls(options.messages), useCanvasStore.getState().nodes),
+      messages: withReferenceContext(withoutIncompleteToolCalls(options.messages).map((message) => ({
+        ...message,
+        parts: message.parts.filter((part) => part.type !== 'data-preparing-tool'),
+      })), useCanvasStore.getState().nodes),
     });
+    return stream.pipeThrough(agentToolChunks());
   }
 
   async reconnectToStream(): Promise<ReadableStream<UIMessageChunk> | null> {

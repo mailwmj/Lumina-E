@@ -50,6 +50,9 @@ describe('ask_user card', () => {
       message={askMessage(input, output)}
       streaming={streaming}
       interactive={interactive}
+      requestedImageCount={null}
+      remainingImages={4}
+      onApproval={() => {}}
       onAnswer={onAnswer}
       onLocate={() => {}}
       onContinue={() => {}}
