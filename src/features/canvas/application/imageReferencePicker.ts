@@ -57,11 +57,22 @@ export function resolveImageReferencePickerQuery(
   triggerOffset: number,
   cursor: number | null
 ): string | null {
-  if (cursor === null || cursor <= triggerOffset || value[triggerOffset] !== '@') {
+  if (cursor === null || cursor <= triggerOffset || !/[@＠]/.test(value.charAt(triggerOffset))) {
     return null;
   }
   const query = value.slice(triggerOffset + 1, cursor);
   return /^\d*$/.test(query) ? query : null;
+}
+
+export function isReferenceTypingInput(inputType: string): boolean {
+  return inputType === 'insertText' || inputType === 'insertCompositionText' || inputType === 'insertFromComposition';
+}
+
+export function resolveReferenceTriggerOffset(text: string, cursor: number | null, data: string | null): number | null {
+  if (cursor === null || cursor === 0) return null;
+  const start = cursor - 1;
+  return resolveImageReferencePickerQuery(text, start, cursor) === '' && (!data || data.endsWith(text[start]))
+    ? start : null;
 }
 
 /** Indices of the references whose 1-based number starts with the query. */

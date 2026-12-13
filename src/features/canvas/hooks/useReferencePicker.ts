@@ -1,9 +1,7 @@
-import { useState, useCallback, useEffect, useRef, type RefObject } from 'react';
-import {
-  insertReferenceToken,
-  resolveReferenceAwareDeleteRange,
-  removeTextRange,
-} from '@/features/canvas/application/referenceTokenEditing';
+import { useCallback, useEffect, useRef, useState, type CompositionEvent, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
+import { shouldSuppressKeyboardCommand } from '@/features/canvas/application/compositionInputState';
+import { isReferenceTypingInput, resolveImageReferencePickerQuery, resolveReferenceTriggerOffset } from '@/features/canvas/application/imageReferencePicker';
+import { insertReferenceToken, removeTextRange, resolveReferenceAwareDeleteRange } from '@/features/canvas/application/referenceTokenEditing';
 
 export interface PickerAnchor {
   left: number;
@@ -11,25 +9,12 @@ export interface PickerAnchor {
 }
 
 export const PICKER_FALLBACK_ANCHOR: PickerAnchor = { left: 8, top: 8 };
-const PICKER_Y_OFFSET_PX = 20;
 
 export interface ReferenceItem {
   type: 'image' | 'video' | 'audio';
   index: number;
   label: string;
   previewUrl?: string;
-}
-
-export interface UseReferencePickerOptions {
-  rootRef: RefObject<HTMLDivElement | null>;
-  textareaRef: RefObject<HTMLTextAreaElement | null>;
-  items: ReferenceItem[];
-  prompt: string;
-  onPromptChange: (newPrompt: string) => void;
-  syncScroll?: () => void;
-  maxImageCount?: number;
-  maxVideoCount?: number;
-  maxAudioCount?: number;
 }
 
 function getTextareaCaretOffset(
@@ -75,170 +60,167 @@ function getTextareaCaretOffset(
   };
 }
 
-function resolvePickerAnchorImpl(
-  container: HTMLDivElement | null,
-  textarea: HTMLTextAreaElement,
-  caretIndex: number
-): PickerAnchor {
-  if (!container) {
-    return PICKER_FALLBACK_ANCHOR;
-  }
-
-  const containerRect = container.getBoundingClientRect();
-  const textareaRect = textarea.getBoundingClientRect();
-  const caretOffset = getTextareaCaretOffset(textarea, caretIndex);
-
+function resolveLocalAnchor(container: HTMLDivElement, screen: PickerAnchor, offset: PickerAnchor, zoom: number): PickerAnchor {
+  const rect = container.getBoundingClientRect();
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   return {
-    left: Math.max(0, textareaRect.left - containerRect.left + caretOffset.left),
-    top: Math.max(0, textareaRect.top - containerRect.top + caretOffset.top + PICKER_Y_OFFSET_PX),
+    left: Math.max(0, (screen.left - rect.left) / safeZoom + offset.left),
+    top: Math.max(0, (screen.top - rect.top) / safeZoom + offset.top),
   };
 }
 
-export function useReferencePicker({
-  rootRef,
-  textareaRef,
-  items,
-  prompt,
-  onPromptChange,
-  syncScroll,
-  maxImageCount = 9,
-  maxVideoCount = 9,
-  maxAudioCount = 9,
-}: UseReferencePickerOptions) {
-  const [showPicker, setShowPicker] = useState(false);
-  const [pickerCursor, setPickerCursor] = useState<number | null>(null);
-  const [pickerAnchor, setPickerAnchor] = useState<PickerAnchor>(PICKER_FALLBACK_ANCHOR);
-  const [pickerActiveIndex, setPickerActiveIndex] = useState(0);
-  const promptRef = useRef(prompt);
+export function resolvePointerPickerAnchor(
+  container: HTMLDivElement | null, clientX: number, clientY: number, zoom: number
+): PickerAnchor {
+  return container
+    ? resolveLocalAnchor(container, { left: clientX, top: clientY }, { left: 0, top: 0 }, zoom)
+    : PICKER_FALLBACK_ANCHOR;
+}
 
-  // Keep promptRef in sync with prompt
+export function resolveTextareaPickerAnchor(
+  container: HTMLDivElement | null, textarea: HTMLTextAreaElement, caretIndex: number, zoom: number, gap: number
+): PickerAnchor {
+  if (!container) return PICKER_FALLBACK_ANCHOR;
+  const caret = getTextareaCaretOffset(textarea, caretIndex);
+  return resolveLocalAnchor(container, textarea.getBoundingClientRect(), { left: caret.left, top: caret.top + gap }, zoom);
+}
+
+interface PickerSession<Field> {
+  field: Field;
+  textarea: HTMLTextAreaElement;
+  start: number;
+  query: string;
+  anchor: PickerAnchor;
+  activeIndex: number;
+}
+
+export function useReferencePicker<Field, Item extends Pick<ReferenceItem, 'index' | 'label'>>({ rootRef, items, onSelect, syncScroll }: {
+  rootRef: RefObject<HTMLDivElement>;
+  items: Item[];
+  onSelect: (field: Field, value: string) => void;
+  syncScroll: (field: Field) => void;
+}) {
+  const [session, setSession] = useState<PickerSession<Field> | null>(null);
+  const sessionRef = useRef<PickerSession<Field> | null>(null);
+  const compositionStartValue = useRef<string | null>(null);
+  const itemCount = items.length;
+  const matchingItems = (query: string) => query ? items.filter(({ index }) => String(index).startsWith(query)) : items;
+  const visibleItems = session ? matchingItems(session.query) : [];
+
+  // An Enter dispatched in the same batch as arrow keys must see their latest selection.
+  const updateSession = useCallback((next: PickerSession<Field> | null) => {
+    sessionRef.current = next;
+    setSession(next);
+  }, []);
+
   useEffect(() => {
-    promptRef.current = prompt;
-  }, [prompt]);
+    if (itemCount === 0) {
+      updateSession(null);
+      return;
+    }
+    const outside = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) updateSession(null);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    return () => document.removeEventListener('pointerdown', outside, true);
+  }, [itemCount, rootRef, updateSession]);
 
-  const maxCount = Math.max(maxImageCount, maxVideoCount, maxAudioCount);
-
-  // Insert reference at current cursor position
-  const insertReference = useCallback((refType: 'image' | 'video' | 'audio', refIndex: number) => {
-    const markers = { image: '图', video: '视频', audio: '音频' };
-    const marker = `@${markers[refType]}${refIndex}`;
-    const currentPrompt = promptRef.current;
-    const cursor = pickerCursor ?? currentPrompt.length;
-    const { nextText: nextPrompt, nextCursor } = insertReferenceToken(currentPrompt, cursor, marker);
-
-    // Update prompt
-    onPromptChange(nextPrompt);
-
-    // Close picker
-    setShowPicker(false);
-    setPickerCursor(null);
-    setPickerActiveIndex(0);
-
-    // Focus and set cursor position
+  function applyEdit(field: Field, textarea: HTMLTextAreaElement, { nextText, nextCursor }: ReturnType<typeof insertReferenceToken>) {
+    onSelect(field, nextText);
     requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-      textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
-      syncScroll?.();
+      textarea.focus();
+      textarea.setSelectionRange(nextCursor, nextCursor);
+      syncScroll(field);
     });
-  }, [pickerCursor, onPromptChange, textareaRef, syncScroll]);
+  }
 
-  // Handle keyboard events for @ picker
-  const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    const currentPrompt = promptRef.current;
-    const selectionStart = event.currentTarget.selectionStart ?? currentPrompt.length;
-    const selectionEnd = event.currentTarget.selectionEnd ?? selectionStart;
+  function setActiveIndex(activeIndex: number) {
+    const current = sessionRef.current;
+    if (current && current.activeIndex !== activeIndex) updateSession({ ...current, activeIndex });
+  }
 
-    // Handle backspace/delete with reference awareness
-    if (event.key === 'Backspace' || event.key === 'Delete') {
-      const deletionDirection = event.key === 'Backspace' ? 'backward' : 'forward';
-      const deleteRange = resolveReferenceAwareDeleteRange(
-        currentPrompt,
-        selectionStart,
-        selectionEnd,
-        deletionDirection,
-        maxCount
-      );
-      if (deleteRange) {
-        event.preventDefault();
-        const { nextText, nextCursor } = removeTextRange(currentPrompt, deleteRange);
-        onPromptChange(nextText);
-        requestAnimationFrame(() => {
-          textareaRef.current?.focus();
-          textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
-          syncScroll?.();
-        });
-        return;
-      }
+  function select(index: number) {
+    const current = sessionRef.current;
+    if (!current) return;
+    const { field, textarea, start, query } = current;
+    const item = matchingItems(query)[index];
+    if (!item) return;
+    updateSession(null);
+    const text = textarea.value;
+    const end = start + 1 + query.length;
+    if (!textarea.isConnected || resolveImageReferencePickerQuery(text, start, end) !== query) return;
+    applyEdit(field, textarea, insertReferenceToken(text.slice(0, start) + text.slice(end), start, `@${item.label}`));
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>, field: Field, deletionLimit: number | null) {
+    if (compositionStartValue.current !== null || shouldSuppressKeyboardCommand(event.nativeEvent)) return;
+    const { currentTarget: textarea, key } = event;
+    if (deletionLimit !== null && (key === 'Backspace' || key === 'Delete')) {
+      const range = resolveReferenceAwareDeleteRange(textarea.value, textarea.selectionStart, textarea.selectionEnd,
+        key === 'Backspace' ? 'backward' : 'forward', deletionLimit);
+      if (!range) return;
+      event.preventDefault();
+      updateSession(null);
+      applyEdit(field, textarea, removeTextRange(textarea.value, range));
+      return;
     }
+    const current = sessionRef.current;
+    if (current?.textarea !== textarea) return;
+    const count = matchingItems(current.query).length;
+    if (count === 0) return;
+    const activeIndex = Math.min(current.activeIndex, count - 1);
+    if (key === 'Escape') {
+      event.stopPropagation();
+      updateSession(null);
+    } else if (key === 'Enter') {
+      select(activeIndex);
+    } else if (key === 'ArrowUp' || key === 'ArrowDown') {
+      setActiveIndex((activeIndex + (key === 'ArrowDown' ? 1 : -1) + count) % count);
+    } else {
+      return;
+    }
+    event.preventDefault();
+  }
 
-    // Keyboard navigation in picker
-    if (showPicker && items.length > 0) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        setPickerActiveIndex((previous) => (previous + 1) % items.length);
+  function inputProps(field: Field, deletionLimit: number | null, anchorAt: (textarea: HTMLTextAreaElement, start: number) => PickerAnchor) {
+    const updateFromInput = (textarea: HTMLTextAreaElement, data: string | null, canOpen: boolean) => {
+      const { value, selectionStart } = textarea;
+      const current = sessionRef.current;
+      const start = canOpen && itemCount > 0 ? resolveReferenceTriggerOffset(value, selectionStart, data) : null;
+      if (start !== null && (current?.textarea !== textarea || current.start !== start)) {
+        updateSession({ field, textarea, start, query: '', anchor: anchorAt(textarea, start), activeIndex: 0 });
         return;
       }
-
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        setPickerActiveIndex((previous) =>
-          previous === 0 ? items.length - 1 : previous - 1
-        );
-        return;
-      }
-
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        const item = items[pickerActiveIndex];
-        if (item) {
-          insertReference(item.type, item.index);
+      if (current?.textarea === textarea) {
+        const query = resolveImageReferencePickerQuery(value, current.start, selectionStart);
+        if (query !== null && matchingItems(query).length > 0) {
+          if (current.query !== query) updateSession({ ...current, query, activeIndex: 0 });
+          return;
         }
-        return;
       }
-    }
-
-    // Show picker on @ key
-    if (event.key === '@' && items.length > 0) {
-      event.preventDefault();
-      const cursor = event.currentTarget.selectionStart ?? promptRef.current.length;
-      setPickerAnchor(resolvePickerAnchorImpl(rootRef.current, event.currentTarget, cursor));
-      setPickerCursor(cursor);
-      setShowPicker(true);
-      setPickerActiveIndex(0);
-      return;
-    }
-
-    // Close picker on Escape
-    if (event.key === 'Escape' && showPicker) {
-      event.preventDefault();
-      setShowPicker(false);
-      setPickerCursor(null);
-      setPickerActiveIndex(0);
-      return;
-    }
-  }, [showPicker, items, pickerActiveIndex, insertReference, rootRef, maxCount, textareaRef, syncScroll]);
-
-  // Close picker when clicking outside
-  useEffect(() => {
-    const handleOutside = (event: MouseEvent) => {
-      if (rootRef.current?.contains(event.target as globalThis.Node)) {
-        return;
-      }
-      setShowPicker(false);
-      setPickerCursor(null);
+      updateSession(null);
     };
-    document.addEventListener('mousedown', handleOutside, true);
-    return () => {
-      document.removeEventListener('mousedown', handleOutside, true);
+    return {
+      onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => handleKeyDown(event, field, deletionLimit),
+      onInput(event: FormEvent<HTMLTextAreaElement>) {
+        const input = event.nativeEvent as InputEvent;
+        if (compositionStartValue.current !== null || input.isComposing) return;
+        if (isReferenceTypingInput(input.inputType)) updateFromInput(event.currentTarget, input.data, true);
+        else if (input.inputType?.startsWith('delete')) updateFromInput(event.currentTarget, null, false);
+        else updateSession(null);
+      },
+      onCompositionStart(event: CompositionEvent<HTMLTextAreaElement>) {
+        compositionStartValue.current = event.currentTarget.value;
+        updateSession(null);
+      },
+      onCompositionEnd(event: CompositionEvent<HTMLTextAreaElement>) {
+        const changed = event.currentTarget.value !== compositionStartValue.current;
+        compositionStartValue.current = null;
+        if (event.data || changed) updateFromInput(event.currentTarget, event.data, true);
+      },
     };
-  }, [rootRef]);
+  }
 
-  return {
-    showPicker,
-    pickerAnchor,
-    pickerActiveIndex,
-    pickerActiveIndexSetter: setPickerActiveIndex,
-    handleKeyDown,
-    insertReference,
-  };
+  const activeIndex = Math.min(session?.activeIndex ?? 0, visibleItems.length - 1);
+  return { anchor: visibleItems.length > 0 ? session?.anchor : undefined, visibleItems, activeIndex, setActiveIndex, select, inputProps };
 }

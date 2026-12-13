@@ -1,6 +1,5 @@
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   memo,
@@ -11,7 +10,7 @@ import {
   useRef,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Position, useStore, useUpdateNodeInternals } from '@xyflow/react';
+import { Position, useStoreApi, useUpdateNodeInternals } from '@xyflow/react';
 import { Loader2, Minus, Plus, Sparkles, Wand2 } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
@@ -52,13 +51,7 @@ import {
   sanitizeStoryboardPromptText,
   sanitizeStoryboardText,
 } from '@/features/canvas/application/storyboardText';
-import {
-  findReferenceTokens,
-  insertReferenceToken,
-  removeTextRange,
-  resolveReferenceAwareDeleteRange,
-  type ReferenceTokenMatch,
-} from '@/features/canvas/application/referenceTokenEditing';
+import { findReferenceTokens, type ReferenceTokenMatch } from '@/features/canvas/application/referenceTokenEditing';
 import {
   buildImageModelAspectRatioOptions,
   listConfiguredImageModels,
@@ -89,6 +82,7 @@ import {
   NODE_CONTROL_PRIMARY_BUTTON_CLASS,
 } from '@/features/canvas/ui/nodeControlStyles';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
+import { PICKER_FALLBACK_ANCHOR, resolvePointerPickerAnchor, resolveTextareaPickerAnchor, useReferencePicker, type PickerAnchor } from '@/features/canvas/hooks/useReferencePicker';
 
 type StoryboardGenNodeProps = {
   id: string;
@@ -102,13 +96,6 @@ interface AspectRatioChoice {
   value: string;
   label: string;
 }
-
-interface PickerAnchor {
-  left: number;
-  top: number;
-}
-
-const PICKER_FALLBACK_ANCHOR: PickerAnchor = { left: 8, top: 8 };
 
 const STORYBOARD_NODE_HORIZONTAL_PADDING_PX = 24;
 const STORYBOARD_GRID_GAP_PX = 2;
@@ -154,89 +141,6 @@ const FRIENDLY_ASPECT_RATIO_CANDIDATES = [
   '5:4',
   '4:5',
 ];
-
-function getTextareaCaretOffset(
-  textarea: HTMLTextAreaElement,
-  caretIndex: number
-): PickerAnchor {
-  const mirror = document.createElement('div');
-  const computed = window.getComputedStyle(textarea);
-  const mirrorStyle = mirror.style;
-
-  mirrorStyle.position = 'absolute';
-  mirrorStyle.visibility = 'hidden';
-  mirrorStyle.pointerEvents = 'none';
-  mirrorStyle.whiteSpace = 'pre-wrap';
-  mirrorStyle.overflowWrap = 'break-word';
-  mirrorStyle.wordBreak = 'break-word';
-  mirrorStyle.boxSizing = computed.boxSizing;
-  mirrorStyle.width = `${textarea.clientWidth}px`;
-  mirrorStyle.font = computed.font;
-  mirrorStyle.lineHeight = computed.lineHeight;
-  mirrorStyle.letterSpacing = computed.letterSpacing;
-  mirrorStyle.padding = computed.padding;
-  mirrorStyle.border = computed.border;
-  mirrorStyle.textTransform = computed.textTransform;
-  mirrorStyle.textIndent = computed.textIndent;
-
-  mirror.textContent = textarea.value.slice(0, caretIndex);
-
-  const marker = document.createElement('span');
-  marker.textContent = textarea.value.slice(caretIndex, caretIndex + 1) || ' ';
-  mirror.appendChild(marker);
-
-  document.body.appendChild(mirror);
-
-  const left = marker.offsetLeft - textarea.scrollLeft;
-  const top = marker.offsetTop - textarea.scrollTop;
-
-  document.body.removeChild(mirror);
-
-  return {
-    left: Math.max(0, left),
-    top: Math.max(0, top),
-  };
-}
-
-function resolvePickerAnchor(
-  container: HTMLDivElement | null,
-  textarea: HTMLTextAreaElement,
-  caretIndex: number,
-  zoom: number
-): PickerAnchor {
-  if (!container) {
-    return PICKER_FALLBACK_ANCHOR;
-  }
-
-  const containerRect = container.getBoundingClientRect();
-  const textareaRect = textarea.getBoundingClientRect();
-  const caretOffset = getTextareaCaretOffset(textarea, caretIndex);
-  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-
-  return {
-    left: Math.max(0, (textareaRect.left - containerRect.left) / safeZoom + caretOffset.left),
-    top: Math.max(0, (textareaRect.top - containerRect.top) / safeZoom + caretOffset.top),
-  };
-}
-
-function resolvePointerAnchor(
-  container: HTMLDivElement | null,
-  clientX: number,
-  clientY: number,
-  zoom: number
-): PickerAnchor {
-  if (!container) {
-    return PICKER_FALLBACK_ANCHOR;
-  }
-
-  const containerRect = container.getBoundingClientRect();
-  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-
-  return {
-    left: Math.max(0, (clientX - containerRect.left) / safeZoom),
-    top: Math.max(0, (clientY - containerRect.top) / safeZoom),
-  };
-}
 
 function resolveReferenceIndexFromDescription(
   description: string,
@@ -580,7 +484,7 @@ function generateGridImageDataUrl(
 
 export const StoryboardGenNode = memo(({ id, data, selected, width, height }: StoryboardGenNodeProps) => {
   const { t } = useTranslation();
-  const zoom = useStore((state) => state.transform[2]);
+  const flowStore = useStoreApi();
   const updateNodeInternals = useUpdateNodeInternals();
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
   const inputGraphSelector = useMemo(() => createNodeInputGraphSelector(id), [id]);
@@ -621,12 +525,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   const [error, setError] = useState<string | null>(null);
   const [polishError, setPolishError] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const activeFrameTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const [showImagePicker, setShowImagePicker] = useState(false);
-  const [pickerFrameIndex, setPickerFrameIndex] = useState<number | 'global' | null>(null);
-  const [pickerCursor, setPickerCursor] = useState<number | null>(null);
-  const [pickerActiveIndex, setPickerActiveIndex] = useState(0);
-  const [pickerAnchor, setPickerAnchor] = useState<PickerAnchor>(PICKER_FALLBACK_ANCHOR);
   const [referenceHover, setReferenceHover] = useState<{
     index: number;
     imageUrl: string;
@@ -659,6 +557,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       incomingImages.map((imageUrl, index) => ({
         imageUrl,
         displayUrl: resolveImageDisplayUrl(imageUrl),
+        index: index + 1,
         label: `图${index + 1}`,
       })),
     [incomingImages]
@@ -912,35 +811,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     selectedAspectRatio.value,
     updateNodeDataWithoutHistory,
   ]);
-
-  useEffect(() => {
-    if (incomingImages.length === 0) {
-      setShowImagePicker(false);
-      setPickerFrameIndex(null);
-      setPickerCursor(null);
-      setPickerActiveIndex(0);
-      return;
-    }
-
-    setPickerActiveIndex((previous) => Math.min(previous, incomingImages.length - 1));
-  }, [incomingImages.length]);
-
-  useEffect(() => {
-    const handleOutsidePointerDown = (event: PointerEvent) => {
-      if (rootRef.current?.contains(event.target as Node)) {
-        return;
-      }
-
-      setShowImagePicker(false);
-      setPickerFrameIndex(null);
-      setPickerCursor(null);
-    };
-
-    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
-    return () => {
-      document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
-    };
-  }, []);
 
   // Handle @图x hover preview by checking if mouse is over a highlight span
   // We query all spans in this node and check coordinates directly since textarea overlays the highlight div
@@ -1438,16 +1308,8 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     [id, incomingImages.length, nodeData.frames, updateNodeData]
   );
 
-  const closeImagePicker = useCallback(() => {
-    setShowImagePicker(false);
-    setPickerFrameIndex(null);
-    setPickerCursor(null);
-    setPickerActiveIndex(0);
-    globalPromptAnchorRef.current = null;
-  }, []);
-
   const syncFrameHighlightScroll = useCallback((frameId: string) => {
-    const textarea = frameTextareaRefs.current[frameId];
+    const textarea = frameId === '__globalPrompt__' ? globalPromptTextareaRef.current : frameTextareaRefs.current[frameId];
     const highlight = frameHighlightRefs.current[frameId];
     if (!textarea || !highlight) {
       return;
@@ -1457,221 +1319,21 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     highlight.scrollLeft = textarea.scrollLeft;
   }, []);
 
-  const insertImageReference = useCallback((imageIndex: number) => {
-    if (!nodeData || pickerFrameIndex === null) {
-      return;
-    }
-
-    const marker = `@图${imageIndex + 1}`;
-
-    if (pickerFrameIndex === 'global') {
-      // Handle global prompt
-      const cursor = pickerCursor ?? globalPromptDraftRef.current.length;
-      const { nextText: nextDescription, nextCursor } = insertReferenceToken(
-        globalPromptDraftRef.current,
-        cursor,
-        marker
-      );
-      setGlobalPromptDraft(nextDescription);
-      updateNodeData(id, { globalPrompt: nextDescription });
-      closeImagePicker();
-      requestAnimationFrame(() => {
-        globalPromptTextareaRef.current?.focus();
-        globalPromptTextareaRef.current?.setSelectionRange(nextCursor, nextCursor);
-      });
-      return;
-    }
-
-    // Handle frame description
-    const frame = nodeData.frames[pickerFrameIndex];
-    if (!frame) {
-      closeImagePicker();
-      return;
-    }
-
-    const currentDescription = frameDescriptionDraftsRef.current[frame.id] ?? frame.description;
-    const cursor = pickerCursor ?? currentDescription.length;
-    const { nextText: nextDescription, nextCursor } = insertReferenceToken(
-      currentDescription,
-      cursor,
-      marker
-    );
-    handleFrameDescriptionChange(pickerFrameIndex, nextDescription);
-    closeImagePicker();
-
-    requestAnimationFrame(() => {
-      activeFrameTextareaRef.current?.focus();
-      activeFrameTextareaRef.current?.setSelectionRange(nextCursor, nextCursor);
-    });
-  }, [closeImagePicker, handleFrameDescriptionChange, nodeData, pickerCursor, pickerFrameIndex]);
-
-  const handleFrameDescriptionKeyDown = useCallback(
-    (index: number, event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-      if (showImagePicker && incomingImages.length > 0 && pickerFrameIndex === index) {
-        if (event.key === 'ArrowDown') {
-          event.preventDefault();
-          setPickerActiveIndex((previous) => (previous + 1) % incomingImages.length);
-          return;
-        }
-
-        if (event.key === 'ArrowUp') {
-          event.preventDefault();
-          setPickerActiveIndex((previous) =>
-            previous === 0 ? incomingImages.length - 1 : previous - 1
-          );
-          return;
-        }
-
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          insertImageReference(pickerActiveIndex);
-          return;
-        }
-      }
-
-      if (event.key === 'Backspace' || event.key === 'Delete') {
-        const frame = nodeData.frames[index];
-        if (!frame) {
-          return;
-        }
-
-        const currentDescription = frameDescriptionDraftsRef.current[frame.id] ?? frame.description;
-        const selectionStart = event.currentTarget.selectionStart ?? currentDescription.length;
-        const selectionEnd = event.currentTarget.selectionEnd ?? selectionStart;
-        const deleteDirection = event.key === 'Backspace' ? 'backward' : 'forward';
-        const deleteRange = resolveReferenceAwareDeleteRange(
-          currentDescription,
-          selectionStart,
-          selectionEnd,
-          deleteDirection,
-          incomingImages.length
-        );
-        if (deleteRange) {
-          event.preventDefault();
-          const { nextText, nextCursor } = removeTextRange(currentDescription, deleteRange);
-          handleFrameDescriptionChange(index, nextText);
-          requestAnimationFrame(() => {
-            activeFrameTextareaRef.current?.focus();
-            activeFrameTextareaRef.current?.setSelectionRange(nextCursor, nextCursor);
-            syncFrameHighlightScroll(frame.id);
-          });
-          return;
-        }
-      }
-
-      if (event.key === '@' && incomingImages.length > 0) {
-        event.preventDefault();
-        const cursor = event.currentTarget.selectionStart ?? event.currentTarget.value.length;
-        const pointerAnchor = lastPointerAnchorRef.current;
-        if (pointerAnchor && pointerAnchor.frameIndex === index) {
-          setPickerAnchor(pointerAnchor.anchor);
-        } else {
-          setPickerAnchor(resolvePickerAnchor(rootRef.current, event.currentTarget, cursor, zoom));
-        }
-        setPickerFrameIndex(index);
-        setPickerCursor(cursor);
-        setPickerActiveIndex(0);
-        setShowImagePicker(true);
-        activeFrameTextareaRef.current = event.currentTarget;
-        return;
-      }
-
-      if (event.key === 'Escape' && showImagePicker) {
-        event.preventDefault();
-        closeImagePicker();
-        return;
-      }
-
-      // 敲回车后同步 highlight 层的滚动位置
-      if (event.key === 'Enter') {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            const frame = nodeData.frames[index];
-            if (frame) {
-              syncFrameHighlightScroll(frame.id);
-            }
-          });
-        });
-      }
+  const commitGlobalPrompt = (value: string) => {
+    setGlobalPromptDraft(value);
+    updateNodeData(id, { globalPrompt: value });
+  };
+  const picker = useReferencePicker({
+    rootRef, items: incomingImageItems,
+    onSelect: (field: number | 'global', value) => {
+      if (field === 'global') commitGlobalPrompt(value);
+      else handleFrameDescriptionChange(field, value);
     },
-    [
-      closeImagePicker,
-      handleFrameDescriptionChange,
-      incomingImages.length,
-      insertImageReference,
-      nodeData.frames,
-      pickerActiveIndex,
-      pickerFrameIndex,
-      showImagePicker,
-      syncFrameHighlightScroll,
-      zoom,
-    ]
-  );
+    syncScroll: (field) => syncFrameHighlightScroll(field === 'global' ? '__globalPrompt__' : nodeData.frames[field].id),
+  });
 
-  const handleGlobalPromptKeyDown = useCallback(
-    (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (showImagePicker && incomingImages.length > 0 && pickerFrameIndex === 'global') {
-        if (event.key === 'ArrowDown') {
-          event.preventDefault();
-          setPickerActiveIndex((previous) => (previous + 1) % incomingImages.length);
-          return;
-        }
-        if (event.key === 'ArrowUp') {
-          event.preventDefault();
-          setPickerActiveIndex((previous) =>
-            previous === 0 ? incomingImages.length - 1 : previous - 1
-          );
-          return;
-        }
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          insertImageReference(pickerActiveIndex);
-          return;
-        }
-      }
-
-      if (event.key === '@' && incomingImages.length > 0) {
-        event.preventDefault();
-        const cursor = event.currentTarget.selectionStart ?? event.currentTarget.value.length;
-        const anchor = globalPromptAnchorRef.current ?? PICKER_FALLBACK_ANCHOR;
-        setPickerAnchor(anchor);
-        setPickerFrameIndex('global');
-        setPickerCursor(cursor);
-        setPickerActiveIndex(0);
-        setShowImagePicker(true);
-        globalPromptTextareaRef.current = event.currentTarget;
-        return;
-      }
-
-      if (event.key === 'Escape' && showImagePicker) {
-        event.preventDefault();
-        closeImagePicker();
-        return;
-      }
-
-      // 敲回车后同步 highlight 层的滚动位置
-      if (event.key === 'Enter') {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            const highlight = frameHighlightRefs.current['__globalPrompt__'];
-            const textarea = globalPromptTextareaRef.current;
-            if (highlight && textarea) {
-              highlight.scrollTop = textarea.scrollTop;
-              highlight.scrollLeft = textarea.scrollLeft;
-            }
-          });
-        });
-      }
-    },
-    [
-      closeImagePicker,
-      incomingImages.length,
-      insertImageReference,
-      pickerActiveIndex,
-      pickerFrameIndex,
-      showImagePicker,
-    ]
-  );
+  const syncGlobalHighlightScroll = () => syncFrameHighlightScroll('__globalPrompt__');
+  const syncAfterLineBreak = (sync: () => void) => requestAnimationFrame(() => requestAnimationFrame(sync));
 
   if (!nodeData) {
     return null;
@@ -1788,43 +1450,17 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           </div>
           <textarea
             ref={globalPromptTextareaRef}
+            {...picker.inputProps('global', null, () => globalPromptAnchorRef.current ?? PICKER_FALLBACK_ANCHOR)}
             value={globalPromptDraft}
             onChange={(event) => {
-              const nextValue = event.target.value;
-              setGlobalPromptDraft(nextValue);
-              updateNodeData(id, { globalPrompt: nextValue });
-              // onChange 后同步 scrollTop，用两个 requestAnimationFrame 确保同步
-              requestAnimationFrame(() => {
-                requestAnimationFrame(() => {
-                  const highlight = frameHighlightRefs.current['__globalPrompt__'];
-                  const textarea = globalPromptTextareaRef.current;
-                  if (highlight && textarea) {
-                    highlight.scrollTop = textarea.scrollTop;
-                    highlight.scrollLeft = textarea.scrollLeft;
-                  }
-                });
-              });
+              commitGlobalPrompt(event.target.value);
+              syncAfterLineBreak(syncGlobalHighlightScroll);
             }}
-            onKeyDown={handleGlobalPromptKeyDown}
-            onScroll={() => {
-              const highlight = frameHighlightRefs.current['__globalPrompt__'];
-              const textarea = globalPromptTextareaRef.current;
-              if (highlight && textarea) {
-                highlight.scrollTop = textarea.scrollTop;
-                highlight.scrollLeft = textarea.scrollLeft;
-              }
-            }}
+            onScroll={syncGlobalHighlightScroll}
             onPointerDown={(event) => {
-              globalPromptAnchorRef.current = resolvePointerAnchor(rootRef.current, event.clientX, event.clientY, zoom);
+              globalPromptAnchorRef.current = resolvePointerPickerAnchor(rootRef.current, event.clientX, event.clientY, flowStore.getState().transform[2]);
             }}
-            onFocus={() => {
-              const highlight = frameHighlightRefs.current['__globalPrompt__'];
-              const textarea = globalPromptTextareaRef.current;
-              if (highlight && textarea) {
-                highlight.scrollTop = textarea.scrollTop;
-                highlight.scrollLeft = textarea.scrollLeft;
-              }
-            }}
+            onFocus={syncGlobalHighlightScroll}
             placeholder={t('node.storyboardGen.globalPromptPlaceholder') || '整体提示词（可选）：如画风、情节、氛围等描述'}
             wrap="soft"
             className="ui-scrollbar nodrag nowheel absolute inset-0 z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden bg-transparent px-1.5 py-1 text-left text-[10px] leading-4 text-transparent caret-text-dark selection:text-transparent placeholder:text-text-muted/50 focus:border-accent/50 focus:outline-none"
@@ -1872,29 +1508,24 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
                   ref={(element) => {
                     frameTextareaRefs.current[frame.id] = element;
                   }}
+                  {...picker.inputProps(index, incomingImages.length, (textarea, cursor) => {
+                    const pointer = lastPointerAnchorRef.current;
+                    return pointer?.frameIndex === index ? pointer.anchor
+                      : resolveTextareaPickerAnchor(rootRef.current, textarea, cursor, flowStore.getState().transform[2], 0);
+                  })}
                   value={frameDescription}
                   onChange={(event) => {
-                    const nextValue = event.target.value;
-                    handleFrameDescriptionChange(index, nextValue);
-                    // onChange 后同步 scrollTop，用两个 requestAnimationFrame 确保同步
-                    requestAnimationFrame(() => {
-                      requestAnimationFrame(() => {
-                        syncFrameHighlightScroll(frame.id);
-                      });
-                    });
+                    handleFrameDescriptionChange(index, event.target.value);
+                    syncAfterLineBreak(() => syncFrameHighlightScroll(frame.id));
                   }}
-                  onKeyDown={(event) => handleFrameDescriptionKeyDown(index, event)}
                   onScroll={() => syncFrameHighlightScroll(frame.id)}
                   onPointerDown={(event) => {
                     lastPointerAnchorRef.current = {
                       frameIndex: index,
-                      anchor: resolvePointerAnchor(rootRef.current, event.clientX, event.clientY, zoom),
+                      anchor: resolvePointerPickerAnchor(rootRef.current, event.clientX, event.clientY, flowStore.getState().transform[2]),
                     };
                   }}
-                  onFocus={(event) => {
-                    activeFrameTextareaRef.current = event.currentTarget;
-                    syncFrameHighlightScroll(frame.id);
-                  }}
+                  onFocus={() => syncFrameHighlightScroll(frame.id)}
                   placeholder={t('node.storyboardGen.framePlaceholder', {
                     index: String(index + 1).padStart(2, '0'),
                   })}
@@ -1926,10 +1557,10 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         </div>
       </div>
 
-      {showImagePicker && incomingImageItems.length > 0 && (
+      {picker.anchor && (
         <div
           className="nowheel absolute z-30 w-[120px] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] shadow-[var(--ui-shadow-panel)]"
-          style={{ left: pickerAnchor.left, top: pickerAnchor.top }}
+          style={picker.anchor}
           onMouseDown={(event) => event.stopPropagation()}
           onWheelCapture={(event) => event.stopPropagation()}
         >
@@ -1937,16 +1568,16 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
             className="ui-scrollbar nowheel max-h-[180px] overflow-y-auto"
             onWheelCapture={(event) => event.stopPropagation()}
           >
-            {incomingImageItems.map((item, imageIndex) => (
+            {picker.visibleItems.map((item, imageIndex) => (
               <button
-                key={`${item.imageUrl}-${imageIndex}`}
+                key={`${item.imageUrl}-${item.index}`}
                 type="button"
                 onClick={(event) => {
                   event.stopPropagation();
-                  insertImageReference(imageIndex);
+                  picker.select(imageIndex);
                 }}
-                onMouseEnter={() => setPickerActiveIndex(imageIndex)}
-                className={`flex w-full items-center gap-2 border border-transparent bg-transparent px-2 py-2 text-left text-sm text-text-dark transition-colors hover:bg-[var(--ui-hover)] ${pickerActiveIndex === imageIndex
+                onMouseEnter={() => picker.setActiveIndex(imageIndex)}
+                className={`flex w-full items-center gap-2 border border-transparent bg-transparent px-2 py-2 text-left text-sm text-text-dark transition-colors hover:bg-[var(--ui-hover)] ${picker.activeIndex === imageIndex
                   ? 'border-accent/45 bg-accent/10'
                   : ''
                   }`}
