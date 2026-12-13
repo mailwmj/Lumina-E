@@ -23,6 +23,7 @@ export const UNCONFIGURED_IMAGE_MODEL: ImageModelDefinition = {
   aspectRatios: [{ value: '1:1', label: '1:1' }],
   resolutions: [{ value: '2K', label: '2K' }],
   supportsEdit: true,
+  supportsTransparentBackground: false,
   resolveRequest: ({ referenceImageCount }) => ({
     requestModel: '',
     modeLabel: referenceImageCount > 0 ? '编辑模式' : '生成模式',

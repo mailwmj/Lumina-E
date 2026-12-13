@@ -67,6 +67,7 @@ export interface CreateImagePreviewResult {
   previewImagePath: string;
   referenceImagePath: string;
   aspectRatio: string;
+  sourceHasAlpha: boolean;
 }
 
 export interface ImageDisplayTierResult {

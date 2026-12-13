@@ -49,6 +49,7 @@ export interface GenerateImagePayload {
   resolution: string;
   referenceImages?: string[];
   outputScope: ImageJobOutputScope;
+  transparentBackground?: boolean;
   extraParams?: Record<string, unknown> | null;
 }
 

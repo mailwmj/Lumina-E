@@ -186,6 +186,7 @@ export function mapManagedModelToImageDefinition(model: PublicModel): ImageModel
     aspectRatios: rawAspectRatios.map((value) => ({ value, label: value })),
     resolutions: rawResolutions.map((value) => ({ value, label: value })),
     supportsEdit: model.supports_edit !== false,
+    supportsTransparentBackground: model.options?.supports_transparent_background === true,
     ...(typeof model.max_reference_images === 'number'
       ? { maxReferenceImages: model.max_reference_images }
       : {}),

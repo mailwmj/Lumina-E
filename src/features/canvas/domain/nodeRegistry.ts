@@ -160,13 +160,13 @@ const imageEditNodeDefinition: CanvasNodeDefinition<ImageEditNodeData> = {
     model: DEFAULT_IMAGE_MODEL_ID,
     size: '2K' as ImageSize,
     outputCount: DEFAULT_IMAGE_OUTPUT_COUNT,
+    transparentBackground: false,
     extraParams: {},
     isGenerating: false,
     generationStartedAt: null,
     generationDurationMs: 60000,
   }),
 };
-
 const exportImageNodeDefinition: CanvasNodeDefinition<ExportImageNodeData> = {
   type: CANVAS_NODE_TYPES.exportImage,
   menuLabelKey: 'node.menu.uploadImage',

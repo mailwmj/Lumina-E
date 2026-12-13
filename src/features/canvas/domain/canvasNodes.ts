@@ -135,6 +135,7 @@ export interface ImageGenerationRecord {
 }
 
 export interface ExportImageNodeData extends NodeImageData {
+  generatedImageHasAlpha?: boolean;
   generationRecord?: ImageGenerationRecord;
   resultKind?: ExportImageNodeResultKind;
   /** Stable identity shared by all result nodes from one image generation run. */
@@ -180,6 +181,7 @@ export interface TextGenerationNodeData extends NodeDisplayData, TextModelSelect
 
 export interface ImageEditNodeData extends NodeImageData {
   prompt: string;
+  transparentBackground?: boolean;
   model: string;
   size: ImageSize;
   outputCount?: ImageOutputCount;

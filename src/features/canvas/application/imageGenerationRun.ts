@@ -388,6 +388,8 @@ export async function runImageGenerationNode(
         aspectRatio: resolvedRequestAspectRatio,
         referenceImages,
         outputScope: { type: 'project', project_id: projectId },
+        transparentBackground: configuredModel.supportsTransparentBackground
+          && sourceNode.data.transparentBackground === true,
         extraParams: Object.keys(effectiveExtraParams).length > 0 ? effectiveExtraParams : undefined,
       }, outputCount, (submission, submissionIndex) => {
         const resultNode = resultNodes[submissionIndex];

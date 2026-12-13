@@ -134,6 +134,8 @@ pub struct ImageRequestProfileWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_format: Option<ResponseFormatMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<ResponseFormatMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub async_mode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_reference_images: Option<bool>,
@@ -153,6 +155,7 @@ pub struct ImageRequestProfile {
     pub send_ratio: bool,
     pub response_format: ResponseFormatMode,
     pub output_format: ResponseFormatMode,
+    pub background: ResponseFormatMode,
     pub async_mode: bool,
     pub supports_reference_images: bool,
     pub edit_format: ImageEditFormat,
@@ -171,6 +174,7 @@ impl ImageRequestProfile {
                 send_ratio: false,
                 response_format: ResponseFormatMode::Omit,
                 output_format: ResponseFormatMode::Omit,
+                background: ResponseFormatMode::Omit,
                 async_mode: false,
                 supports_reference_images: true,
                 edit_format: ImageEditFormat::Multipart,
@@ -184,6 +188,7 @@ impl ImageRequestProfile {
                 send_ratio: true,
                 response_format: ResponseFormatMode::Value("url".to_string()),
                 output_format: ResponseFormatMode::Omit,
+                background: ResponseFormatMode::Omit,
                 async_mode: true,
                 supports_reference_images: true,
                 edit_format: ImageEditFormat::Multipart,
@@ -197,6 +202,7 @@ impl ImageRequestProfile {
                 send_ratio: false,
                 response_format: ResponseFormatMode::Omit,
                 output_format: ResponseFormatMode::Omit,
+                background: ResponseFormatMode::Omit,
                 async_mode: false,
                 supports_reference_images: true,
                 edit_format: ImageEditFormat::Multipart,
@@ -240,6 +246,9 @@ impl ImageRequestProfile {
         }
         if let Some(output_format) = wire.output_format {
             profile.output_format = output_format;
+        }
+        if let Some(background) = wire.background {
+            profile.background = background;
         }
         if let Some(async_mode) = wire.async_mode {
             profile.async_mode = async_mode;
@@ -310,6 +319,13 @@ impl ImageRequestProfile {
         match &self.response_format {
             ResponseFormatMode::Omit => None,
             ResponseFormatMode::Value(value) => Some(value.as_str()),
+        }
+    }
+
+    pub fn resolve_background(&self, enabled: bool) -> Option<&str> {
+        match (enabled, &self.background) {
+            (true, ResponseFormatMode::Value(value)) => Some(value),
+            _ => None,
         }
     }
 
@@ -397,6 +413,7 @@ pub(crate) fn build_profile_generation_body(
     prompt: &str,
     aspect_ratio: &str,
     resolution: &str,
+    transparent_background: bool,
 ) -> Value {
     let mut body = json!({
         "model": upstream_model_id,
@@ -415,6 +432,9 @@ pub(crate) fn build_profile_generation_body(
     if let Some(output_format) = profile.resolve_output_format() {
         body["output_format"] = Value::String(output_format.to_string());
     }
+    if let Some(background) = profile.resolve_background(transparent_background) {
+        body["background"] = Value::String(background.to_string());
+    }
     if let Some(response_format) = profile.resolve_response_format() {
         body["response_format"] = Value::String(response_format.to_string());
     }
@@ -430,6 +450,7 @@ pub(crate) fn build_profile_edit_text_fields(
     prompt: &str,
     aspect_ratio: &str,
     resolution: &str,
+    transparent_background: bool,
 ) -> Vec<(String, String)> {
     let mut fields = vec![
         ("model".to_string(), upstream_model_id.to_string()),
@@ -441,6 +462,9 @@ pub(crate) fn build_profile_edit_text_fields(
     }
     if let Some(output_format) = profile.resolve_output_format() {
         fields.push(("output_format".to_string(), output_format.to_string()));
+    }
+    if let Some(background) = profile.resolve_background(transparent_background) {
+        fields.push(("background".to_string(), background.to_string()));
     }
     if let Some(response_format) = profile.resolve_response_format() {
         fields.push(("response_format".to_string(), response_format.to_string()));
@@ -644,6 +668,7 @@ async fn build_edit_multipart_form(
         &request.prompt,
         &request.aspect_ratio,
         &request.resolution,
+        request.transparent_background,
     ) {
         form = form.text(name, value);
     }
@@ -680,6 +705,7 @@ async fn build_edit_json_body(
         &request.prompt,
         &request.aspect_ratio,
         &request.resolution,
+        request.transparent_background,
     );
     let mut images = Vec::with_capacity(request.reference_images.len());
     for source in &request.reference_images {
@@ -753,6 +779,7 @@ pub(crate) async fn submit_managed_openai_image(
             &request.prompt,
             &request.aspect_ratio,
             &request.resolution,
+            request.transparent_background,
         );
         client
             .post(endpoint)
@@ -1023,6 +1050,8 @@ pub(crate) async fn poll_managed_openai_image(
 
 #[cfg(test)]
 mod tests {
+    mod wire_tests;
+
     use super::*;
     use crate::managed::{AuthType, Secret};
     use image::{DynamicImage, ImageFormat};
@@ -1109,6 +1138,7 @@ mod tests {
             "prompt",
             "16:9",
             "4K",
+            false,
         );
         assert_eq!(
             body,
@@ -1141,6 +1171,7 @@ mod tests {
             "prompt",
             "1:1",
             "1K",
+            false,
         );
         assert_eq!(
             body,
@@ -1173,6 +1204,7 @@ mod tests {
             "prompt",
             "4:3",
             "4K",
+            false,
         );
         assert_eq!(
             body,
@@ -1187,7 +1219,7 @@ mod tests {
         );
         assert!(p_async_omit_ref.supports_reference_images);
         assert_eq!(
-            build_profile_edit_text_fields(&p_async_omit_ref, "upstream-model-h", "prompt", "4:3", "4K"),
+            build_profile_edit_text_fields(&p_async_omit_ref, "upstream-model-h", "prompt", "4:3", "4K", false),
             vec![
                 ("model".to_string(), "upstream-model-h".to_string()),
                 ("prompt".to_string(), "prompt".to_string()),
@@ -1216,6 +1248,7 @@ mod tests {
             "prompt",
             "3:4",
             "512",
+            false,
         );
         assert_eq!(
             body,
@@ -1249,6 +1282,7 @@ mod tests {
             "prompt",
             "4:3",
             "4K",
+            false,
         );
         assert_eq!(
             body,
@@ -1306,7 +1340,7 @@ mod tests {
             ("other", "1:1", "1024x1024"),
         ] {
             let body =
-                build_profile_generation_body(&p_table, "upstream-model-t", "audit", ratio, res);
+                build_profile_generation_body(&p_table, "upstream-model-t", "audit", ratio, res, false);
             assert_eq!(
                 body,
                 json!({
@@ -1321,7 +1355,7 @@ mod tests {
                 "mismatch for resolution_table {res}/{ratio}"
             );
             let edit_fields =
-                build_profile_edit_text_fields(&p_table, "upstream-model-t", "audit", ratio, res);
+                build_profile_edit_text_fields(&p_table, "upstream-model-t", "audit", ratio, res, false);
             assert_eq!(
                 edit_fields,
                 vec![
@@ -1347,6 +1381,7 @@ mod tests {
             "prompt",
             "16:9",
             "2K",
+            false,
         );
         assert_eq!(
             body,
@@ -1442,6 +1477,7 @@ mod tests {
             aspect_ratio: "1:1".to_string(),
             resolution: "1K".to_string(),
             reference_images: vec![],
+            transparent_background: false,
             extra_params: None,
         };
 
@@ -1496,6 +1532,7 @@ mod tests {
             aspect_ratio: "1:1".to_string(),
             resolution: "1K".to_string(),
             reference_images: vec![sample_png_data_url()],
+            transparent_background: false,
             extra_params: None,
         };
         let err = submit_managed_openai_image(&client, &route, &req)
@@ -1529,6 +1566,7 @@ mod tests {
             aspect_ratio: "1:1".to_string(),
             resolution: "1K".to_string(),
             reference_images: vec![],
+            transparent_background: false,
             extra_params: None,
         };
         let err = submit_managed_openai_image(&client, &route, &req)
@@ -1590,6 +1628,7 @@ mod tests {
             aspect_ratio: "1:1".to_string(),
             resolution: "1K".to_string(),
             reference_images: vec![sample_png_data_url()],
+            transparent_background: false,
             extra_params: None,
         };
         let r1 = submit_managed_openai_image(&client, &route_h, &one_ref)
@@ -1774,275 +1813,5 @@ mod tests {
             .await
             .is_err());
         evil_never_hit.assert_async().await;
-    }
-
-    #[test]
-    fn v1_differential_all_19_registered_archetypes_full_matrix_exact_equality() {
-        // Complete codename differential matrix covering all 19 currently registered upstream
-        // image models across 7 behavioral archetypes (Standard=1, PixelAsync=1, ResolutionTable=1,
-        // AsyncFixedWithQuality=12, AsyncFixedOmitQualityNoEdit=3, AsyncFixedOmitQualityWithEdit=1,
-        // plus UnifiedTier=1) x 5 resolutions x 5 aspect ratios x (0, 1, 2 reference images).
-        let full_resolution_table = json!({
-            "1K": {
-                "1:1": "1024x1024", "3:2": "1536x1024", "2:3": "1024x1536",
-                "4:3": "1536x1152", "3:4": "1152x1536", "5:4": "1520x1216",
-                "4:5": "1216x1520", "16:9": "1536x864", "9:16": "864x1536",
-                "2:1": "1536x768", "1:2": "768x1536", "3:1": "1536x512",
-                "1:3": "512x1536", "7:4": "1664x944", "4:7": "944x1664"
-            },
-            "2K": {
-                "1:1": "2048x2048", "3:2": "2048x1360", "2:3": "1360x2048",
-                "4:3": "2048x1536", "3:4": "1536x2048", "5:4": "2048x1632",
-                "4:5": "1632x2048", "16:9": "2048x1152", "9:16": "1152x2048",
-                "2:1": "2048x1024", "1:2": "1024x2048", "3:1": "2048x688",
-                "1:3": "688x2048", "7:4": "2208x1264", "4:7": "1264x2208"
-            },
-            "4K": {
-                "1:1": "2880x2880", "3:2": "3520x2352", "2:3": "2352x3520",
-                "4:3": "3840x2880", "3:4": "2880x3840", "5:4": "3840x3072",
-                "4:5": "3072x3840", "16:9": "3840x2160", "9:16": "2160x3840",
-                "2:1": "3840x1920", "1:2": "1920x3840", "3:1": "3840x1280",
-                "1:3": "1280x3840", "7:4": "3808x2176", "4:7": "2176x3808"
-            }
-        });
-
-        #[derive(Clone, Copy)]
-        enum LegacySpec {
-            Standard,
-            PixelAsync,
-            ResolutionTable,
-            AsyncFixedWithQuality,
-            AsyncFixedOmitQualityNoEdit,
-            AsyncFixedOmitQualityWithEdit,
-            AsyncUnifiedTier,
-        }
-
-        let registered_models: Vec<(&str, Adapter, Value, LegacySpec)> = vec![
-            // 1 Standard
-            ("upstream-model-r", Adapter::OpenaiImage, json!({}), LegacySpec::Standard),
-            // 1 PixelAsync (JsonDataUri)
-            (
-                "upstream-model-q",
-                Adapter::OpenaiImageAsync,
-                json!({
-                    "quality": "from_resolution",
-                    "size_mode": "pixel_from_ratio",
-                    "send_ratio": false,
-                    "response_format": "b64_json",
-                    "async_mode": true,
-                    "edit_format": "json_data_uri"
-                }),
-                LegacySpec::PixelAsync,
-            ),
-            // 1 ResolutionTable (output_format=png, first_single_rest_bracket)
-            (
-                "upstream-model-t",
-                Adapter::OpenaiImage,
-                json!({
-                    "quality": "auto",
-                    "size_mode": "resolution_table",
-                    "size_table": full_resolution_table,
-                    "output_format": "png",
-                    "response_format": "b64_json",
-                    "multipart_image_field": "first_single_rest_bracket"
-                }),
-                LegacySpec::ResolutionTable,
-            ),
-            // 12 AsyncFixedWithQuality
-            ("upstream-model-a", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            ("upstream-model-e", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            ("upstream-model-f", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            ("upstream-model-g", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            ("upstream-model-i", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            ("upstream-model-j", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            ("upstream-model-k", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            ("upstream-model-l", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            ("upstream-model-m", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            ("upstream-model-n", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            ("upstream-model-o", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            ("upstream-model-p", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"none"}), LegacySpec::AsyncFixedWithQuality),
-            // 3 AsyncFixedOmitQualityNoEdit
-            ("upstream-model-b", Adapter::OpenaiImageAsync, json!({"quality":"omit","supports_reference_images":false}), LegacySpec::AsyncFixedOmitQualityNoEdit),
-            ("upstream-model-c", Adapter::OpenaiImageAsync, json!({"quality":"omit","supports_reference_images":false}), LegacySpec::AsyncFixedOmitQualityNoEdit),
-            ("upstream-model-d", Adapter::OpenaiImageAsync, json!({"quality":"omit","supports_reference_images":false}), LegacySpec::AsyncFixedOmitQualityNoEdit),
-            // 1 AsyncFixedOmitQualityWithEdit
-            ("upstream-model-h", Adapter::OpenaiImageAsync, json!({"quality":"omit","supports_reference_images":true}), LegacySpec::AsyncFixedOmitQualityWithEdit),
-            // +1 UnifiedTier archetype
-            ("upstream-model-s", Adapter::OpenaiImageAsync, json!({"quality":"high","size_mode":"tier","allowed_size_tiers":["1K","2K","4K"]}), LegacySpec::AsyncUnifiedTier),
-        ];
-        assert_eq!(registered_models.len(), 20);
-
-        let resolutions = ["1K", "2K", "4K", "4096x1024", "other"];
-        let ratios = ["1:1", "16:9", "3:2", "3:4", "1:2"];
-
-        for (codename, adapter, wire, spec) in registered_models {
-            let profile = ImageRequestProfile::from_route_value(adapter, &wire);
-            for resolution in resolutions {
-                for ratio in ratios {
-                    let expected_gen = match spec {
-                        LegacySpec::Standard => {
-                            let mut obj = json!({
-                                "model": codename,
-                                "prompt": "audit",
-                                "n": 1,
-                                "size": resolve_standard_bucket_size(ratio),
-                            });
-                            if let Some(q) = match resolution {
-                                "1K" => Some("low"),
-                                "2K" => Some("medium"),
-                                "4K" => Some("high"),
-                                _ => None,
-                            } {
-                                obj["quality"] = json!(q);
-                            }
-                            obj
-                        }
-                        LegacySpec::PixelAsync => {
-                            let mut obj = json!({
-                                "model": codename,
-                                "prompt": "audit",
-                                "n": 1,
-                                "size": resolve_pixel_image_size(resolution, ratio),
-                                "response_format": "b64_json",
-                                "async": true,
-                            });
-                            if let Some(q) = match resolution {
-                                "1K" => Some("low"),
-                                "2K" => Some("medium"),
-                                "4K" => Some("high"),
-                                _ => None,
-                            } {
-                                obj["quality"] = json!(q);
-                            }
-                            obj
-                        }
-                        LegacySpec::ResolutionTable => {
-                            let size = match (resolution, ratio) {
-                                ("1K", "1:1") => "1024x1024".to_string(),
-                                ("1K", "16:9") => "1536x864".to_string(),
-                                ("1K", "3:2") => "1536x1024".to_string(),
-                                ("1K", "3:4") => "1152x1536".to_string(),
-                                ("1K", "1:2") => "768x1536".to_string(),
-                                ("2K", "1:1") => "2048x2048".to_string(),
-                                ("2K", "16:9") => "2048x1152".to_string(),
-                                ("2K", "3:2") => "2048x1360".to_string(),
-                                ("2K", "3:4") => "1536x2048".to_string(),
-                                ("2K", "1:2") => "1024x2048".to_string(),
-                                ("4K", "1:1") => "2880x2880".to_string(),
-                                ("4K", "16:9") => "3840x2160".to_string(),
-                                ("4K", "3:2") => "3520x2352".to_string(),
-                                ("4K", "3:4") => "2880x3840".to_string(),
-                                ("4K", "1:2") => "1920x3840".to_string(),
-                                _ => resolve_pixel_image_size(resolution, ratio),
-                            };
-                            json!({
-                                "model": codename,
-                                "prompt": "audit",
-                                "n": 1,
-                                "size": size,
-                                "quality": "auto",
-                                "output_format": "png",
-                                "response_format": "b64_json",
-                            })
-                        }
-                        LegacySpec::AsyncFixedWithQuality => json!({
-                            "model": codename,
-                            "prompt": "audit",
-                            "n": 1,
-                            "ratio": ratio,
-                            "quality": "high",
-                            "response_format": "url",
-                            "async": true,
-                        }),
-                        LegacySpec::AsyncFixedOmitQualityNoEdit
-                        | LegacySpec::AsyncFixedOmitQualityWithEdit => json!({
-                            "model": codename,
-                            "prompt": "audit",
-                            "n": 1,
-                            "ratio": ratio,
-                            "response_format": "url",
-                            "async": true,
-                        }),
-                        LegacySpec::AsyncUnifiedTier => {
-                            let mut obj = json!({
-                                "model": codename,
-                                "prompt": "audit",
-                                "n": 1,
-                                "ratio": ratio,
-                                "quality": "high",
-                                "response_format": "url",
-                                "async": true,
-                            });
-                            if matches!(resolution, "1K" | "2K" | "4K") {
-                                obj["size"] = json!(resolution);
-                            }
-                            obj
-                        }
-                    };
-
-                    // 0 reference images: exact full-object JSON equality
-                    let actual_gen =
-                        build_profile_generation_body(&profile, codename, "audit", ratio, resolution);
-                    assert_eq!(
-                        actual_gen, expected_gen,
-                        "generation body mismatch for {codename} {resolution}/{ratio}"
-                    );
-
-                    // 1 & 2 reference images: capability + edit fields + multipart field names
-                    let expected_supports_refs =
-                        !matches!(spec, LegacySpec::AsyncFixedOmitQualityNoEdit);
-                    assert_eq!(profile.supports_reference_images, expected_supports_refs);
-                    if expected_supports_refs {
-                        let expected_edit_format = if matches!(spec, LegacySpec::PixelAsync) {
-                            ImageEditFormat::JsonDataUri
-                        } else {
-                            ImageEditFormat::Multipart
-                        };
-                        assert_eq!(profile.edit_format, expected_edit_format);
-                        if expected_edit_format == ImageEditFormat::Multipart {
-                            let edit_map: BTreeMap<String, String> = build_profile_edit_text_fields(
-                                &profile, codename, "audit", ratio, resolution,
-                            )
-                            .into_iter()
-                            .collect();
-                            let expected_map: BTreeMap<String, String> = expected_gen
-                                .as_object()
-                                .unwrap()
-                                .iter()
-                                .map(|(k, v)| {
-                                    let s = match v {
-                                        Value::String(s) => s.clone(),
-                                        Value::Bool(b) => b.to_string(),
-                                        Value::Number(n) => n.to_string(),
-                                        other => other.to_string(),
-                                    };
-                                    (k.clone(), s)
-                                })
-                                .collect();
-                            assert_eq!(
-                                edit_map, expected_map,
-                                "multipart text fields mismatch for {codename} {resolution}/{ratio}"
-                            );
-                            // 1 ref: always ["image"]
-                            assert_eq!(profile.resolve_multipart_image_field_at(0, 1), "image");
-                            // 2 refs: ResolutionTable -> ["image", "image[]"], others -> ["image[]", "image[]"]
-                            let two_ref_fields = [
-                                profile.resolve_multipart_image_field_at(0, 2),
-                                profile.resolve_multipart_image_field_at(1, 2),
-                            ];
-                            let expected_two_ref = if matches!(spec, LegacySpec::ResolutionTable) {
-                                ["image", "image[]"]
-                            } else {
-                                ["image[]", "image[]"]
-                            };
-                            assert_eq!(
-                                two_ref_fields, expected_two_ref,
-                                "2-ref attachment fields mismatch for {codename}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
     }
 }

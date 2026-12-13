@@ -211,6 +211,7 @@ export async function pollExportImageGenerationJob({
         imageUrl: imageWithMetadata,
         previewImageUrl: preview?.previewImageUrl ?? imageWithMetadata,
         referenceImageUrl: preview?.referenceImageUrl ?? imageWithMetadata,
+        generatedImageHasAlpha: preview?.sourceHasAlpha,
         aspectRatio: typeof currentData.aspectRatio === 'string' ? currentData.aspectRatio : undefined,
       });
       break;

@@ -52,22 +52,28 @@ fn is_html_not_found(status: StatusCode, body: &str) -> bool {
 
 async fn build_request_body(
     client: &Client,
+    profile: &ImageRequestProfile,
     request: &ManagedImageRequest,
 ) -> Result<Value, ManagedError> {
+    let background = profile.resolve_background(request.transparent_background);
     let mut parts = vec![json!({ "text": request.prompt })];
     for source in &request.reference_images {
         let image = load_reference_image(client, source)
             .await
             .map_err(|_| ManagedError::non_retryable(ManagedErrorCode::InvalidInput))?;
-        parts.push(json!({
+        let mut part = json!({
             "inlineData": {
                 "mimeType": image.mime_type,
                 "data": STANDARD.encode(image.bytes),
             }
-        }));
+        });
+        if background.is_some() {
+            part["imageMetadata"] = json!({ "referenceType": "BASE_IMAGE" });
+        }
+        parts.push(part);
     }
 
-    Ok(json!({
+    let mut body = json!({
         "contents": [{
             "role": "user",
             "parts": parts,
@@ -79,7 +85,11 @@ async fn build_request_body(
                 "imageSize": request.resolution,
             }
         }
-    }))
+    });
+    if let Some(background) = background {
+        body["generationConfig"]["imageConfig"]["background"] = json!(background);
+    }
+    Ok(body)
 }
 
 fn response_image_source(body: &Value) -> Option<String> {
@@ -197,7 +207,7 @@ pub(crate) async fn submit_managed_gemini_image(
 
     let base_url = normalized_gemini_base_url(&route.base_url);
     let endpoint = generate_content_endpoint(&base_url, &route.upstream_model_id)?;
-    let body = build_request_body(client, request).await?;
+    let body = build_request_body(client, &profile, request).await?;
 
     let (mut status, mut raw) =
         post_json(client, endpoint, route, &body, request.job_id.as_str()).await?;
@@ -420,6 +430,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gemini_transparency_is_opt_in_and_marks_each_reference_image() {
+        use super::super::wire_test_capture::{Body, WireServer};
+        let mut server = WireServer::start().await;
+        let mut route = make_gemini_route(&server.url, "test-key-SENTINEL-a8396d");
+        route.request_profile = json!({ "background": "TRANSPARENT" });
+        let client = build_upstream_client(Duration::from_secs(10)).unwrap();
+        let references = [2, 4].map(|size| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(size, size).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            bytes.into_inner()
+        });
+        let mut request = ManagedImageRequest {
+            job_id: "gemini-wire".into(),
+            prompt: "test".into(),
+            aspect_ratio: "1:1".into(),
+            resolution: "2K".into(),
+            reference_images: references.iter().map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes))).collect(),
+            transparent_background: false,
+            extra_params: None,
+        };
+        submit_managed_gemini_image(&client, &route, &request).await.unwrap();
+        let disabled = server.take();
+        request.transparent_background = true;
+        submit_managed_gemini_image(&client, &route, &request).await.unwrap();
+        let enabled = server.take();
+        server.assert_empty();
+        assert_eq!(enabled.path, disabled.path);
+        let (Body::Json(enabled), Body::Json(disabled)) = (enabled.body, disabled.body) else { panic!("expected JSON requests") };
+        let mut enabled: Value = serde_json::from_str(&enabled).unwrap();
+        let disabled: Value = serde_json::from_str(&disabled).unwrap();
+        assert_eq!(enabled["generationConfig"]["responseModalities"], json!(["TEXT", "IMAGE"]));
+        assert_eq!(enabled["generationConfig"]["imageConfig"].as_object_mut().unwrap().remove("background"), Some(json!("TRANSPARENT")));
+        let parts = enabled["contents"][0]["parts"].as_array_mut().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0], json!({"text": "test"}));
+        for (part, bytes) in parts[1..].iter_mut().zip(references) {
+            assert_eq!(part.as_object_mut().unwrap().remove("imageMetadata"), Some(json!({ "referenceType": "BASE_IMAGE" })));
+            assert_eq!(part["inlineData"]["mimeType"], json!("image/png"));
+            let data = part["inlineData"]["data"].as_str().unwrap();
+            assert!(!data.starts_with("data:"));
+            assert_eq!(STANDARD.decode(data).unwrap(), bytes);
+        }
+        assert_eq!(enabled, disabled);
+    }
+
+    #[tokio::test]
+    async fn gemini_opaque_wire_matches_pre_g1_matrix() {
+        use crate::ai::providers::wire_test_capture::{WireGoldens, WireServer};
+        use image::{DynamicImage, ImageFormat};
+        use std::io::Cursor;
+
+        let mut server = WireServer::start().await;
+        let mut route = make_gemini_route(&server.url, "test-key-SENTINEL-6bb4ca");
+        route.request_profile = json!({"background":"TRANSPARENT"});
+        let client = build_upstream_client(Duration::from_secs(10)).unwrap();
+        let refs: Vec<_> = [2, 4].into_iter().map(|size| {
+            let mut bytes = Cursor::new(Vec::new());
+            DynamicImage::new_rgb8(size, size).write_to(&mut bytes, ImageFormat::Png).unwrap();
+            format!("data:image/png;base64,{}", STANDARD.encode(bytes.into_inner()))
+        }).collect();
+        let mut goldens = WireGoldens::default();
+        for resolution in ["1K", "2K", "4K", "4096x1024", "other"] {
+            for aspect_ratio in ["1:1", "16:9", "3:2", "3:4", "1:2"] {
+                for reference_count in 0..=2 {
+                    let request = ManagedImageRequest {
+                        job_id: "wire-audit".into(),
+                        prompt: "audit".into(),
+                        aspect_ratio: aspect_ratio.into(),
+                        resolution: resolution.into(),
+                        reference_images: refs[..reference_count].to_vec(),
+                        transparent_background: false,
+                        extra_params: None,
+                    };
+                    assert!(matches!(submit_managed_gemini_image(&client, &route, &request).await.unwrap(), ManagedTaskSubmission::Succeeded(_)));
+                    goldens.push(format!("{resolution}/{aspect_ratio}/{reference_count}"), Some(server.take()));
+                    server.assert_empty();
+                }
+            }
+        }
+        goldens.assert_matches(include_str!("fixtures/g1-gemini-wire.json"));
+    }
+
+    #[tokio::test]
     async fn submits_sync_inline_image_with_route_auth_headers() {
         let mut server = mockito::Server::new_async().await;
         let sentinel_key = "test-key-SENTINEL-gemini-1";
@@ -444,6 +537,7 @@ mod tests {
             aspect_ratio: "4:3".to_string(),
             resolution: "2K".to_string(),
             reference_images: vec![],
+            transparent_background: false,
             extra_params: None,
         };
 
@@ -496,6 +590,7 @@ mod tests {
             aspect_ratio: "1:1".to_string(),
             resolution: "1K".to_string(),
             reference_images: vec![],
+            transparent_background: false,
             extra_params: None,
         };
 
@@ -543,6 +638,7 @@ mod tests {
             aspect_ratio: "1:1".to_string(),
             resolution: "1K".to_string(),
             reference_images: vec![],
+            transparent_background: false,
             extra_params: None,
         };
 
@@ -618,6 +714,7 @@ mod tests {
             aspect_ratio: "4:3".to_string(),
             resolution: "4K".to_string(),
             reference_images: vec!["data:image/png;base64,iVBORw0KGgo=".to_string()],
+            transparent_background: false,
             extra_params: None,
         };
 

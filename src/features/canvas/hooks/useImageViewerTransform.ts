@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type RefObje
 
 export interface ImageViewerTransformHandlers {
   containerRef: RefObject<HTMLDivElement>;
+  mediaRef: RefObject<HTMLDivElement>;
   imageRef: RefObject<HTMLImageElement>;
   scaleDisplayRef: RefObject<HTMLDivElement>;
   viewerOpacity: number;
@@ -17,6 +18,7 @@ export interface ImageViewerTransformHandlers {
 
 export function useImageViewerTransform(isOpen: boolean): ImageViewerTransformHandlers {
   const containerRef = useRef<HTMLDivElement>(null);
+  const mediaRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const scaleDisplayRef = useRef<HTMLDivElement>(null);
 
@@ -32,11 +34,11 @@ export function useImageViewerTransform(isOpen: boolean): ImageViewerTransformHa
   const dragStartRef = useRef({ x: 0, y: 0 });
 
   const updateImageTransform = useCallback((): void => {
-    const img = imageRef.current;
-    if (!img) return;
+    const media = mediaRef.current;
+    if (!media) return;
     const scale = imageScaleRef.current;
     const pos = imagePositionRef.current;
-    img.style.transform = `scale(${scale}) translate(${pos.x / scale}px, ${pos.y / scale}px)`;
+    media.style.transform = `scale(${scale}) translate(${pos.x / scale}px, ${pos.y / scale}px)`;
     if (scaleDisplayRef.current) {
       const totalScale = cssScaleRef.current * scale;
       scaleDisplayRef.current.innerText = `${Math.round(totalScale * 100)}%`;
@@ -240,6 +242,7 @@ export function useImageViewerTransform(isOpen: boolean): ImageViewerTransformHa
 
   return {
     containerRef,
+    mediaRef,
     imageRef,
     scaleDisplayRef,
     viewerOpacity,

@@ -6,6 +6,9 @@ import { ChevronLeft, ChevronRight, RotateCcw, X } from '@/components/ui/icons';
 import { UI_CONTENT_OVERLAY_INSET_CLASS } from '@/components/ui/motion';
 import { useImageViewerTransform } from '../hooks/useImageViewerTransform';
 import { UiTooltip } from '@/components/ui';
+import { useCanvasStore } from '@/stores/canvasStore';
+import { isExportImageNode } from '../domain/canvasNodes';
+import { resolveImageDisplayUrl } from '../application/imageData';
 
 export interface ImageViewerModalProps {
   open: boolean;
@@ -31,11 +34,23 @@ export function ImageViewerModal({
     'inline-flex h-9 items-center justify-center rounded-full border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] px-3 text-xs text-text-dark shadow-[var(--ui-shadow-toolbar)]';
   const [isVisible, setIsVisible] = useState(false);
   const [overlayOpacity, setOverlayOpacity] = useState(0);
-  const [displayImageUrl, setDisplayImageUrl] = useState(imageUrl);
+  const hasAlpha = useCanvasStore((state) => {
+    if (!open || !nodeId) return false;
+    const node = state.nodes.find((item) => item.id === nodeId);
+    return node !== undefined && isExportImageNode(node)
+      && node.data.generatedImageHasAlpha === true && node.data.imageUrl !== null
+      && resolveImageDisplayUrl(node.data.imageUrl) === imageUrl;
+  });
+  const [displayImage, setDisplayImage] = useState({ url: imageUrl, hasAlpha });
+  const [loadedImage, setLoadedImage] = useState<{ url: string; ratio: number }>();
+  const alphaRatio = displayImage.hasAlpha && loadedImage?.url === displayImage.url
+    ? loadedImage.ratio
+    : undefined;
   const closeTimerRef = useRef<number | null>(null);
 
   const {
     containerRef,
+    mediaRef,
     imageRef,
     scaleDisplayRef,
     viewerOpacity,
@@ -58,7 +73,6 @@ export function ImageViewerModal({
 
   useEffect(() => {
     if (open) {
-      setDisplayImageUrl(imageUrl);
       setIsVisible(true);
       if (closeTimerRef.current) {
         clearTimeout(closeTimerRef.current);
@@ -74,7 +88,7 @@ export function ImageViewerModal({
     setOverlayOpacity(0);
     closeTimerRef.current = window.setTimeout(() => {
       setIsVisible(false);
-      setDisplayImageUrl('');
+      setDisplayImage({ url: '', hasAlpha: false });
     }, 400);
     return () => {
       if (closeTimerRef.current) {
@@ -88,8 +102,8 @@ export function ImageViewerModal({
     if (!open || !imageUrl) {
       return;
     }
-    setDisplayImageUrl(imageUrl);
-  }, [open, imageUrl]);
+    setDisplayImage({ url: imageUrl, hasAlpha });
+  }, [open, imageUrl, hasAlpha]);
 
   useEffect(() => {
     return () => {
@@ -143,20 +157,30 @@ export function ImageViewerModal({
           if (e.target === e.currentTarget) onClose();
         }}
       >
-        <div className="relative">
+        <div
+          ref={mediaRef}
+          className={`relative transition-opacity duration-300 ${alphaRatio ? 'checkerboard-surface' : ''}`}
+          style={{
+            opacity: viewerOpacity * overlayOpacity,
+            width: alphaRatio ? `${95 * alphaRatio}vh` : undefined,
+            maxWidth: '95vw',
+          }}
+        >
           <img
             ref={imageRef}
-            src={displayImageUrl}
+            src={displayImage.url}
             alt={t('viewer.imageAlt')}
-            className="select-none transition-opacity duration-300"
+            className="select-none"
             style={{
-              opacity: viewerOpacity * overlayOpacity,
-              transformOrigin: 'center',
-              width: '95vw',
-              height: '95vh',
+              width: alphaRatio ? '100%' : '95vw',
+              height: alphaRatio ? 'auto' : '95vh',
               objectFit: 'contain',
             }}
-            onLoad={handleImageLoad}
+            onLoad={(event) => {
+              const { naturalWidth, naturalHeight } = event.currentTarget;
+              setLoadedImage({ url: displayImage.url, ratio: naturalWidth / naturalHeight });
+              handleImageLoad(event);
+            }}
             onMouseDown={handleImageMouseDown}
             onMouseMove={handleImageMouseMove}
             onClick={(e) => {

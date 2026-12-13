@@ -44,6 +44,7 @@ const model: ImageModelDefinition = {
   defaultResolution: '2K',
   aspectRatios: [{ value: '1:1', label: '1:1' }],
   resolutions: [{ value: '1K', label: '1K' }, { value: '2K', label: '2K' }],
+  supportsTransparentBackground: false,
   resolveRequest: () => ({ requestModel: 'provider/edit-model', modeLabel: 'edit' }),
 };
 
