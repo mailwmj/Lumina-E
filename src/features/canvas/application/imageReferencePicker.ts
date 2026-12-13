@@ -64,6 +64,17 @@ export function resolveImageReferencePickerQuery(
   return /^\d*$/.test(query) ? query : null;
 }
 
+export function isReferenceTypingInput(inputType: string): boolean {
+  return inputType === 'insertText' || inputType === 'insertCompositionText' || inputType === 'insertFromComposition';
+}
+
+export function resolveReferenceTriggerOffset(text: string, cursor: number | null, data: string | null): number | null {
+  if (cursor === null || cursor === 0) return null;
+  const start = cursor - 1;
+  return resolveImageReferencePickerQuery(text, start, cursor) === '' && (!data || data.endsWith(text[start]))
+    ? start : null;
+}
+
 /** Indices of the references whose 1-based number starts with the query. */
 export function filterImageReferencePickerItems(itemCount: number, query: string): number[] {
   return Array.from({ length: itemCount }, (_, index) => index)

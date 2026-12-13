@@ -34,12 +34,8 @@ import {
   TEXT_GENERATION_MIN_HEIGHT,
   TEXT_GENERATION_MIN_WIDTH,
 } from '@/features/canvas/application/textGenerationLayout';
-import {
-  findReferenceTokens,
-  resolveReferenceAwareDeleteRange,
-  removeTextRange,
-  insertReferenceToken,
-} from '@/features/canvas/application/referenceTokenEditing';
+import { findReferenceTokens } from '@/features/canvas/application/referenceTokenEditing';
+import { resolveTextareaPickerAnchor, useReferencePicker, type ReferenceItem } from '@/features/canvas/hooks/useReferencePicker';
 import { usePreserveNodeCenterOnAutoResize } from '@/features/canvas/ui/usePreserveNodeCenterOnAutoResize';
 
 type SD2VideoGenNodeProps = NodeProps & {
@@ -86,76 +82,6 @@ const MIN_WIDTH = TEXT_GENERATION_MIN_WIDTH;
 const MIN_HEIGHT = TEXT_GENERATION_MIN_HEIGHT;
 const MAX_WIDTH = TEXT_GENERATION_MAX_WIDTH;
 const MAX_HEIGHT = TEXT_GENERATION_MAX_HEIGHT;
-
-interface PickerAnchor {
-  left: number;
-  top: number;
-}
-
-const PICKER_FALLBACK_ANCHOR: PickerAnchor = { left: 8, top: 8 };
-const PICKER_Y_OFFSET_PX = 20;
-
-function getTextareaCaretOffset(
-  textarea: HTMLTextAreaElement,
-  caretIndex: number
-): PickerAnchor {
-  const mirror = document.createElement('div');
-  const computed = window.getComputedStyle(textarea);
-  const mirrorStyle = mirror.style;
-
-  mirrorStyle.position = 'absolute';
-  mirrorStyle.visibility = 'hidden';
-  mirrorStyle.pointerEvents = 'none';
-  mirrorStyle.whiteSpace = 'pre-wrap';
-  mirrorStyle.overflowWrap = 'break-word';
-  mirrorStyle.wordBreak = 'break-word';
-  mirrorStyle.boxSizing = computed.boxSizing;
-  mirrorStyle.width = `${textarea.clientWidth}px`;
-  mirrorStyle.font = computed.font;
-  mirrorStyle.lineHeight = computed.lineHeight;
-  mirrorStyle.letterSpacing = computed.letterSpacing;
-  mirrorStyle.padding = computed.padding;
-  mirrorStyle.border = computed.border;
-  mirrorStyle.textTransform = computed.textTransform;
-  mirrorStyle.textIndent = computed.textIndent;
-
-  mirror.textContent = textarea.value.slice(0, caretIndex);
-
-  const marker = document.createElement('span');
-  marker.textContent = textarea.value.slice(caretIndex, caretIndex + 1) || ' ';
-  mirror.appendChild(marker);
-
-  document.body.appendChild(mirror);
-
-  const left = marker.offsetLeft - textarea.scrollLeft;
-  const top = marker.offsetTop - textarea.scrollTop;
-
-  document.body.removeChild(mirror);
-
-  return {
-    left: Math.max(0, left),
-    top: Math.max(0, top),
-  };
-}
-
-function resolvePickerAnchor(
-  container: HTMLDivElement | null,
-  textarea: HTMLTextAreaElement,
-  caretIndex: number
-): PickerAnchor {
-  if (!container) {
-    return PICKER_FALLBACK_ANCHOR;
-  }
-
-  const containerRect = container.getBoundingClientRect();
-  const textareaRect = textarea.getBoundingClientRect();
-  const caretOffset = getTextareaCaretOffset(textarea, caretIndex);
-
-  return {
-    left: Math.max(0, textareaRect.left - containerRect.left + caretOffset.left),
-    top: Math.max(0, textareaRect.top - containerRect.top + caretOffset.top + PICKER_Y_OFFSET_PX),
-  };
-}
 
 function renderPromptWithHighlights(
   prompt: string,
@@ -325,7 +251,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
 
   // Reference picker items based on current mode
   const referencePickerItems = useMemo(() => {
-    const items: { type: 'image' | 'video' | 'audio'; index: number; label: string; previewUrl?: string }[] = [];
+    const items: ReferenceItem[] = [];
 
     if (limits.images > 0) {
       connectedImageNodes.forEach((node, idx) => {
@@ -379,133 +305,17 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
     promptHighlightRef.current.scrollLeft = promptRef.current.scrollLeft;
   };
 
-  // Picker state
-  const [showReferencePicker, setShowReferencePicker] = useState(false);
-  const [pickerCursor, setPickerCursor] = useState<number | null>(null);
-  const [pickerAnchor, setPickerAnchor] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
-  const [pickerActiveIndex, setPickerActiveIndex] = useState(0);
-  const promptDraftRef = useRef(promptDraft);
-
-  // Sync promptDraftRef when promptDraft changes
-  useEffect(() => {
-    promptDraftRef.current = promptDraft;
-  }, [promptDraft]);
-
-  const commitPromptDraft = useCallback((nextPrompt: string) => {
-    promptDraftRef.current = nextPrompt;
-    updateNodeData(id, { prompt: nextPrompt });
-  }, [id, updateNodeData]);
-
-  // Handle clicking outside to close reference picker
-  useEffect(() => {
-    const handleOutside = (event: MouseEvent) => {
-      if (rootRef.current?.contains(event.target as globalThis.Node)) {
-        return;
-      }
-      setShowReferencePicker(false);
-      setPickerCursor(null);
-    };
-    document.addEventListener('mousedown', handleOutside, true);
-    return () => {
-      document.removeEventListener('mousedown', handleOutside, true);
-    };
-  }, []);
-
-  const insertReference = useCallback((refType: 'image' | 'video' | 'audio', refIndex: number) => {
-    const markers = { image: '图', video: '视频', audio: '音频' };
-    const marker = `@${markers[refType]}${refIndex}`;
-    const currentPrompt = promptDraftRef.current;
-    const cursor = pickerCursor ?? currentPrompt.length;
-    const { nextText: nextPrompt, nextCursor } = insertReferenceToken(currentPrompt, cursor, marker);
-
+  const commitPromptDraft = (nextPrompt: string) => {
     setPromptDraft(nextPrompt);
-    commitPromptDraft(nextPrompt);
-    setShowReferencePicker(false);
-    setPickerCursor(null);
-    setPickerActiveIndex(0);
+    updateNodeData(id, { prompt: nextPrompt });
+  };
+  const picker = useReferencePicker({
+    rootRef, itemCount: referencePickerItems.length, syncScroll: syncPromptHighlightScroll,
+    markerAt: (index) => `@${referencePickerItems[index].label}`,
+    onSelect: (_field: null, value) => commitPromptDraft(value),
+  });
 
-    requestAnimationFrame(() => {
-      promptRef.current?.focus();
-      promptRef.current?.setSelectionRange(nextCursor, nextCursor);
-      syncPromptHighlightScroll();
-    });
-  }, [commitPromptDraft, pickerCursor]);
-
-  const handlePromptKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    const currentPrompt = promptDraftRef.current;
-    const selectionStart = event.currentTarget.selectionStart ?? currentPrompt.length;
-    const selectionEnd = event.currentTarget.selectionEnd ?? selectionStart;
-
-    // Handle backspace/delete with reference awareness
-    if (event.key === 'Backspace' || event.key === 'Delete') {
-      const deletionDirection = event.key === 'Backspace' ? 'backward' : 'forward';
-      const deleteRange = resolveReferenceAwareDeleteRange(
-        currentPrompt,
-        selectionStart,
-        selectionEnd,
-        deletionDirection,
-        Math.max(imageUrlsForHighlight.length, videoUrlsForHighlight.length, audioLabelsForHighlight.length)
-      );
-      if (deleteRange) {
-        event.preventDefault();
-        const { nextText, nextCursor } = removeTextRange(currentPrompt, deleteRange);
-        setPromptDraft(nextText);
-        commitPromptDraft(nextText);
-        requestAnimationFrame(() => {
-          promptRef.current?.focus();
-          promptRef.current?.setSelectionRange(nextCursor, nextCursor);
-          syncPromptHighlightScroll();
-        });
-        return;
-      }
-    }
-
-    // Keyboard navigation in picker
-    if (showReferencePicker && referencePickerItems.length > 0) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        setPickerActiveIndex((previous) => (previous + 1) % referencePickerItems.length);
-        return;
-      }
-
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        setPickerActiveIndex((previous) =>
-          previous === 0 ? referencePickerItems.length - 1 : previous - 1
-        );
-        return;
-      }
-
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        const item = referencePickerItems[pickerActiveIndex];
-        if (item) {
-          insertReference(item.type, item.index);
-        }
-        return;
-      }
-    }
-
-    // Show picker on @ key
-    if (event.key === '@' && referencePickerItems.length > 0) {
-      event.preventDefault();
-      const cursor = event.currentTarget.selectionStart ?? promptDraftRef.current.length;
-      setPickerAnchor(resolvePickerAnchor(promptInputContainerRef.current, event.currentTarget, cursor));
-      setPickerCursor(cursor);
-      setShowReferencePicker(true);
-      setPickerActiveIndex(0);
-      return;
-    }
-
-    // Close picker on Escape
-    if (event.key === 'Escape' && showReferencePicker) {
-      event.preventDefault();
-      setShowReferencePicker(false);
-      setPickerCursor(null);
-      setPickerActiveIndex(0);
-      return;
-    }
-  }, [commitPromptDraft, imageUrlsForHighlight.length, videoUrlsForHighlight.length, audioLabelsForHighlight.length, showReferencePicker, referencePickerItems.length, insertReference, pickerActiveIndex]);
+  const deletionLimit = Math.max(imageUrlsForHighlight.length, videoUrlsForHighlight.length, audioLabelsForHighlight.length);
 
   // Handle @ references hover preview
   useEffect(() => {
@@ -844,13 +654,13 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
             </div>
             <textarea
               ref={promptRef}
+              {...picker.inputProps(null, deletionLimit, (textarea, cursor) => resolveTextareaPickerAnchor(promptInputContainerRef.current, textarea, cursor, 1, 20))}
               value={promptDraft}
               onChange={(e) => {
                 const nextValue = e.target.value;
                 setPromptDraft(nextValue);
                 updateNodeDataCoalesced(id, { prompt: nextValue }, 'sd2-video-prompt');
               }}
-              onKeyDown={handlePromptKeyDown}
               onScroll={syncPromptHighlightScroll}
               onMouseDown={(e) => e.stopPropagation()}
               placeholder={t('node.videoGen.promptPlaceholder')}
@@ -859,10 +669,10 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
             />
           </div>
 
-          {showReferencePicker && referencePickerItems.length > 0 && (
+          {picker.anchor && (
             <div
               className="nowheel absolute z-30 w-[120px] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] shadow-[var(--ui-shadow-panel)]"
-              style={{ left: pickerAnchor.left, top: pickerAnchor.top }}
+              style={picker.anchor}
               onMouseDown={(event) => event.stopPropagation()}
               onMouseDownCapture={(event) => event.stopPropagation()}
               onWheelCapture={(event) => event.stopPropagation()}
@@ -877,11 +687,11 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
                     type="button"
                     onClick={(event) => {
                       event.stopPropagation();
-                      insertReference(item.type, item.index);
+                      picker.select(index);
                     }}
-                    onMouseEnter={() => setPickerActiveIndex(index)}
+                    onMouseEnter={() => picker.setActiveIndex(index)}
                     className={`flex w-full items-center gap-2 border border-transparent bg-transparent px-2 py-2 text-left text-sm text-text-dark transition-colors hover:bg-[var(--ui-hover)] ${
-                      pickerActiveIndex === index
+                      picker.activeIndex === index
                         ? 'border-accent/45 bg-accent/10'
                         : ''
                     }`}

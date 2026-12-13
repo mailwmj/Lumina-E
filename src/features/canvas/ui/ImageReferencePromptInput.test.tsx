@@ -210,20 +210,44 @@ it('opens the picker when the input event carries no data (IME without beforeinp
   expect(latestValue).toBe('{{image-ref:e1}}');
 });
 
-it('opens the picker when compositionend carries no commit data', async () => {
+it('opens when a typing input reports empty data but inserts @', async () => {
+  await act(async () => root.render(<Harness initial="" />));
+  editor().focus(); placeCaretAtEnd();
+  await insertText('@', 'insertText', { eventData: '' });
+  expect(options()).toHaveLength(3);
+});
+
+it('does not open for pasted text ending in @', async () => {
+  await act(async () => root.render(<Harness initial="" />));
+  editor().focus(); placeCaretAtEnd();
+  await input('see@', 'insertFromPaste');
+  expect(latestValue).toBe('see@');
+  expect(options()).toHaveLength(0);
+});
+
+it.each([null, ''])('opens when compositionend reports %j but commits @', async (data) => {
   await act(async () => root.render(<Harness initial="" />));
   editor().focus(); placeCaretAtEnd();
   await composition('compositionstart', '');
   await key('Process', { isComposing: true });
   await input('@', 'insertCompositionText', true);
   expect(options()).toHaveLength(0);
-  await composition('compositionend', null);
+  await composition('compositionend', data);
   await flush();
   expect(latestValue).toBe('@');
   expect(options()).toHaveLength(3);
 
   await key('Enter'); await flush();
   expect(latestValue).toBe('{{image-ref:e1}}');
+});
+
+it('does not reopen for an unchanged @ after composition is cancelled', async () => {
+  await act(async () => root.render(<Harness initial="see@" />));
+  editor().focus(); placeCaretAtEnd();
+  await composition('compositionstart', '');
+  await composition('compositionend', '');
+  expect(latestValue).toBe('see@');
+  expect(options()).toHaveLength(0);
 });
 
 it('opens the picker for an insertText commit that reuses an already composing trigger', async () => {

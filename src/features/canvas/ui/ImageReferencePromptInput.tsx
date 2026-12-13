@@ -29,9 +29,11 @@ import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData'
 import {
   filterImageReferencePickerItems,
   IMAGE_REFERENCE_PICKER_COLUMNS,
+  isReferenceTypingInput,
   moveImageReferencePickerGridIndex,
   resolveImageReferencePickerGeometry,
   resolveImageReferencePickerQuery,
+  resolveReferenceTriggerOffset,
   shouldCloseImageReferencePickerOnPointerDown,
   type ImageReferencePickerCaretRect,
 } from '@/features/canvas/application/imageReferencePicker';
@@ -298,7 +300,8 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
   const renderedImageInputsKeyRef = useRef<string | null>(null);
   const pendingSelectionOffsetRef = useRef<number | null>(null);
   const pendingSelectionAffinityRef = useRef<ReferenceCaretAffinity | null>(null);
-  const isComposingRef = useRef(false);
+  const compositionStartValue = useRef<string | null>(null);
+  const isPastingRef = useRef(false);
   const pickerSessionRef = useRef<PickerSession | null>(null);
   const pickerActiveIndexRef = useRef(0);
   const [pickerSession, setPickerSession] = useState<PickerSession | null>(null);
@@ -500,7 +503,7 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
   const insertReference = useCallback((index: number) => {
     const root = rootRef.current;
     const item = imageInputs[index];
-    if (!root || !item || isComposingRef.current) {
+    if (!root || !item || compositionStartValue.current !== null) {
       return;
     }
     // An open picker replaces the typed `@` and digits with the reference.
@@ -547,15 +550,8 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
     cursor: number | null,
     insertedText: string | null
   ) => {
-    if (cursor === null || cursor === 0 || imageInputs.length === 0) {
-      return false;
-    }
-    const start = cursor - 1;
-    if (
-      pickerSessionRef.current?.start === start
-      || resolveImageReferencePickerQuery(text, start, cursor) !== ''
-      || (insertedText !== null && !insertedText.endsWith(text[start]))
-    ) {
+    const start = resolveReferenceTriggerOffset(text, cursor, insertedText);
+    if (start === null || imageInputs.length === 0 || pickerSessionRef.current?.start === start) {
       return false;
     }
     updatePickerSession({ start, query: '' });
@@ -569,12 +565,11 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
     const nativeEvent = event.nativeEvent as InputEvent;
     const nativeIsComposing = nativeEvent.isComposing === true;
     const cursor = getSelectionOffset(root);
-    const isTyping = !nativeIsComposing && !isComposingRef.current;
+    const isTyping = !nativeIsComposing && compositionStartValue.current === null;
 
     if (
-      isTyping
-      && nativeEvent.inputType?.startsWith('insert')
-      && openPickerForInput(root, nextValue, cursor, nativeEvent.data ?? null)
+      isTyping && !isPastingRef.current && isReferenceTypingInput(nativeEvent.inputType)
+      && openPickerForInput(root, nextValue, cursor, nativeEvent.data)
     ) {
       emitValue(nextValue, false);
       return;
@@ -590,7 +585,7 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
       }
     }
 
-    if (!nativeIsComposing && !isComposingRef.current) {
+    if (isTyping) {
       const normalizedValue = normalizeReferenceShortcuts(root, nextValue, cursor);
       if (normalizedValue !== null) {
         return;
@@ -600,19 +595,20 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
     emitValue(nextValue, nativeIsComposing);
   }, [closePicker, emitValue, imageInputs.length, normalizeReferenceShortcuts, openPickerForInput, updatePickerSession]);
 
-  const handleCompositionStart = useCallback(() => {
-    isComposingRef.current = true;
+  const handleCompositionStart = useCallback((event: CompositionEvent<HTMLDivElement>) => {
+    compositionStartValue.current = readEditorValue(event.currentTarget);
     closePicker();
     onCompositionStart?.();
   }, [closePicker, onCompositionStart]);
 
   const handleCompositionEnd = useCallback((event: CompositionEvent<HTMLDivElement>) => {
-    isComposingRef.current = false;
     const root = event.currentTarget;
     const nextValue = readEditorValue(root);
     const cursor = getSelectionOffset(root);
     // The final input may have arrived while composition was still active.
-    const openedPicker = openPickerForInput(root, nextValue, cursor, event.data);
+    const openedPicker = (event.data || nextValue !== compositionStartValue.current)
+      && openPickerForInput(root, nextValue, cursor, event.data);
+    compositionStartValue.current = null;
     const normalizedValue = openedPicker ? null : normalizeReferenceShortcuts(root, nextValue, cursor);
     const emittedValue = normalizedValue ?? nextValue;
     if (normalizedValue === null) {
@@ -624,7 +620,7 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
   const handleBlur = useCallback((event: FocusEvent<HTMLDivElement>) => {
     closePicker();
     const nextValue = readEditorValue(event.currentTarget);
-    const normalizedValue = isComposingRef.current
+    const normalizedValue = compositionStartValue.current !== null
       ? null
       : normalizeReferenceShortcuts(
         event.currentTarget,
@@ -641,7 +637,13 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
       return;
     }
     event.preventDefault();
-    document.execCommand('insertText', false, text);
+    // This plain-text paste can emit insertText rather than insertFromPaste.
+    isPastingRef.current = true;
+    try {
+      document.execCommand('insertText', false, text);
+    } finally {
+      isPastingRef.current = false;
+    }
   }, []);
 
   const handleKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
