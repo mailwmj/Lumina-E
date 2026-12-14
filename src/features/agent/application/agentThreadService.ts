@@ -112,7 +112,7 @@ export function persistAgentMessages(input: {
   }
 }
 
-/** Called from App's single window-close guard (AGENTS.md §9); never registers its own listener. */
+/** Called from App's single window-close guard; never registers its own listener. */
 export async function flushAgentThreadPersists(): Promise<boolean> {
   const threadIds = new Set([...pendingWrites.keys(), ...writeChains.keys()]);
   const results = await Promise.all([...threadIds].map(flushThread));

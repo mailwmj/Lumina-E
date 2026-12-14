@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildUpdateManifest } from './updateManifest.mjs';
 
@@ -45,7 +45,7 @@ describe('update manifest CLI', () => {
   let root;
 
   beforeEach(() => {
-    root = fs.mkdtempSync(fileURLToPath(new URL('../.g2a-manifest-test-', import.meta.url)));
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-manifest-test-'));
     for (const relative of ['scripts', 'docs/releases', 'artifacts/windows', 'artifacts/macos-updater']) {
       fs.mkdirSync(path.join(root, relative), { recursive: true });
     }

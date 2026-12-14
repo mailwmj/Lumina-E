@@ -103,6 +103,45 @@ describe('canvas store image derivatives', () => {
     useCanvasStore.getState().setCanvasData([], []);
   });
 
+  it.each(['generic', 'storyboardFrameEdit', 'storyboardSplitExport', 'split'] as const)(
+    'commits %s output with its source edge and restores the input on undo',
+    (kind) => {
+      const source = createNode(kind.startsWith('storyboard')
+        ? CANVAS_NODE_TYPES.storyboardSplit : CANVAS_NODE_TYPES.upload, 'source');
+      const { getState } = useCanvasStore;
+      getState().setCanvasData([source], []);
+      const before = structuredClone(getState().nodes);
+      const observed: number[][] = [];
+      const unsubscribe = useCanvasStore.subscribe(({ nodes, edges }) => {
+        observed.push([nodes.length, edges.length]);
+      });
+      const id = kind === 'split'
+        ? getState().addStoryboardSplitNode(source.id, 1, 1, [
+          { id: 'frame', imageUrl: 'frame.png', order: 0, note: '' },
+        ])
+        : getState().addDerivedExportNode(source.id, 'output.png', '1:1', undefined, { resultKind: kind });
+      unsubscribe();
+
+      expect(observed).toEqual([[2, 1]]);
+      expect(getState().nodes[0]).toEqual(before[0]);
+      expect(getState().edges).toMatchObject([{ source: source.id, target: id, data: { valueType: 'image' } }]);
+      expect(getState().undo()).toBe(true);
+      expect(getState().nodes).toEqual(before);
+      expect(getState().edges).toEqual([]);
+      expect(getState().redo()).toBe(true);
+      expect(getState().edges).toMatchObject([{ source: source.id, target: id }]);
+    }
+  );
+
+  it('discards completed edits if their source is gone', () => {
+    const store = useCanvasStore.getState();
+    store.setCanvasData([], []);
+    expect(store.addDerivedExportNode('gone', 'output.png', '1:1')).toBeNull();
+    expect(store.addStoryboardSplitNode('gone', 1, 1, [])).toBeNull();
+    expect(useCanvasStore.getState().nodes).toEqual([]);
+    expect(useCanvasStore.getState().history.past).toEqual([]);
+  });
+
   it('keeps a missing reference derivative unset until backfill completes', () => {
     const source = createNode(CANVAS_NODE_TYPES.storyboardSplit, 'storyboard');
     useCanvasStore.getState().setCanvasData([source], []);

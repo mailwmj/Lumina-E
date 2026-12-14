@@ -89,7 +89,6 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
   const edges = inputGraph.edges;
   const reorderStoryboardFrame = useCanvasStore((state) => state.reorderStoryboardFrame);
   const addDerivedExportNode = useCanvasStore((state) => state.addDerivedExportNode);
-  const addEdge = useCanvasStore((state) => state.addEdge);
   const updateStoryboardFrame = useCanvasStore((state) => state.updateStoryboardFrame);
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const currentProjectName = useProjectStore((state) => state.currentProject?.name);
@@ -347,7 +346,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
           : EXPORT_RESULT_DISPLAY_NAME.storyboardFrameEdit;
 
         const prepared = await prepareNodeImage(sourceImage);
-        const createdNodeId = addDerivedExportNode(
+        addDerivedExportNode(
           id,
           prepared.imageUrl,
           prepared.aspectRatio,
@@ -358,15 +357,11 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
             resultKind: 'storyboardFrameEdit',
           }
         );
-
-        if (createdNodeId) {
-          addEdge(id, createdNodeId);
-        }
       } catch (error) {
         setExportError(error instanceof Error ? error.message : '创建编辑节点失败');
       }
     },
-    [addDerivedExportNode, addEdge, id, orderedFrames]
+    [addDerivedExportNode, id, orderedFrames]
   );
 
   const handleExport = useCallback(async () => {
@@ -527,10 +522,6 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
         elapsedMs: Math.round(performance.now() - createNodeStart),
         createdNodeId,
       });
-
-      if (createdNodeId) {
-        addEdge(id, createdNodeId);
-      }
       logger.info(`${EXPORT_TRACE_PREFIX} done`, {
         traceId,
         totalElapsedMs: Math.round(performance.now() - traceStart),
@@ -547,7 +538,6 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
     }
   }, [
     addDerivedExportNode,
-    addEdge,
     exportOptions,
     gridCols,
     gridRows,

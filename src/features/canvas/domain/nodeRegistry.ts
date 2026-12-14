@@ -55,10 +55,18 @@ export interface CanvasNodeConnectivity {
   };
 }
 
-export interface CanvasNodeAgentAccess {
+type DeclaredField<T> = T extends unknown
+  ? keyof { [K in keyof T as string extends K ? never : K]: T[K] } & string
+  : never;
+
+type AgentField<T> = Exclude<DeclaredField<T>,
+  `${string}Url` | 'displayTiers' | 'generationErrorDetails' | 'generationJobId' | 'referenceImages'
+>;
+
+export interface CanvasNodeAgentAccess<T extends CanvasNodeData = CanvasNodeData> {
   creatable: boolean;
-  readableFields: readonly string[];
-  writableFields: readonly string[];
+  readableFields: readonly AgentField<T>[];
+  writableFields: readonly AgentField<T>[];
 }
 
 export interface CanvasNodeDefinition<TData extends CanvasNodeData = CanvasNodeData> {
@@ -68,7 +76,7 @@ export interface CanvasNodeDefinition<TData extends CanvasNodeData = CanvasNodeD
   visibleInMenu: boolean;
   capabilities: CanvasNodeCapabilities;
   connectivity: CanvasNodeConnectivity;
-  agent: CanvasNodeAgentAccess;
+  agent: CanvasNodeAgentAccess<TData>;
   createDefaultData: () => TData;
 }
 
@@ -197,10 +205,7 @@ const exportImageNodeDefinition: CanvasNodeDefinition<ExportImageNodeData> = {
     targetHandle: true,
     sourceDataTypes: ['image'],
     targetDataTypes: ['image'],
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.exportImage],
@@ -232,10 +237,7 @@ const groupNodeDefinition: CanvasNodeDefinition<GroupNodeData> = {
     targetHandle: false,
     sourceDataTypes: [],
     targetDataTypes: [],
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.group],
@@ -262,10 +264,7 @@ const textAnnotationNodeDefinition: CanvasNodeDefinition<TextAnnotationNodeData>
     targetHandle: false,
     sourceDataTypes: [],
     targetDataTypes: [],
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.textAnnotation],
@@ -332,13 +331,7 @@ const storyboardSplitDefinition: CanvasNodeDefinition<StoryboardSplitNodeData> =
   },
   agent: {
     creatable: false,
-    readableFields: [
-      'displayName',
-      'aspectRatio',
-      'frameAspectRatio',
-      'gridRows',
-      'gridCols',
-    ],
+    readableFields: ['displayName', 'aspectRatio', 'frameAspectRatio', 'gridRows', 'gridCols'],
     writableFields: ['displayName'],
   },
   connectivity: {
@@ -346,10 +339,7 @@ const storyboardSplitDefinition: CanvasNodeDefinition<StoryboardSplitNodeData> =
     targetHandle: true,
     sourceDataTypes: ['image'],
     targetDataTypes: ['image'],
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.storyboardSplit],
@@ -441,6 +431,16 @@ const storyboardGenNodeDefinition: CanvasNodeDefinition<StoryboardGenNodeData> =
   }),
 };
 
+const videoAgentFields = [
+  'displayName',
+  'aspectRatio',
+  'prompt',
+  'model',
+  'resolution',
+  'duration',
+  'inputMode',
+] as const;
+
 const videoFrameNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
   type: CANVAS_NODE_TYPES.videoFrame,
   menuLabelKey: 'node.menu.videoFrame',
@@ -452,24 +452,8 @@ const videoFrameNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
   },
   agent: {
     creatable: false,
-    readableFields: [
-      'displayName',
-      'aspectRatio',
-      'prompt',
-      'model',
-      'resolution',
-      'duration',
-      'inputMode',
-    ],
-    writableFields: [
-      'displayName',
-      'aspectRatio',
-      'prompt',
-      'model',
-      'resolution',
-      'duration',
-      'inputMode',
-    ],
+    readableFields: videoAgentFields,
+    writableFields: videoAgentFields,
   },
   connectivity: {
     sourceHandle: true,
@@ -482,10 +466,7 @@ const videoFrameNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
     defaultTargetHandleByDataType: { image: 'target-first' },
     sourceDataTypes: ['video'],
     targetDataTypes: ['image'],
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.videoFrame],
@@ -506,6 +487,21 @@ const videoFrameNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
   }),
 };
 
+const videoSingleAgentFields = [
+  'displayName',
+  'aspectRatio',
+  'prompt',
+  'model',
+  'resolution',
+  'duration',
+  'hasAudio',
+  'returnLastFrame',
+  'seed',
+  'camerafixed',
+  'watermark',
+  'extraParams',
+] as const;
+
 const videoSingleNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
   type: CANVAS_NODE_TYPES.videoSingle,
   menuLabelKey: 'node.menu.videoSingle',
@@ -517,44 +513,15 @@ const videoSingleNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
   },
   agent: {
     creatable: false,
-    readableFields: [
-      'displayName',
-      'aspectRatio',
-      'prompt',
-      'model',
-      'resolution',
-      'duration',
-      'hasAudio',
-      'returnLastFrame',
-      'seed',
-      'camerafixed',
-      'watermark',
-      'extraParams',
-    ],
-    writableFields: [
-      'displayName',
-      'aspectRatio',
-      'prompt',
-      'model',
-      'resolution',
-      'duration',
-      'hasAudio',
-      'returnLastFrame',
-      'seed',
-      'camerafixed',
-      'watermark',
-      'extraParams',
-    ],
+    readableFields: videoSingleAgentFields,
+    writableFields: videoSingleAgentFields,
   },
   connectivity: {
     sourceHandle: true,
     targetHandle: true,
     sourceDataTypes: ['video'],
     targetDataTypes: ['image'],
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.videoSingle],
@@ -589,24 +556,8 @@ const autoVideoNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
   },
   agent: {
     creatable: false,
-    readableFields: [
-      'displayName',
-      'aspectRatio',
-      'prompt',
-      'model',
-      'resolution',
-      'duration',
-      'inputMode',
-    ],
-    writableFields: [
-      'displayName',
-      'aspectRatio',
-      'prompt',
-      'model',
-      'resolution',
-      'duration',
-      'inputMode',
-    ],
+    readableFields: videoAgentFields,
+    writableFields: videoAgentFields,
   },
   connectivity: {
     sourceHandle: true,
@@ -618,10 +569,7 @@ const autoVideoNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
       video: 3,
       audio: 3,
     },
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.autoVideo],
@@ -661,10 +609,7 @@ const audioUploadNodeDefinition: CanvasNodeDefinition<AudioUploadRefNodeData> = 
     targetHandle: false,
     sourceDataTypes: ['audio'],
     targetDataTypes: [],
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.audioUpload],
@@ -692,10 +637,7 @@ const videoUploadNodeDefinition: CanvasNodeDefinition<VideoUploadRefNodeData> = 
     targetHandle: false,
     sourceDataTypes: ['video'],
     targetDataTypes: [],
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.videoUpload],
@@ -745,10 +687,7 @@ const exportVideoNodeDefinition: CanvasNodeDefinition<ExportVideoNodeData> = {
     targetHandle: true,
     sourceDataTypes: ['video'],
     targetDataTypes: ['video'],
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: '视频结果',
@@ -769,6 +708,19 @@ const exportVideoNodeDefinition: CanvasNodeDefinition<ExportVideoNodeData> = {
 };
 
 // SD 2.0 高级多模态请求尚未接入提交链路；保留已有项目的节点渲染，禁止新建。
+const sd2VideoGenAgentFields = [
+  'displayName',
+  'prompt',
+  'model',
+  'aspectRatio',
+  'resolution',
+  'duration',
+  'hasAudio',
+  'watermark',
+  'returnLastFrame',
+  'generationMode',
+] as const;
+
 const sd2VideoGenNodeDefinition: CanvasNodeDefinition<SD2VideoGenNodeData> = {
   type: CANVAS_NODE_TYPES.sd2VideoGen,
   menuLabelKey: 'node.menu.sd2VideoGen',
@@ -780,30 +732,8 @@ const sd2VideoGenNodeDefinition: CanvasNodeDefinition<SD2VideoGenNodeData> = {
   },
   agent: {
     creatable: false,
-    readableFields: [
-      'displayName',
-      'prompt',
-      'model',
-      'aspectRatio',
-      'resolution',
-      'duration',
-      'hasAudio',
-      'watermark',
-      'returnLastFrame',
-      'generationMode',
-    ],
-    writableFields: [
-      'displayName',
-      'prompt',
-      'model',
-      'aspectRatio',
-      'resolution',
-      'duration',
-      'hasAudio',
-      'watermark',
-      'returnLastFrame',
-      'generationMode',
-    ],
+    readableFields: sd2VideoGenAgentFields,
+    writableFields: sd2VideoGenAgentFields,
   },
   connectivity: {
     sourceHandle: true,
@@ -816,10 +746,7 @@ const sd2VideoGenNodeDefinition: CanvasNodeDefinition<SD2VideoGenNodeData> = {
     },
     sourceDataTypes: ['video'],
     targetDataTypes: ['image', 'audio', 'video'],
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.sd2VideoGen],
@@ -907,10 +834,7 @@ const model3dResultNodeDefinition: CanvasNodeDefinition<Model3dResultNodeData> =
     targetHandle: true,
     sourceDataTypes: ['model3d'],
     targetDataTypes: ['model3d'],
-    connectMenu: {
-      fromSource: false,
-      fromTarget: false,
-    },
+    connectMenu: { fromSource: false, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.model3dResult],

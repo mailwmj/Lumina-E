@@ -1,9 +1,8 @@
-// Source scans behind scripts/conventions.test.mjs. Baselines in conventions-baseline.json
-// only ratchet down: shrink them when legacy code is cleaned up, never grow them.
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-export const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const SKIP_DIRS = new Set(['node_modules', 'target', 'dist', '.git', 'binaries', 'gen']);
 
@@ -18,7 +17,7 @@ export function walk(dir, predicate, out = []) {
 }
 
 export const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
-export const isTest = (rel) => /\.test\.|__tests__\//.test(rel);
+export const isTest = (rel) => /\.(?:node-)?test\.|__tests__\//.test(rel);
 
 export function stripComments(source) {
   return source
@@ -58,6 +57,6 @@ export function measure() {
   return { oversized, hardcodedCjk };
 }
 
-if (process.argv[1] === new URL(import.meta.url).pathname) {
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
   console.log(JSON.stringify(measure(), null, 2));
 }

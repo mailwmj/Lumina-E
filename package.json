@@ -18,10 +18,12 @@
     "sync:version": "node scripts/sync-version.mjs",
     "release": "node scripts/release.mjs",
     "release:publish-update": "node scripts/publishUpdate.mjs",
+    "check:canvas-setup": "npm run check:setup --prefix canvas-agent --",
     "check:white-label": "node scripts/check-white-label.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --max-warnings=0",
     "test": "vitest run",
+    "verify:all": "npm run verify && npm run canvas-agent:test && vite build && npm run check:white-label -- dist && cargo test --locked --manifest-path src-tauri/Cargo.toml",
     "verify": "npm run typecheck && npm run lint && npm run test",
     "bench:canvas-drag": "node bench/canvas-drag/run.mjs"
   },

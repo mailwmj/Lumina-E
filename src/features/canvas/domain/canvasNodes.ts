@@ -135,6 +135,9 @@ export interface ImageGenerationRecord {
 }
 
 export interface ExportImageNodeData extends NodeImageData {
+  isGenerating?: boolean;
+  generationStartedAt?: number | null;
+  generationError?: string | null;
   generatedImageHasAlpha?: boolean;
   generationRecord?: ImageGenerationRecord;
   resultKind?: ExportImageNodeResultKind;

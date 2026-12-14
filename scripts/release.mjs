@@ -53,63 +53,25 @@ function bumpVersion(currentVersion, bumpType) {
   return `${parsed.major}.${parsed.minor}.${parsed.patch + 1}`;
 }
 
-function parseCliArgs(argv) {
-  const [versionArg, ...rest] = argv;
-  const options = {
-    versionArg,
-    notesFile: "",
-    shouldGenerateNotes: false,
-    rawNotesParts: [],
-  };
-
-  for (let index = 0; index < rest.length; index += 1) {
-    const arg = rest[index];
-    if (arg === "--notes-file") {
-      const filePath = rest[index + 1];
-      if (!filePath) {
-        fail("Missing file path after --notes-file");
-      }
-      options.notesFile = filePath;
-      index += 1;
-      continue;
-    }
-    if (arg === "--generate-notes") {
-      options.shouldGenerateNotes = true;
-      continue;
-    }
-    options.rawNotesParts.push(arg);
+function committedReleaseNotes(tag, args) {
+  const file = `docs/releases/${tag}.md`;
+  if (args.length && (args.length !== 2 || args[0] !== "--notes-file" ||
+      path.resolve(args[1]) !== path.resolve(file))) {
+    fail(`Use the versioned release notes: --notes-file ${file}`);
   }
-
-  return options;
-}
-
-function readNotesFile(notesFile) {
-  if (!notesFile) {
-    return "";
+  let notes;
+  try {
+    notes = execFileSync("git", ["show", `HEAD:${file}`], { encoding: "utf8", stdio: "pipe" });
+  } catch {
+    fail(`Commit ${file} before releasing ${tag}.`);
   }
-
-  const resolvedPath = path.resolve(repoRoot, notesFile);
-  if (!fs.existsSync(resolvedPath)) {
-    fail(`Release notes file does not exist: ${notesFile}`);
-  }
-  const notes = fs.readFileSync(resolvedPath, "utf8").trim();
   const problems = releaseNotesProblems(notes);
-  if (problems.length > 0) {
-    fail(`Release notes ${notesFile} are malformed:\n${problems.join("\n")}`);
-  }
-  return notes;
+  if (problems.length) fail(`${file}: ${problems.join("\n")}`);
+  return notes.trim();
 }
 
 function writeTempNotesFile(filePath, notes) {
   fs.writeFileSync(filePath, `${notes.trim()}\n`, "utf8");
-}
-
-function getPreviousTag() {
-  try {
-    return run("git describe --tags --abbrev=0");
-  } catch {
-    return "";
-  }
 }
 
 function getReleaseVersions() {
@@ -137,106 +99,12 @@ function getReleaseVersions() {
   return [...localTags, ...remoteTags];
 }
 
-function listCommitSubjects(previousTag) {
-  const range = previousTag ? `${previousTag}..HEAD` : "HEAD";
-  const output = run(`git log --format=%s ${range}`);
-  if (!output) {
-    return [];
-  }
-  return output
-    .split(/\r?\n/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .filter((item) => !/^chore\(release\):\s*v\d+\.\d+\.\d+$/i.test(item))
-    .filter((item) => !/^chore\(release\):\s*发布 v\d+\.\d+\.\d+$/i.test(item))
-    .filter((item) => !/^release:\s*v\d+\.\d+\.\d+$/i.test(item))
-    .filter((item) => !/^发布:\s*v\d+\.\d+\.\d+$/i.test(item));
-}
-
-function classifyCommit(subject) {
-  if (subject.startsWith("新增")) {
-    return "新增";
-  }
-  if (subject.startsWith("修复")) {
-    return "修复";
-  }
-  if (subject.startsWith("优化") || subject.startsWith("完善")) {
-    return "优化";
-  }
-  return "其他";
-}
-
-function buildGeneratedReleaseNotes(tag) {
-  const previousTag = getPreviousTag();
-  const commitSubjects = listCommitSubjects(previousTag);
-  if (commitSubjects.length === 0) {
-    return `# ${tag}\n\n- 本次版本主要为常规发布整理。`;
-  }
-
-  const sections = new Map([
-    ["新增", []],
-    ["优化", []],
-    ["修复", []],
-    ["其他", []],
-  ]);
-
-  for (const subject of commitSubjects) {
-    sections.get(classifyCommit(subject)).push(subject);
-  }
-
-  const lines = [`# ${tag}`, ""];
-  if (previousTag) {
-    lines.push(`基于 ${previousTag} 之后的 ${commitSubjects.length} 个提交整理。`, "");
-  }
-
-  for (const [sectionName, subjects] of sections) {
-    if (subjects.length === 0) {
-      continue;
-    }
-    lines.push(`## ${sectionName}`, "");
-    for (const subject of subjects) {
-      lines.push(`- ${subject}`);
-    }
-    lines.push("");
-  }
-
-  lines.push("## 完整提交", "");
-  for (const subject of commitSubjects) {
-    lines.push(`- ${subject}`);
-  }
-  lines.push("");
-
-  return lines.join("\n").trim();
-}
-
-function buildReleaseNotes({ rawNotes, notesFile, shouldGenerateNotes, tag }) {
-  const fileNotes = readNotesFile(notesFile);
-  if (fileNotes) {
-    return fileNotes;
-  }
-
-  const trimmed = rawNotes.trim();
-  if (trimmed) {
-    return trimmed;
-  }
-
-  if (shouldGenerateNotes) {
-    return buildGeneratedReleaseNotes(tag);
-  }
-
-  return buildGeneratedReleaseNotes(tag);
-}
-
 const repoRoot = resolveRepoRoot();
 process.chdir(repoRoot);
 
-const args = process.argv.slice(2);
-const { versionArg, notesFile, shouldGenerateNotes, rawNotesParts } = parseCliArgs(args);
-
+const [versionArg, ...args] = process.argv.slice(2);
 if (!versionArg) {
-  fail(
-    "Usage: npm run release -- <patch|minor|major|x.y.z> [release notes] [--notes-file docs/releases/v0.1.12.md] [--generate-notes]\nExample: npm run release -- patch --notes-file docs/releases/v0.1.12.md",
-  );
+  fail("Usage: npm run release -- <patch|minor|major|x.y.z> [--notes-file docs/releases/vX.Y.Z.md]");
 }
 
 const status = run("git status --porcelain");
@@ -268,8 +136,7 @@ if (!branch || branch === "HEAD") {
 }
 
 const tag = `v${nextVersion}`;
-const rawNotes = rawNotesParts.join(" ");
-const notes = buildReleaseNotes({ rawNotes, notesFile, shouldGenerateNotes, tag });
+const notes = committedReleaseNotes(tag, args);
 const tempNotesFile = path.join(repoRoot, ".release-notes.tmp.md");
 
 runStreaming(process.execPath, ["scripts/sync-version.mjs", nextVersion]);
@@ -292,4 +159,5 @@ try {
 runStreaming("git", ["push", "--atomic", "origin", branch, tag]);
 
 console.log(`Release triggered: ${tag}`);
-console.log("GitHub Actions will build artifacts and publish the Release automatically.");
+console.log(`After build.yml succeeds: npm run release:publish-update -- ${tag}`);
+console.log(`If the tag did not start a build: gh workflow run build.yml --ref ${tag} -f release_tag=${tag} -F release_notes=@docs/releases/${tag}.md`);

@@ -365,7 +365,7 @@ function validateNodeDataPatch(
     throw new CanvasChangeSetError('INVALID_NODE_DATA', 'Node data must be an object.');
   }
   const access = getNodeAgentAccess(nodeType);
-  const writableFields = new Set(access.writableFields);
+  const writableFields = new Set<string>(access.writableFields);
   const normalizedData: Record<string, unknown> = {};
   for (const [field, value] of Object.entries(data)) {
     if (!writableFields.has(field)) {

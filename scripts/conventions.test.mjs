@@ -56,7 +56,9 @@ describe('repository conventions', () => {
 
   it('rejects malformed release notes', () => {
     expect(releaseNotesProblems('# v1.0.0\n\n## 新增\n- a')).toHaveLength(1);
-    expect(releaseNotesProblems('- a')).toHaveLength(1);
+    for (const invalid of ['- a', '', '## 新增', '## 其他\n- a', '## 修复\ntext', '## 优化\n-  ', '## 新增\n## 修复\n- item']) {
+      expect(releaseNotesProblems(invalid)).not.toEqual([]);
+    }
     expect(releaseNotesProblems('## 修复\n- a\n### detail')).toHaveLength(1);
     expect(releaseNotesProblems('## 新增\n- a\n\n## 修复\n- b')).toEqual([]);
   });

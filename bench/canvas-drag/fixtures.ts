@@ -1,5 +1,3 @@
-// Bench-only fixture builder. Seeds the real canvas store with the two
-// measurement fixtures from docs/plans/2026-12-07-canvas-drag-perf.md.
 // Model ids are placeholders; nothing here is shipped in the production bundle.
 import { canvasNodeFactory } from '@/features/canvas/application/canvasServices';
 import {

@@ -1,7 +1,6 @@
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
-// Files that predate a rule. Remove entries when touching the code; never add to them.
 const LEGACY_LUCIDE_IMPORTS = [
   'src/components/beui/agents/agent-activity/activity-row.tsx',
   'src/components/beui/agents/agent-activity/index.tsx',
@@ -53,11 +52,12 @@ const AGENT = {
   message: 'Canvas must not depend on the built-in Agent: emit canvasEventBus events or read application/agentCanvasIndex.',
 };
 
-const restrict = ({ lucide = true, commands = false, agent = false }) => ({
-  'no-restricted-imports': ['error', {
-    paths: lucide ? [LUCIDE] : [],
-    patterns: [...(commands ? [COMMANDS] : []), ...(agent ? [AGENT] : [])],
-  }],
+const EXTERNAL_BRIDGE = {
+  regex: '(^|/)canvas-agent/infrastructure/',
+  message: 'Use the in-process canvas application services.',
+};
+const restrict = (paths, patterns) => ({
+  'no-restricted-imports': ['error', { paths: [...paths, '@tauri-apps/plugin-http'], patterns }],
 });
 
 // Language toggles are the only places allowed to branch on the UI language.
@@ -95,18 +95,33 @@ export default [
     files: ['src/lib/logger/transport.ts'],
     rules: { 'no-console': 'off' },
   },
-  { files: ['src/**/*.{ts,tsx}'], ignores: notTests, rules: restrict({}) },
-  { files: ['src/components/**/*.{ts,tsx}', 'src/features/*/ui/**/*.{ts,tsx}', 'src/features/*/nodes/**/*.{ts,tsx}'], ignores: notTests, rules: restrict({ commands: true }) },
-  { files: ['src/features/canvas/**/*.{ts,tsx}'], ignores: notTests, rules: restrict({ agent: true }) },
-  { files: ['src/features/canvas/ui/**/*.{ts,tsx}', 'src/features/canvas/nodes/**/*.{ts,tsx}'], ignores: notTests, rules: restrict({ commands: true, agent: true }) },
+  {
+    files: ['src/features/agent/**/*.{ts,tsx}'],
+    ignores: notTests,
+    rules: {
+      'no-restricted-globals': ['error', {
+        globals: ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource'],
+        checkGlobalObject: true,
+      }],
+    },
+  },
+  { files: ['src/**/*.{ts,tsx}'], ignores: notTests, rules: restrict([LUCIDE], []) },
+  { files: ['src/components/**/*.{ts,tsx}', 'src/features/*/ui/**/*.{ts,tsx}', 'src/features/*/nodes/**/*.{ts,tsx}'], ignores: notTests, rules: restrict([LUCIDE], [COMMANDS]) },
+  { files: ['src/features/agent/**/*.{ts,tsx}'], ignores: notTests, rules: restrict([LUCIDE], [EXTERNAL_BRIDGE]) },
+  { files: ['src/features/agent/{ui,nodes}/**/*.{ts,tsx}'], ignores: notTests, rules: restrict([LUCIDE], [COMMANDS, EXTERNAL_BRIDGE]) },
+  { files: ['src/features/canvas/**/*.{ts,tsx}'], ignores: notTests, rules: restrict([LUCIDE], [AGENT]) },
+  { files: ['src/features/canvas/ui/**/*.{ts,tsx}', 'src/features/canvas/nodes/**/*.{ts,tsx}'], ignores: notTests, rules: restrict([LUCIDE], [COMMANDS, AGENT]) },
   { files: ['src/**/*.{ts,tsx}'], ignores: [...notTests, ...LANGUAGE_SWITCHERS, 'src/i18n/**'], rules: NO_LOCALE_BRANCHING },
   ...legacyFiles.map((file) => ({
     files: [file],
-    rules: restrict({
-      lucide: !LEGACY_LUCIDE_IMPORTS.includes(file),
-      commands: UI_LAYER.test(file) && !LEGACY_UI_TO_COMMANDS.includes(file),
-      agent: CANVAS.test(file),
-    }),
+    rules: restrict(
+      LEGACY_LUCIDE_IMPORTS.includes(file) ? [] : [LUCIDE],
+      [
+        ...(UI_LAYER.test(file) && !LEGACY_UI_TO_COMMANDS.includes(file) ? [COMMANDS] : []),
+        ...(CANVAS.test(file) ? [AGENT] : []),
+        ...(file.startsWith('src/features/agent/') ? [EXTERNAL_BRIDGE] : []),
+      ],
+    ),
   })),
   {
     ignores: ['dist/**', 'node_modules/**', 'src-tauri/target/**', 'src/lib/logger/__tests__/**', 'canvas-agent/**', 'designs/**', 'reference/**', 'tmp/**', '.reports/**'],

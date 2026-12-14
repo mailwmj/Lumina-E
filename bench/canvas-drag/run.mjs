@@ -166,6 +166,7 @@ function resolveChromium() {
     }
   }
   candidates.push(
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/usr/bin/google-chrome',
     '/usr/bin/google-chrome-stable',
     '/usr/bin/chromium',

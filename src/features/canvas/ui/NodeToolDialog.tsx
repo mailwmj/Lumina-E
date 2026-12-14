@@ -36,7 +36,6 @@ export function NodeToolDialog() {
   const nodes = useCanvasStore((state) => state.nodes);
   const addDerivedExportNode = useCanvasStore((state) => state.addDerivedExportNode);
   const addStoryboardSplitNode = useCanvasStore((state) => state.addStoryboardSplitNode);
-  const addEdge = useCanvasStore((state) => state.addEdge);
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -217,16 +216,13 @@ export function NodeToolDialog() {
       });
 
       if (result.storyboardFrames && result.rows && result.cols) {
-        const createdNodeId = addStoryboardSplitNode(
+        addStoryboardSplitNode(
           sourceNode.id,
           result.rows,
           result.cols,
           result.storyboardFrames,
           result.frameAspectRatio
         );
-        if (createdNodeId) {
-          addEdge(sourceNode.id, createdNodeId);
-        }
       } else if (result.outputImageUrl) {
         const projectId = useProjectStore.getState().getCurrentProject()?.id;
         const prepared = await prepareNodeImage(
@@ -234,7 +230,7 @@ export function NodeToolDialog() {
           CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
           projectId
         );
-        const createdNodeId = addDerivedExportNode(
+        addDerivedExportNode(
           sourceNode.id,
           prepared.imageUrl,
           prepared.aspectRatio,
@@ -247,9 +243,6 @@ export function NodeToolDialog() {
             sizeStrategy: 'autoMinEdge',
           }
         );
-        if (createdNodeId) {
-          addEdge(sourceNode.id, createdNodeId);
-        }
       }
 
       closeDialog();
@@ -266,7 +259,6 @@ export function NodeToolDialog() {
     options,
     addStoryboardSplitNode,
     addDerivedExportNode,
-    addEdge,
     closeDialog,
     resolveResultNodeTitle,
     t,

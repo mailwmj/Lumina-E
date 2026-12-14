@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: '20'
@@ -19,6 +21,26 @@ jobs:
             canvas-agent/package-lock.json
       - run: npm ci && npm ci --prefix canvas-agent
       - run: npm run verify
+        env:
+          CONVENTIONS_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
       - run: npm run canvas-agent:test
       - run: npx vite build
       - run: npm run check:white-label -- dist
+
+  rust:
+    runs-on: macos-latest
+    env:
+      CARGO_BUILD_JOBS: 6
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: cargo test --locked
+        working-directory: src-tauri

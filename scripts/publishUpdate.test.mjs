@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -35,7 +36,7 @@ describe('publishUpdate', () => {
   let calls;
 
   beforeEach(() => {
-    downloadDir = fs.mkdtempSync(fileURLToPath(new URL('../.g2a-publish-test-', import.meta.url)));
+    downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-publish-test-'));
     manifest = manifestFixture();
     calls = [];
   });

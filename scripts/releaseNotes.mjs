@@ -1,10 +1,25 @@
-/** Release notes: only `## <group>` headings and list items; no `# vX.Y.Z` title. Returns problems found. */
 export function releaseNotesProblems(notes) {
   const problems = [];
-  notes.split('\n').forEach((line, index) => {
-    const heading = /^(#+)\s/.exec(line);
-    if (heading && heading[1] !== '##') problems.push(`line ${index + 1}: only "## " headings are allowed`);
+  let heading = 0;
+  let hasItems = false;
+  function finishGroup() {
+    if (heading && !hasItems) problems.push(`line ${heading}: empty group`);
+  }
+  notes.split(/\r?\n/).forEach((line, index) => {
+    if (!line.trim()) return;
+    if (/^## (新增|优化|修复)\s*$/.test(line)) {
+      finishGroup();
+      heading = index + 1;
+      hasItems = false;
+      return;
+    }
+    if (heading && /^-\s+\S/.test(line)) {
+      hasItems = true;
+      return;
+    }
+    problems.push(`line ${index + 1}: expected ## 新增 / ## 优化 / ## 修复 or a list item under a group`);
   });
-  if (!/^##\s/m.test(notes)) problems.push('missing a "## " group heading (e.g. ## 新增 / ## 优化 / ## 修复)');
+  finishGroup();
+  if (!heading && !problems.length) problems.push('missing release notes');
   return problems;
 }

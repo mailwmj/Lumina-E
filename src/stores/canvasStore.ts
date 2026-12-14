@@ -433,6 +433,72 @@ function createInputEdgeData(
   };
 }
 
+function planEdge(
+  state: Pick<CanvasState, 'nodes' | 'edges'>,
+  source: string,
+  target: string,
+  options: Parameters<CanvasState['addEdge']>[2],
+): CanvasEdge | null {
+  const sourceNode = state.nodes.find((n) => n.id === source);
+  const targetNode = state.nodes.find((n) => n.id === target);
+  if (!sourceNode || !targetNode) {
+    return null;
+  }
+  if (!nodeHasSourceHandle(sourceNode.type) || !nodeHasTargetHandle(targetNode.type)) {
+    return null;
+  }
+
+  const sourceHandle = normalizeHandleId(options?.sourceHandle) ?? 'source';
+  const targetHandle = normalizeHandleId(options?.targetHandle) ?? 'target';
+  const connection: Connection = {
+    source,
+    target,
+    sourceHandle,
+    targetHandle,
+  };
+  if (!isCanvasProgrammaticConnectionValid(connection, state.nodes, state.edges)) {
+    return null;
+  }
+
+  const baseEdgeId = `e-${source}-${target}`;
+  let edgeId = baseEdgeId;
+  if (state.edges.some((edge) => edge.id === edgeId)) {
+    edgeId = `${baseEdgeId}-${targetHandle}`;
+    let suffix = 2;
+    while (state.edges.some((edge) => edge.id === edgeId)) {
+      edgeId = `${baseEdgeId}-${targetHandle}-${suffix}`;
+      suffix += 1;
+    }
+  }
+
+  return {
+    id: edgeId,
+    source,
+    target,
+    sourceHandle,
+    targetHandle,
+    type: 'disconnectableEdge',
+    data: createInputEdgeData(sourceNode, target, state.edges, targetNode, options?.data),
+  };
+}
+
+function withDerivedOutput(state: CanvasState, source: string, node: CanvasNode) {
+  const nodes = [...state.nodes, node];
+  const edge = planEdge({ nodes, edges: state.edges }, source, node.id, undefined);
+  if (!edge) return null;
+  return {
+    nodes,
+    edges: [...state.edges, edge],
+    selectedNodeId: node.id,
+    activeToolDialog: null,
+    history: {
+      past: pushSnapshot(state.history.past, createSnapshot(state.nodes, state.edges)),
+      future: [],
+    },
+    dragHistorySnapshot: null,
+  };
+}
+
 function normalizeNodes(rawNodes: CanvasNode[]): CanvasNode[] {
   return rawNodes
     .map((node) => {
@@ -1205,58 +1271,8 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   addEdge: (source, target, options) => {
     const state = get();
-    // Check if both nodes exist
-    const sourceNode = state.nodes.find((n) => n.id === source);
-    const targetNode = state.nodes.find((n) => n.id === target);
-    if (!sourceNode || !targetNode) {
-      return null;
-    }
-    if (!nodeHasSourceHandle(sourceNode.type) || !nodeHasTargetHandle(targetNode.type)) {
-      return null;
-    }
-
-    const sourceHandle = normalizeHandleId(options?.sourceHandle) ?? 'source';
-    const targetHandle = normalizeHandleId(options?.targetHandle) ?? 'target';
-    const connection: Connection = {
-      source,
-      target,
-      sourceHandle,
-      targetHandle,
-    };
-    if (!isCanvasProgrammaticConnectionValid(connection, state.nodes, state.edges)) {
-      return null;
-    }
-
-    // Dedupe by the full connection: one source may feed two handles of the same
-    // target (e.g. first/last frame video nodes).
-    const existingEdge = state.edges.find((edge) => edge.source === source
-      && edge.target === target
-      && (edge.sourceHandle ?? 'source') === sourceHandle
-      && (edge.targetHandle ?? 'target') === targetHandle);
-    if (existingEdge) {
-      return existingEdge.id;
-    }
-
-    const baseEdgeId = `e-${source}-${target}`;
-    let edgeId = baseEdgeId;
-    if (state.edges.some((edge) => edge.id === edgeId)) {
-      edgeId = `${baseEdgeId}-${targetHandle}`;
-      let suffix = 2;
-      while (state.edges.some((edge) => edge.id === edgeId)) {
-        edgeId = `${baseEdgeId}-${targetHandle}-${suffix}`;
-        suffix += 1;
-      }
-    }
-
-    const newEdge: CanvasEdge = {
-      id: edgeId,
-      source,
-      target,
-      sourceHandle,
-      targetHandle,
-      type: 'disconnectableEdge',
-      data: createInputEdgeData(sourceNode, target, state.edges, targetNode, options?.data),
-    };
+    const newEdge = planEdge(state, source, target, options);
+    if (!newEdge) return null;
 
     if (options?.recordHistory) {
       set({
@@ -1273,7 +1289,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       });
     }
 
-    return edgeId;
+    return newEdge.id;
   },
 
   updateEdgesData: (updates) => {
@@ -1761,17 +1777,9 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       height: derivedSize.height,
     };
 
-    set({
-      nodes: [...state.nodes, node],
-      selectedNodeId: node.id,
-      activeToolDialog: null,
-      history: {
-        past: pushSnapshot(state.history.past, createSnapshot(state.nodes, state.edges)),
-        future: [],
-      },
-      dragHistorySnapshot: null,
-    });
-
+    const next = withDerivedOutput(state, sourceNodeId, node);
+    if (!next) return null;
+    set(next);
     return node.id;
   },
 
@@ -1792,17 +1800,9 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       exportOptions: createDefaultStoryboardExportOptions(),
     });
 
-    set({
-      nodes: [...state.nodes, node],
-      selectedNodeId: node.id,
-      activeToolDialog: null,
-      history: {
-        past: pushSnapshot(state.history.past, createSnapshot(state.nodes, state.edges)),
-        future: [],
-      },
-      dragHistorySnapshot: null,
-    });
-
+    const next = withDerivedOutput(state, sourceNodeId, node);
+    if (!next) return null;
+    set(next);
     return node.id;
   },
 
