@@ -8,11 +8,12 @@ import {
   CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
   prepareNodeImage,
 } from '@/features/canvas/application/imageData';
+import { resolveCanvasNodeRects } from '@/features/canvas/application/imageResultPlacement';
 import { resolveFittedImageNodeSize } from '@/features/canvas/application/imageNodeSizing';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useProjectStore } from '@/stores/projectStore';
 import type { CanvasAgentImportImageInput } from '@/features/canvas-agent/domain/types';
-import { resolveCanvasAgentColumnLayout } from './canvasAgentLayout';
+import { resolveAgentColumnOrigin, resolveCanvasAgentColumnLayout } from './canvasAgentLayout';
 
 interface ImportCanvasAgentImagesInput {
   projectId: string;
@@ -36,6 +37,7 @@ export async function importCanvasAgentImages({
   position,
   assertCurrent,
 }: ImportCanvasAgentImagesInput): Promise<ImportCanvasAgentImagesResult> {
+  if (!images.length) throw new Error('At least one image is required.');
   const duplicateClientId = findDuplicate(images.map((image) => image.clientId));
   if (duplicateClientId) {
     throw new Error(`Duplicate imported image clientId: ${duplicateClientId}`);
@@ -64,6 +66,11 @@ export async function importCanvasAgentImages({
       { minWidth: EXPORT_RESULT_NODE_MIN_WIDTH, minHeight: EXPORT_RESULT_NODE_MIN_HEIGHT }
     ),
   }));
+  const anchor = position ?? resolveAgentColumnOrigin(
+    [...resolveCanvasNodeRects(canvas.nodes, canvas.edges).values()],
+    sizedImages.map(({ size }) => size),
+    canvas,
+  );
   const layout = resolveCanvasAgentColumnLayout(
     canvas.nodes,
     sizedImages.map(({ input, size }) => ({
@@ -72,7 +79,7 @@ export async function importCanvasAgentImages({
       height: size.height,
       nodeType: CANVAS_NODE_TYPES.upload,
     })),
-    position
+    anchor
   );
   const placementByClientId = new Map(layout.map((placement) => [placement.key, placement]));
   const nodeIds = canvas.addNodeBatch(sizedImages.map(({ input, prepared, size }) => {

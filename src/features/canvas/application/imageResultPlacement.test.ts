@@ -209,3 +209,29 @@ describe('image result placement', () => {
     ]);
   });
 });
+
+it('keeps results clear of a newly created, still unmeasured image generation node', () => {
+  const source = { id: 'gen', position: { x: 100, y: 200 }, type: CANVAS_NODE_TYPES.imageEdit, data: {} } as CanvasNode;
+  const [position] = resolveImageResultBatchPositions({
+    sourceNodeId: 'gen', nodes: [source], edges: [], resultSize: { width: 288, height: 288 }, resultCount: 1,
+  });
+  expect(position).toEqual({ x: 100 + 520 + IMAGE_RESULT_SOURCE_GAP, y: 200 + (232 - 288) / 2 });
+});
+
+it('includes both upstream text and reference images when estimating an unmeasured editor', () => {
+  const source = { id: 'gen', position: { x: 100, y: 200 }, type: CANVAS_NODE_TYPES.imageEdit, data: {} } as CanvasNode;
+  const [position] = resolveImageResultBatchPositions({
+    sourceNodeId: 'gen',
+    nodes: [
+      node('text', CANVAS_NODE_TYPES.textAnnotation, -500, 0, 220, 180),
+      node('ref', CANVAS_NODE_TYPES.upload, -500, 300, 220, 180),
+      source,
+    ],
+    edges: [
+      { source: 'text', target: 'gen', data: { valueType: 'text' } },
+      { source: 'ref', target: 'gen', data: { valueType: 'image' } },
+    ],
+    resultSize: { width: 288, height: 288 }, resultCount: 1,
+  });
+  expect(position).toEqual({ x: 100 + 520 + IMAGE_RESULT_SOURCE_GAP, y: 200 + (470 - 288) / 2 });
+});

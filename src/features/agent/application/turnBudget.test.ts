@@ -89,6 +89,17 @@ describe('turns across questions', () => {
   });
 });
 
+it('applies the latest explicit count in a proposal revision and keeps the same allowance', () => {
+  const revision = {
+    role: 'assistant', parts: [
+      { type: 'tool-generate_image', state: 'output-denied', approval: { approved: false, reason: '只做两张' } },
+      { type: 'tool-generate_image', state: 'approval-responded', approval: { approved: false, reason: '光线柔和些' } },
+    ],
+  };
+  expect(resolveTurnImageCount([user(3), revision])).toBe(2);
+  expect(resolveTurnBudget([user(3), assistantGenerated(1), revision], 4)).toEqual({ limit: 4, used: 1 });
+});
+
 describe('TurnBudgetCounter', () => {
   it('truncates a request to the remaining budget and refuses once exhausted', () => {
     const counter = new TurnBudgetCounter(4, 1);

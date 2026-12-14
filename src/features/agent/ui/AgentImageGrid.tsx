@@ -1,28 +1,21 @@
-import { Check, ChevronDown, Copy, CornerDownLeft } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { ImageGeneration, type ImageGenerationStatus } from '@/components/beui/agents/image-generation';
-import { EASE_OUT, SPRING_PRESS } from '@/components/beui/lib/ease';
-import { cn } from '@/components/beui/lib/utils';
-import { readAgentImageState } from '@/features/agent/application/agentImageState';
-import type { GenerateImageInput, GenerateImageOutput } from '@/features/agent/domain/agentTools';
-import type { AgentImageStatus } from '@/features/agent/domain/types';
 import { extractManagedError } from '@/commands/managed';
+import { ImageGeneration } from '@/components/beui/agents/image-generation';
+import { cn } from '@/components/beui/lib/utils';
+import { AlertTriangle, CenterFocus, Check, ChevronDown, Copy, LayoutGrid, Maximize2, Pencil, RotateCcw, Undo2 } from '@/components/ui/icons';
+import { readAgentImageState } from '@/features/agent/application/agentImageState';
+import type { AgentImageResult, GenerateImageInput, GenerateImageOutput } from '@/features/agent/domain/agentTools';
+import type { AgentImageState } from '@/features/agent/domain/types';
+import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
+import { isExportImageNode } from '@/features/canvas/domain/canvasNodes';
 import { showErrorDialog } from '@/features/canvas/application/errorDialog';
 import { ImageGenerationRunError } from '@/features/canvas/application/imageGenerationRun';
 import { retryImageGenerationResult } from '@/features/canvas/application/imageGenerationRetry';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { useCanvasStore } from '@/stores/canvasStore';
-import { nodeThumbnail } from './agentDraftRefs';
-
-const CARD_STATUS: Record<AgentImageStatus, ImageGenerationStatus> = {
-  generating: 'generating',
-  ready: 'complete',
-  failed: 'error',
-  missing: 'error',
-};
+import { nodeThumbnail, useAgentImageNodes } from './agentDraftRefs';
 
 const RETRY_ERROR_KEYS: Record<string, string> = {
   MODEL_REQUIRED: 'node.imageEdit.modelRequired',
@@ -38,34 +31,50 @@ interface GenerateImagePart {
   state: string;
   input?: Partial<GenerateImageInput>;
   output?: GenerateImageOutput;
+  stoppedWaiting?: boolean;
 }
 
 /** Cards read the result nodes' live state, so restarts, retries and manual edits show up here. */
-export function AgentImageGrid({ part, onLocate, onContinue }: {
+export function AgentImageGrid({ part, onLocate, onLocateGroup, onContinue, onReusePrompt }: {
   part: GenerateImagePart;
   onLocate: (nodeId: string) => void;
+  onLocateGroup: (nodeIds: string[]) => void;
   onContinue: (nodeId: string, index: number) => void;
+  onReusePrompt: (prompt: string, referenceNodeIds: readonly string[]) => void;
 }) {
   const { t } = useTranslation();
-  const nodes = useCanvasStore((state) => state.nodes);
-  const [promptOpen, setPromptOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const openImageViewer = useCanvasStore((state) => state.openImageViewer);
   const output = part.output;
-  const prompt = part.input?.prompt ?? '';
+  const nodes = useAgentImageNodes(output?.status === 'completed' ? output.results : []);
+  const prompt = part.input?.prompt;
+  const promptActions = prompt ? (
+    <ImagePrompt prompt={prompt} onReuse={() => onReusePrompt(prompt, part.input?.referenceNodeIds ?? [])} />
+  ) : null;
 
   if (output && output.status !== 'completed') {
     const managedOutputError = output.status === 'failed' ? extractManagedError(output.error) : null;
     const message = output.status === 'failed'
       ? (managedOutputError ? getManagedErrorMessage(t, managedOutputError) : output.error)
       : t(output.code === 'no_image_model' ? 'agent.image.noImageModel' : 'agent.image.refused');
-    return <p className="text-xs text-muted-foreground">{message}</p>;
+    return (
+      <div className="space-y-2">
+        <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{message}</p>
+        {promptActions}
+      </div>
+    );
   }
 
   const placeholders = Math.max(1, part.input?.count ?? 1);
   const cards = output
     ? output.results.map((result) => readAgentImageState(nodes, result.nodeId))
     : Array.from({ length: placeholders }, (_, index) => ({ nodeId: `pending-${index}`, status: 'generating' as const, error: undefined }));
-  const single = cards.length === 1;
+  const groupIds = output ? cards.filter((card) => card.status !== 'missing').map((card) => card.nodeId) : [];
+  const images = cards.flatMap(({ status, nodeId }) => {
+    if (status !== 'ready') return [];
+    const node = nodes.find((candidate) => candidate.id === nodeId);
+    if (!isExportImageNode(node) || !node.data.imageUrl) return [];
+    return [{ node, item: { nodeId, url: resolveImageDisplayUrl(node.data.imageUrl) } }];
+  });
 
   const retry = async (nodeId: string) => {
     try {
@@ -83,85 +92,160 @@ export function AgentImageGrid({ part, onLocate, onContinue }: {
         void showErrorDialog(message, t('common.error'));
         return;
       }
-      void showErrorDialog(t('node.imageNode.retryUnavailable'), t('common.error'));
+      throw failure;
     }
   };
 
   return (
     <div className="w-full min-w-0 space-y-2">
-      <div className={cn('grid gap-2', single ? 'max-w-[300px] grid-cols-1' : 'grid-cols-2')}>
+      {cards.length > 1 && groupIds.length > 0 ? (
+        <div className="flex items-center justify-between text-xs">
+          <span className="tabular-nums text-muted-foreground">
+            {t('agent.image.groupProgress', { ready: images.length, total: cards.length })}
+          </span>
+          <button type="button" onClick={() => onLocateGroup(groupIds)}
+            className="flex items-center gap-1 rounded-md px-2 py-1 font-medium text-foreground hover:bg-muted">
+            <LayoutGrid className="size-3.5" />
+            {t('agent.image.locateGroup')}
+          </button>
+        </div>
+      ) : null}
+      <div className={cn('grid gap-2', cards.length === 1 ? 'grid-cols-1' : 'grid-cols-2')}>
         {cards.map((card, index) => {
-          const thumbnail = card.status === 'ready' ? nodeThumbnail(nodes.find((node) => node.id === card.nodeId)) : null;
-          const statusText = card.status === 'failed' ? card.error ?? t('agent.image.failed') : t(`agent.image.${card.status}`);
+          const image = images.find(({ node }) => node.id === card.nodeId);
+          const number = { index: index + 1 };
+          const aspectRatio = (image?.node.data.aspectRatio || part.input?.aspectRatio || '1:1').replace(':', ' / ');
           return (
-            <div key={card.nodeId} className="group relative min-w-0">
-              <div
-                onClick={() => card.status === 'ready' && onLocate(card.nodeId)}
-                className={cn('rounded-xl', card.status === 'ready' && 'cursor-pointer')}
-              >
-                <ImageGeneration
-                  status={CARD_STATUS[card.status]}
-                  aspectRatio={(part.input?.aspectRatio ?? '1:1').replace(':', ' / ')}
-                  size="fluid"
-                  resolution=""
-                  statusText={statusText}
-                  retryLabel={t('agent.image.retry')}
-                  onRetry={card.status === 'failed' ? () => void retry(card.nodeId) : undefined}
-                >
-                  {thumbnail ? <img src={thumbnail} alt="" className="size-full object-cover" /> : null}
-                </ImageGeneration>
-              </div>
-              {!single ? (
-                <span className="pointer-events-none absolute left-2 top-2 z-10 grid size-5 place-items-center rounded-full bg-background/80 text-[11px] font-medium tabular-nums text-foreground">
-                  {index + 1}
-                </span>
-              ) : null}
-              {card.status === 'ready' ? (
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.94 }}
-                  transition={SPRING_PRESS}
-                  onClick={() => onContinue(card.nodeId, index)}
-                  className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-full bg-background/90 px-2 py-1 text-[11px] font-medium text-foreground opacity-0 shadow-sm transition-opacity hover:bg-background focus-visible:opacity-100 group-hover:opacity-100"
-                >
-                  <CornerDownLeft className="size-3" />
-                  {t('agent.image.continue')}
-                </motion.button>
-              ) : null}
+            <div key={card.nodeId} className="relative min-w-0">
+              {image ? (
+                <>
+                  <button
+                    type="button"
+                    aria-label={t('agent.image.preview', number)}
+                    onClick={() => openImageViewer(image.item.url, images.map(({ item }) => item), card.nodeId)}
+                    style={{ aspectRatio }}
+                    className="group relative block max-h-[440px] w-full cursor-zoom-in overflow-hidden rounded-xl bg-muted"
+                  >
+                    <img src={nodeThumbnail(image.node)!} alt="" className="size-full object-contain" />
+                    <span className="absolute bottom-2 right-2 rounded-md bg-black/55 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                      <Maximize2 className="size-3.5" />
+                    </span>
+                  </button>
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-0.5 text-xs">
+                    <button type="button" aria-label={t('agent.image.locateResult', number)} onClick={() => onLocate(card.nodeId)}
+                      className="flex items-center gap-1 rounded-md px-1 py-1.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+                      <CenterFocus className="size-3.5" />
+                      {t('agent.image.locate')}
+                    </button>
+                    <button type="button" aria-label={t('agent.image.editResult', number)} onClick={() => onContinue(card.nodeId, index)}
+                      className="flex items-center gap-1 rounded-md px-1 py-1.5 font-medium text-foreground hover:bg-muted">
+                      <Pencil className="size-3.5" />
+                      {t('agent.image.continue')}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <ImagePlaceholder
+                  card={card}
+                  resultStatus={part.stoppedWaiting ? 'stopped_waiting' : output?.results[index].status}
+                  aspectRatio={aspectRatio}
+                  onRetry={() => void retry(card.nodeId)}
+                />
+              )}
+              <span aria-hidden="true" className="pointer-events-none absolute left-2 top-2 rounded-md bg-black/60 px-1.5 py-0.5 text-xs font-medium tabular-nums text-white">
+                {index + 1}
+              </span>
             </div>
           );
         })}
       </div>
-      {prompt ? (
-        <button
-          type="button"
-          onClick={() => setPromptOpen((value) => !value)}
-          className="flex w-full items-start gap-1 text-left text-xs leading-5 text-muted-foreground hover:text-foreground"
-        >
-          <span className={cn('min-w-0 flex-1', !promptOpen && 'truncate')}>{prompt}</span>
-          <motion.span animate={{ rotate: promptOpen ? 180 : 0 }} transition={SPRING_PRESS} className="mt-0.5 shrink-0">
-            <ChevronDown className="size-3.5" />
-          </motion.span>
-        </button>
-      ) : null}
-      <AnimatePresence initial={false}>
-        {promptOpen ? (
-          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2, ease: EASE_OUT }}>
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard?.writeText(prompt);
-                setCopied(true);
-                window.setTimeout(() => setCopied(false), 1200);
-              }}
-              className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-              {copied ? t('agent.image.copied') : t('agent.image.copyPrompt')}
+      {promptActions}
+    </div>
+  );
+}
+
+function ImagePlaceholder({ card, resultStatus, aspectRatio, onRetry }: {
+  card: AgentImageState;
+  resultStatus: AgentImageResult['status'] | undefined;
+  aspectRatio: string;
+  onRetry: () => void;
+}) {
+  const { t } = useTranslation();
+  const waitStatus = card.status === 'generating' ? resultStatus : null;
+  const statusText = waitStatus === 'stopped_waiting' ? t('agent.image.stoppedWaiting')
+    : waitStatus === 'timeout' ? t('agent.image.timeout') : t(`agent.image.${card.status}`);
+  return (
+    <div className="relative">
+      <ImageGeneration
+        status={card.status === 'generating' ? 'generating' : 'error'}
+        aspectRatio={aspectRatio}
+        size="fluid"
+        resolution=""
+        showStatus={false}
+        label={statusText}
+        className="[&_[role=img]]:max-h-[440px] [&_[role=img]]:min-h-32"
+      />
+      <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-2 pb-2 pt-7 text-center text-xs text-muted-foreground">
+        {card.status === 'failed' ? (
+          <>
+            <AlertTriangle className="size-4 shrink-0 text-destructive" />
+            <span className="overflow-y-auto [overflow-wrap:anywhere]">{card.error || t('agent.image.failed')}</span>
+            <button type="button" onClick={onRetry}
+              className="flex items-center gap-1 rounded-md bg-background px-2 py-1 font-medium text-foreground hover:shadow-sm">
+              <RotateCcw className="size-3" />
+              {t('agent.image.retry')}
             </button>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+          </>
+        ) : statusText}
+      </div>
+    </div>
+  );
+}
+
+function ImagePrompt({ prompt, onReuse }: { prompt: string; onReuse: () => void }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  const copy = async () => {
+    if (!navigator.clipboard) {
+      await showErrorDialog(t('generationRecord.copyFailed'), t('common.error'));
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopied(true);
+    } catch (error) {
+      if (!(error instanceof DOMException)) throw error;
+      await showErrorDialog(t('generationRecord.copyFailed'), t('common.error'), error.message);
+    }
+  };
+
+  return (
+    <div className="text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-1">
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+          className="mr-auto flex items-center gap-1 rounded-md px-1 py-1.5 hover:bg-muted hover:text-foreground">
+          <ChevronDown className={cn('size-3.5 transition-transform', open && 'rotate-180')} />
+          {t('agent.image.prompt')}
+        </button>
+        <button type="button" onClick={() => void copy()}
+          className="flex items-center gap-1 rounded-md px-1 py-1.5 hover:bg-muted hover:text-foreground">
+          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+          {copied ? t('agent.image.copied') : t('agent.image.copyPrompt')}
+        </button>
+        <button type="button" onClick={onReuse}
+          className="flex items-center gap-1 rounded-md px-1 py-1.5 hover:bg-muted hover:text-foreground">
+          <Undo2 className="size-3" />
+          {t('agent.image.reusePrompt')}
+        </button>
+      </div>
+      {open ? <p className="mt-1 select-text whitespace-pre-wrap rounded-lg bg-muted p-2 leading-5 [overflow-wrap:anywhere]">{prompt}</p> : null}
     </div>
   );
 }

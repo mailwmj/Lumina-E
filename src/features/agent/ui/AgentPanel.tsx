@@ -13,7 +13,7 @@ import {
 import type { CanvasAgentUIMessage } from '@/features/agent/application/canvasAgent';
 import { useAgentUiStore } from '@/features/agent/stores/agentUiStore';
 import { disposeAgentChat, ensureAgentChat, getLoadedAgentChat } from './agentChatRegistry';
-import { readImageFiles } from './agentDraftRefs';
+import { addDraftFiles } from './agentDraftRefs';
 import { AgentConversation } from './AgentConversation';
 import { ThreadSwitcher } from './ThreadSwitcher';
 
@@ -21,7 +21,10 @@ function useActiveChat(projectId: string | null, threadId: string | null) {
   const [chat, setChat] = useState<Chat<CanvasAgentUIMessage> | undefined>(
     () => (threadId ? getLoadedAgentChat(threadId) : undefined),
   );
+  const [failedId, setFailedId] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    setFailedId(null);
     if (!projectId || !threadId) {
       setChat(undefined);
       return;
@@ -30,10 +33,16 @@ function useActiveChat(projectId: string | null, threadId: string | null) {
     setChat(getLoadedAgentChat(threadId));
     void ensureAgentChat(projectId, threadId).then((loaded) => {
       if (!cancelled) setChat(loaded);
+    }, () => {
+      if (!cancelled) setFailedId(threadId);
     });
     return () => { cancelled = true; };
-  }, [projectId, threadId]);
-  return chat?.id === threadId ? chat : undefined;
+  }, [projectId, threadId, attempt]);
+  return {
+    chat: chat?.id === threadId ? chat : undefined,
+    failed: !!threadId && failedId === threadId,
+    retry: () => setAttempt((previous) => previous + 1),
+  };
 }
 
 const ICON_BUTTON = 'rounded-lg p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground';
@@ -43,9 +52,9 @@ export function AgentPanel() {
   const projectId = useAgentUiStore((state) => state.projectId);
   const threads = useAgentUiStore((state) => state.threads);
   const activeThreadId = useAgentUiStore((state) => state.activeThreadId);
-  const { setPanelOpen, setActiveThreadId, addDraftRefs } = useAgentUiStore.getState();
+  const { setPanelOpen, setActiveThreadId } = useAgentUiStore.getState();
   const thread = threads.find((item) => item.id === activeThreadId);
-  const chat = useActiveChat(projectId, activeThreadId);
+  const { chat, failed, retry } = useActiveChat(projectId, activeThreadId);
   const [dragging, setDragging] = useState(false);
 
   const isFileDrag = (event: DragEvent) => event.dataTransfer.types.includes('Files');
@@ -62,11 +71,10 @@ export function AgentPanel() {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
       }}
       onDrop={(event) => {
-        if (!isFileDrag(event) || !activeThreadId) return;
+        if (!isFileDrag(event)) return;
         event.preventDefault();
         setDragging(false);
-        void readImageFiles(event.dataTransfer.files, t('agent.composer.pastedImage'))
-          .then((refs) => addDraftRefs(activeThreadId, refs));
+        if (activeThreadId) void addDraftFiles(activeThreadId, event.dataTransfer.files, null, t('agent.composer.pastedImage'));
       }}
     >
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-2">
@@ -93,6 +101,14 @@ export function AgentPanel() {
       </header>
 
       <div className="relative min-h-0 flex-1">
+        {failed && (
+          <div role="alert" className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+            {t('agent.panel.loadFailed')}
+            <button type="button" onClick={retry} className="rounded-lg border border-border px-3 py-1.5 hover:bg-muted">
+              {t('agent.panel.retry')}
+            </button>
+          </div>
+        )}
         <AnimatePresence mode="wait" initial={false}>
           {chat && thread ? (
             <motion.div

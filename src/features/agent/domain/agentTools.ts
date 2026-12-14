@@ -7,6 +7,12 @@ export const AGENT_MAX_REFERENCES = 6;
 export const AGENT_MAX_VIEWED_IMAGES = 4;
 
 export const generateImageInputSchema = z.object({
+  plan: z.object({
+    title: z.string().trim().min(1).max(80),
+    preserve: z.string().trim().min(1).max(240).optional(),
+    changes: z.string().trim().min(1).max(240),
+    style: z.string().trim().min(1).max(160).optional(),
+  }).optional().describe('Short summary of the prompt in the user’s language for review. For edits specify what stays and what changes.'),
   prompt: z.string().min(1).describe(
     'Full, self-contained image prompt. Refer to reference images as 图片1, 图片2 in the order of referenceNodeIds.'
   ),

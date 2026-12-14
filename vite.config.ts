@@ -9,6 +9,11 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(async () => ({
   plugins: [react()],
 
+  // Let the DOM test environment own localStorage, including on Node 26.
+  test: {
+    execArgv: ["--no-experimental-webstorage"],
+  },
+
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

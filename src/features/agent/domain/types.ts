@@ -6,6 +6,8 @@ export interface AgentRef {
 /** Metadata stored on user messages. Assistant messages carry none. */
 export interface AgentMessageMetadata {
   refs?: AgentRef[];
+  /** A change request with new attachments continues the proposal's turn. */
+  revisionOf?: string;
   /**
    * Image count the user explicitly asked for in this message ("出 4 张"), parsed on send.
    * The model never reports it, so it cannot inflate its own budget.
@@ -41,6 +43,7 @@ export interface AgentDraftRef {
 export interface AgentDraft {
   text: string;
   refs: AgentDraftRef[];
+  fileStatus?: 'reading' | 'failed';
 }
 
 export interface AgentNodeOrigin {

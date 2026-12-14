@@ -1,6 +1,6 @@
 import type { Chat } from '@ai-sdk/react';
 import { useChat } from '@ai-sdk/react';
-import { ArrowRight, Sparkles } from '@/components/ui/icons';
+import { ChevronDown, Pencil } from '@/components/ui/icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -14,19 +14,22 @@ import { pendingQuestionCallIds } from '@/features/agent/application/agentChatTr
 import type { CanvasAgentUIMessage } from '@/features/agent/application/canvasAgent';
 import { resolveTurnBudget, resolveTurnImageCount } from '@/features/agent/application/turnBudget';
 import { ASK_USER_ANSWERED_IN_CHAT } from '@/features/agent/domain/agentTools';
-import { collectAgentNodeIds } from '@/features/agent/application/referenceContext';
-import type { AgentDraftRef } from '@/features/agent/domain/types';
+import { AGENT_MAX_DRAFT_REFS, type AgentDraftRef } from '@/features/agent/domain/types';
 import { extractAgentManagedError } from '@/features/agent/infrastructure/agentModelFactory';
 import { useAgentSettingsStore } from '@/features/agent/stores/agentSettingsStore';
-import { useAgentUiStore } from '@/features/agent/stores/agentUiStore';
+import { getAgentDraft, useAgentUiStore } from '@/features/agent/stores/agentUiStore';
+import { canAddNodeToAgentChat } from '@/features/canvas/application/agentCanvasIndex';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
+import { listConfiguredImageModels, resolveImageModelResolution } from '@/features/canvas/models/availableModels';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { draftRefFromNode } from './agentDraftRefs';
 import { AgentComposer } from './AgentComposer';
 import { AgentMessageParts } from './AgentMessageParts';
-import { MessageRefChips } from './AgentRefChips';
+import { resolveReview, waitingForImageResult, type ReviewChoice } from './agentReview';
+import { AgentStarters } from './AgentStarters';
+import { MessageRefChips, MessageRefText } from './AgentRefChips';
 import { threadModelChoice } from './ModelPickers';
 import { useAgentCanvasCamera } from './useAgentCanvasCamera';
 
@@ -45,53 +48,23 @@ function useMessageFocus(threadId: string): string | null {
   return highlightId;
 }
 
-/** Frames result nodes on the canvas as they appear during this session (not on reload). */
-function useRevealNewResults(messages: CanvasAgentUIMessage[], reveal: (nodeIds: string[]) => void) {
-  const seen = useRef<Set<string> | null>(null);
-  useEffect(() => {
-    const ids = collectAgentNodeIds(messages);
-    if (!seen.current) {
-      seen.current = new Set(ids);
-      return;
-    }
-    const fresh = ids.filter((id) => !seen.current!.has(id));
-    fresh.forEach((id) => seen.current!.add(id));
-    if (fresh.length) reveal(fresh);
-  }, [messages, reveal]);
-}
-
-function EmptyState({ onPick }: { onPick: (text: string) => void }) {
-  const { t } = useTranslation();
-  const prompts = [t('agent.empty.prompt1'), t('agent.empty.prompt2'), t('agent.empty.prompt3')];
-  return (
-    <div className="ui-scrollbar flex h-full flex-col overflow-y-auto p-4">
-      <div className="mx-auto my-auto w-full max-w-sm">
-        <h2 className="mb-3 flex items-center gap-2 px-1 text-sm font-medium text-text-muted">
-          <Sparkles className="h-4 w-4 text-accent-ink" />
-          {t('agent.empty.suggestions')}
-        </h2>
-        <div className="flex flex-col gap-2">
-          {prompts.map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              onClick={() => onPick(prompt)}
-              className="group flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-3 text-left text-sm leading-normal text-foreground transition-colors hover:bg-muted"
-            >
-              {prompt}
-              <ArrowRight className="h-4 w-4 shrink-0 text-text-muted transition-transform group-hover:translate-x-1" />
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMessage>; thread: AgentThreadRecord }) {
   const { t } = useTranslation();
   const { messages, status, error, stop, addToolOutput, addToolApprovalResponse } = useChat({ chat });
-  const { reveal, locate } = useAgentCanvasCamera();
+  const textArea = useRef<HTMLTextAreaElement>(null);
+  const viewport = useRef<HTMLElement>(null);
+  const sending = useRef(false);
+  const [preparing, setPreparing] = useState(false);
+  const [following, setFollowing] = useState(true);
+  const [target, setTarget] = useState<ReviewChoice | null>(null);
+  const [reuse, setReuse] = useState<{ prompt: string; ids: readonly string[] } | null>(null);
+  const draftRefs = useAgentUiStore((state) => getAgentDraft(state, thread.id).refs);
+  const missingRef = useCanvasStore((state) => draftRefs.some((ref) => ref.nodeId !== null
+    && !state.nodes.some((node) => node.id === ref.nodeId && canAddNodeToAgentChat(node))));
+  const draftStarted = useAgentUiStore((state) => {
+    const draft = getAgentDraft(state, thread.id);
+    return !!(draft.text.trim() || draft.refs.length || draft.fileStatus === 'reading');
+  });
   const highlightId = useMessageFocus(thread.id);
   const [sendError, setSendError] = useState<string | null>(null);
   const managedModels = useManagedCatalogStore((state) => state.models);
@@ -101,56 +74,138 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
     () => (choice.llmModelId ? resolveTextModelSelection(managedModels, choice.llmModelId) : null),
     [choice.llmModelId, managedModels],
   );
+  const imageModel = useMemo(() => listConfiguredImageModels({ managedModels }).find(
+    (model) => model.id === choice.imageModelId,
+  ), [choice.imageModelId, managedModels]);
+  const resolution = imageModel ? resolveImageModelResolution(imageModel, choice.imageResolution).value : '';
   const vision = selectedTextModel?.supportsVision;
+  const chatAvailable = !!selectedTextModel?.supportsTools;
+  const lastMessage = messages[messages.length - 1];
   const busy = status === 'submitted' || status === 'streaming';
-  useRevealNewResults(messages, reveal);
+  const { locate, revealGroup } = useAgentCanvasCamera(thread.id, busy, messages);
+  const { proposal, pending, awaitingAnswer, needsTarget, newMessage, canReviseWithImages } = resolveReview(busy ? undefined : lastMessage, target);
+  const waitingForImages = busy && lastMessage?.parts.some(waitingForImageResult);
+  const focus = () => textArea.current?.focus({ preventScroll: true });
+  const chooseReview = (approvalId: string | null) => {
+    setTarget({ messageId: lastMessage.id, approvalId });
+    focus();
+  };
+  const insert = (text: string) => {
+    const store = useAgentUiStore.getState();
+    const current = getAgentDraft(store, thread.id).text;
+    if (text) store.setDraftText(thread.id, current ? `${current}\n${text}` : text);
+    setSendError(null);
+    focus();
+  };
+  const restore = (prompt: string, ids: readonly string[]) => {
+    const nodes = useCanvasStore.getState().nodes;
+    const refs = ids.flatMap((id) => {
+      const node = nodes.find(item => item.id === id);
+      return node ? draftRefFromNode(node) ?? [] : [];
+    });
+    setReuse(null);
+    if (refs.length !== ids.length) {
+      setSendError(t('agent.confirm.missingRef'));
+      return;
+    }
+    const store = useAgentUiStore.getState();
+    store.clearDraft(thread.id);
+    store.addDraftRefs(thread.id, refs);
+    if (pending.length) chooseReview(null);
+    insert(prompt);
+  };
+  const toLatest = () => {
+    const element = viewport.current;
+    if (element) element.scrollTop = element.scrollHeight;
+    setFollowing(true);
+  };
 
   const send = async (text: string, refs: AgentDraftRef[]): Promise<boolean> => {
+    if (sending.current || !chatAvailable || busy || needsTarget || missingRef) return false;
+    sending.current = true;
+    setPreparing(true);
     setSendError(null);
+    setReuse(null);
     try {
+      if (proposal && !refs.length) {
+        await addToolApprovalResponse({ id: proposal.approval.id, approved: false, reason: text });
+        setTarget(null);
+        toLatest();
+        return true;
+      }
+      if (proposal && !canReviseWithImages) {
+        setSendError(t('agent.confirm.multiRef'));
+        return false;
+      }
       const prepared = await prepareAgentMessage(thread.id, text, refs);
+      if (proposal) prepared.metadata.revisionOf = proposal.toolCallId;
       // A reply while questions are open answers them; closing the call this way does not resume on its own.
       for (const toolCallId of pendingQuestionCallIds(chat.messages)) {
         await addToolOutput({ tool: 'ask_user', toolCallId, output: ASK_USER_ANSWERED_IN_CHAT });
       }
       // Not awaited: sendMessage resolves when the reply ends, the draft should clear now.
-      void chat.sendMessage({ text: prepared.text, metadata: prepared.metadata });
+      void chat.sendMessage(prepared);
+      setTarget(null);
+      toLatest();
       return true;
     } catch (failure) {
       const managed = extractAgentManagedError(failure);
       setSendError(getManagedErrorMessage(t, managed));
       return false;
+    } finally {
+      sending.current = false;
+      setPreparing(false);
     }
   };
 
   const continueFrom = (nodeId: string, index: number) => {
     const node = useCanvasStore.getState().nodes.find((item) => item.id === nodeId);
     const ref = node ? draftRefFromNode(node, t('agent.image.resultName', { index: index + 1 })) : null;
-    if (ref) useAgentUiStore.getState().addDraftRefs(thread.id, [ref]);
+    if (!ref) {
+      setSendError(t('agent.confirm.missingRef'));
+      return;
+    }
+    const store = useAgentUiStore.getState();
+    store.addDraftRefs(thread.id, [ref]);
+    const { refs, text } = getAgentDraft(useAgentUiStore.getState(), thread.id);
+    const indexInDraft = refs.findIndex((item) => item.nodeId === nodeId);
+    if (indexInDraft < 0) {
+      setSendError(t('agent.composer.refLimit', { count: AGENT_MAX_DRAFT_REFS }));
+      return;
+    }
+    const mention = t('agent.composer.mention', { index: indexInDraft + 1 });
+    insert(refs.length > 1 && !text.includes(mention) ? mention : '');
   };
 
-  const lastMessage = messages[messages.length - 1];
   const requestedImageCount = resolveTurnImageCount(messages);
   const { limit, used } = resolveTurnBudget(messages, maxImagesPerTurn);
   const chatErrorNotice = error ? getManagedErrorMessage(t, extractAgentManagedError(error)) : null;
-  const notice = sendError ?? chatErrorNotice
-    ?? (vision === false ? t('agent.models.visionUnsupported') : null);
+  const failure = missingRef ? t('agent.confirm.missingRef') : sendError ?? chatErrorNotice;
+  const notice = failure
+    ?? (!chatAvailable ? t('agent.panel.modelRequired') : vision === false ? t('agent.models.visionUnsupported') : null);
+  const review = {
+    imageModel, resolution, canRespond: chatAvailable && !preparing,
+    editingId: draftStarted && proposal ? proposal.approval.id : null, onEdit: chooseReview,
+  };
 
   return (
     <div className="flex h-full flex-col">
       <div className="relative min-h-0 flex-1">
         {messages.length === 0 ? (
-          <EmptyState onPick={(text) => void send(text, [])} />
+          <AgentStarters threadId={thread.id} onInsert={insert} />
         ) : (
-          <MessageScroller label={t('agent.panel.transcript')} className="h-full" viewportClassName="ui-scrollbar-y px-4 py-4" busy={busy}>
+          <MessageScroller viewportRef={viewport} onFollowChange={setFollowing} label={t('agent.panel.transcript')} className="h-full" viewportClassName="ui-scrollbar-y px-4 py-4" busy={busy}>
             <MessageGroup spacing="default">
-              {messages.map((message) => (message.role === 'user' ? (
+              {messages.map((message, index) => (message.role === 'user' ? (
                 <Message key={message.id} id={message.id} from="user" animateIn>
                   <MessageContent className="items-end gap-1.5">
-                    {message.metadata?.refs?.length ? <MessageRefChips refs={message.metadata.refs} /> : null}
-                    <MessageBubble variant="solid">
+                    {message.metadata?.refs?.length ? <MessageRefChips refs={message.metadata.refs} onLocate={locate} /> : null}
+                    <MessageBubble variant="soft">
                       <MessageBubbleContent>
-                        {message.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')}
+                        <MessageRefText
+                          text={message.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')}
+                          refs={message.metadata?.refs ?? []}
+                        />
                       </MessageBubbleContent>
                     </MessageBubble>
                   </MessageContent>
@@ -171,6 +226,10 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
                       remainingImages={Math.max(0, limit - used)}
                       onApproval={(response) => void addToolApprovalResponse(response)}
                       onAnswer={(toolCallId, output) => void addToolOutput({ tool: 'ask_user', toolCallId, output })}
+                      review={review}
+                      revisedCallId={messages[index + 1]?.metadata?.revisionOf}
+                      onReusePrompt={(prompt, ids) => draftStarted ? setReuse({ prompt, ids }) : restore(prompt, ids)}
+                      onLocateGroup={revealGroup}
                       onLocate={locate}
                       onContinue={continueFrom}
                     />
@@ -180,19 +239,52 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
             </MessageGroup>
           </MessageScroller>
         )}
+        {!following && (
+          <button type="button" onClick={toLatest} aria-label={t('agent.panel.latest')}
+            className="absolute bottom-2 left-1/2 grid size-8 -translate-x-1/2 place-items-center rounded-full border border-border bg-background shadow-md hover:bg-muted">
+            <ChevronDown className="size-4" />
+          </button>
+        )}
       </div>
       {notice && (
         <p
-          role={sendError || chatErrorNotice ? 'alert' : 'status'}
-          className={cn('shrink-0 break-words px-4 pb-2 text-xs leading-normal', sendError || chatErrorNotice ? 'text-danger' : 'text-text-muted')}
+          role={failure ? 'alert' : 'status'}
+          className={cn('shrink-0 break-words px-4 pb-2 text-xs leading-normal', failure ? 'text-danger' : 'text-text-muted')}
         >
           {notice}
         </p>
       )}
+      {reuse && (
+        <div className="mx-3 flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-xs">
+          <span className="flex-1">{t('agent.panel.replaceDraft')}</span>
+          <button type="button" className="font-medium text-accent-ink" onClick={() => restore(reuse.prompt, reuse.ids)}>
+            {t('agent.panel.replace')}
+          </button>
+          <button type="button" onClick={() => setReuse(null)}>{t('agent.confirm.cancel')}</button>
+        </div>
+      )}
+      {waitingForImages && <p role="status" className="px-4 pb-1 text-xs text-text-muted">{t('agent.activity.wait')}</p>}
+      {!!pending.length && !awaitingAnswer && (
+        <div className="flex items-center gap-1.5 px-4 py-1.5 text-xs text-text-muted">
+          <Pencil className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">
+            {proposal ? t('agent.confirm.editing', { title: proposal.input.plan?.title ?? proposal.input.prompt })
+              : t(needsTarget ? 'agent.confirm.chooseTarget' : 'agent.confirm.newNotice')}
+          </span>
+          <button type="button" className="shrink-0 font-medium text-foreground hover:underline"
+            onClick={() => newMessage ? setTarget(null) : chooseReview(null)}>
+            {t(newMessage ? 'agent.confirm.back' : 'agent.confirm.newMessage')}
+          </button>
+        </div>
+      )}
       <AgentComposer
+        textAreaRef={textArea}
+        reviewing={!!proposal}
+        waitingForImages={!!waitingForImages}
+        sendDisabled={!chatAvailable || preparing || needsTarget || missingRef}
         thread={thread}
         busy={busy}
-        awaitingAnswer={!busy && pendingQuestionCallIds(messages).length > 0}
+        awaitingAnswer={awaitingAnswer}
         onSend={send}
         onStop={() => void stop()}
         onModelChange={(next) => void updateAgentThreadModels(thread.id, next)}

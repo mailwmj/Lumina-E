@@ -42,8 +42,11 @@ interface AgentUiState {
   removeThread: (threadId: string) => void;
   setActiveThreadId: (threadId: string | null) => void;
   setDraftText: (threadId: string, text: string) => void;
+  setDraftFileStatus: (threadId: string, status: AgentDraft['fileStatus']) => void;
   addDraftRefs: (threadId: string, refs: AgentDraftRef[]) => void;
   removeDraftRef: (threadId: string, refId: string) => void;
+  moveDraftRef: (threadId: string, refId: string, direction: -1 | 1) => void;
+  replaceDraftRef: (threadId: string, refId: string, replacement: AgentDraftRef) => void;
   clearDraft: (threadId: string) => void;
   setQuestionDraft: (key: string, draft: AgentQuestionDraft) => void;
   clearQuestionDraft: (key: string) => void;
@@ -53,6 +56,24 @@ interface AgentUiState {
 
 export function getAgentDraft(state: Pick<AgentUiState, 'drafts'>, threadId: string | null): AgentDraft {
   return (threadId && state.drafts[threadId]) || EMPTY_DRAFT;
+}
+
+// Drafts and sent messages may outlive a language change. Only bracketed mentions
+// track position, so rearranging an attachment never rewrites ordinary prose.
+export function splitAgentMentions(text: string) {
+  return text.split(/(【图片[1-9]\d*】|\[Image [1-9]\d*\])/g).map((part, index) => ({
+    text: part,
+    refIndex: index % 2 ? Number(part.match(/\d+/)![0]) - 1 : null,
+  }));
+}
+
+function reorderDraft(draft: AgentDraft, refs: AgentDraftRef[]): AgentDraft {
+  const text = splitAgentMentions(draft.text).map(({ text, refIndex }) => {
+    if (refIndex === null || !draft.refs[refIndex]) return text;
+    const next = refs.indexOf(draft.refs[refIndex]);
+    return next < 0 ? '' : text.replace(/\d+/, String(next + 1));
+  }).join('');
+  return { ...draft, text, refs };
 }
 
 function clampPanelWidth(width: number): number {
@@ -106,15 +127,42 @@ export const useAgentUiStore = create<AgentUiState>()(
       setDraftText: (threadId, text) => set((state) => ({
         drafts: { ...state.drafts, [threadId]: { ...getAgentDraft(state, threadId), text } },
       })),
+      setDraftFileStatus: (threadId, fileStatus) => set((state) => ({
+        drafts: { ...state.drafts, [threadId]: { ...getAgentDraft(state, threadId), fileStatus } },
+      })),
       addDraftRefs: (threadId, refs) => set((state) => {
         const draft = getAgentDraft(state, threadId);
         const known = new Set(draft.refs.map((ref) => ref.nodeId ?? ref.id));
-        const next = [...draft.refs, ...refs.filter((ref) => !known.has(ref.nodeId ?? ref.id))].slice(0, AGENT_MAX_DRAFT_REFS);
+        const next = [...draft.refs];
+        for (const ref of refs) {
+          if (next.length >= AGENT_MAX_DRAFT_REFS) break;
+          const id = ref.nodeId ?? ref.id;
+          if (known.has(id)) continue;
+          known.add(id);
+          next.push(ref);
+        }
+        if (next.length === draft.refs.length) return state;
         return { drafts: { ...state.drafts, [threadId]: { ...draft, refs: next } } };
       }),
       removeDraftRef: (threadId, refId) => set((state) => {
         const draft = getAgentDraft(state, threadId);
-        return { drafts: { ...state.drafts, [threadId]: { ...draft, refs: draft.refs.filter((ref) => ref.id !== refId) } } };
+        const refs = draft.refs.filter((ref) => ref.id !== refId);
+        return { drafts: { ...state.drafts, [threadId]: reorderDraft(draft, refs) } };
+      }),
+      moveDraftRef: (threadId, refId, direction) => set((state) => {
+        const draft = getAgentDraft(state, threadId);
+        const refs = [...draft.refs];
+        const from = refs.findIndex((ref) => ref.id === refId);
+        const to = from + direction;
+        if (from < 0 || !refs[to]) return state;
+        [refs[from], refs[to]] = [refs[to], refs[from]];
+        return { drafts: { ...state.drafts, [threadId]: reorderDraft(draft, refs) } };
+      }),
+      replaceDraftRef: (threadId, refId, replacement) => set((state) => {
+        const draft = getAgentDraft(state, threadId);
+        if (draft.refs.some((ref) => (ref.nodeId ?? ref.id) === (replacement.nodeId ?? replacement.id))) return state;
+        const refs = draft.refs.map((ref) => ref.id === refId ? replacement : ref);
+        return { drafts: { ...state.drafts, [threadId]: { ...draft, refs } } };
       }),
       clearDraft: (threadId) => set((state) => ({ drafts: { ...state.drafts, [threadId]: EMPTY_DRAFT } })),
       setQuestionDraft: (key, draft) => set((state) => ({ questionDrafts: { ...state.questionDrafts, [key]: draft } })),

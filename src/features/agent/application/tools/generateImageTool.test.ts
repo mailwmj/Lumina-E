@@ -4,7 +4,15 @@ import { canvasNodeFactory } from '@/features/canvas/application/canvasServices'
 import { CANVAS_NODE_TYPES, type CanvasNode } from '@/features/canvas/domain/canvasNodes';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { TurnBudgetCounter } from '../turnBudget';
-import { executeGenerateImage, splitIntoOutputCounts } from './generateImageTool';
+import type { GenerateImageInput, GenerateImageOutput } from '@/features/agent/domain/agentTools';
+import { type GenerateImageToolContext, splitIntoOutputCounts, streamGenerateImage } from './generateImageTool';
+
+async function executeGenerateImage(input: GenerateImageInput, context: GenerateImageToolContext, signal?: AbortSignal) {
+  let final: GenerateImageOutput | undefined;
+  for await (const output of streamGenerateImage(input, context, signal)) final = output;
+  if (!final) throw new Error('Image generation did not return a result');
+  return final;
+}
 
 const run = vi.hoisted(() => ({ runImageGenerationNodes: vi.fn() }));
 

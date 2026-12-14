@@ -55,16 +55,25 @@ function referenceLines(nodes: readonly CanvasNode[], metadata: AgentMessageMeta
 export function withReferenceContext<M extends ContextMessage>(messages: readonly M[], nodes: readonly CanvasNode[]): M[] {
   const lastUserIndex = messages.map((message) => message.role).lastIndexOf('user');
   const agentNodeIds = collectAgentNodeIds(messages);
+  const latestResults = messages.flatMap((message) => message.parts).reverse().find((part) =>
+    part.type === 'tool-generate_image' && part.state === 'output-available'
+    && (part.output as { results?: unknown[] }).results?.length
+  )?.output as { results: Array<{ nodeId: string }> } | undefined;
 
   return messages.map((message, index) => {
     if (message.role !== 'user') return message;
     const metadata = (message.metadata ?? {}) as AgentMessageMetadata;
     const sections: string[] = [];
+    if (metadata.revisionOf) sections.push(`[Revise proposal] ${metadata.revisionOf}`);
     const refs = referenceLines(nodes, metadata);
     if (refs.length) {
       sections.push(`[Referenced images]\n${refs.join('\n')}`);
     }
     if (index === lastUserIndex) {
+      if (latestResults) {
+        const ids = latestResults.results.map(({ nodeId }, order) => `${order + 1} = ${nodeId}`);
+        sections.push(`[Latest results]\n${ids.join('\n')}`);
+      }
       const watched = [...new Set([...(metadata.refs ?? []).map((ref) => ref.nodeId), ...agentNodeIds])];
       if (watched.length) {
         sections.push(`[Current canvas state]\n${watched.map((nodeId) => describeNode(nodes, nodeId)).join('\n')}`);

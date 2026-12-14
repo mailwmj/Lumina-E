@@ -100,7 +100,7 @@ function agentToolChunks() {
         controller.enqueue({ type: 'data-preparing-tool', id: chunk.toolCallId, data: null });
       }
       if (chunk.type === 'tool-input-error' && isCardTool(chunk.toolName)) chunk = { ...chunk, input: undefined };
-      // Our schema only strips unknown keys, so approval can revalidate the parsed input.
+      // Approval revalidates the normalized input. Persist only the fields in our schema.
       if (chunk.type === 'tool-approval-request') delete chunk.inputSchemaInput;
       if (chunk.type === 'tool-input-available' && chunk.toolName === 'ask_user') {
         const input = chunk.input as AskUserInput;
