@@ -62,10 +62,10 @@ function ThreadRow({ thread, active, onSelect, onRename, onDelete }: {
     <li className="group flex items-center rounded-lg hover:bg-muted" onMouseLeave={() => setConfirmingDelete(false)}>
       <button type="button" onClick={onSelect} className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left text-sm">
         <span className="min-w-0 flex-1 truncate text-foreground">{title}</span>
-        <span className="shrink-0 text-xs text-muted-foreground group-hover:hidden">{formatAgo(thread.updatedAt)}</span>
-        {active ? <Check className="size-3.5 shrink-0 text-foreground group-hover:hidden" /> : null}
+        <span className="shrink-0 text-xs text-muted-foreground group-hover:hidden group-focus-within:hidden">{formatAgo(thread.updatedAt)}</span>
+        {active ? <Check className="size-3.5 shrink-0 text-foreground group-hover:hidden group-focus-within:hidden" /> : null}
       </button>
-      <div className="hidden shrink-0 items-center pr-1 group-hover:flex">
+      <div className="hidden shrink-0 items-center pr-1 group-hover:flex group-focus-within:flex">
         <button type="button" aria-label={t('agent.thread.rename')} onClick={() => setEditing(true)}
           className="rounded-md p-1 text-muted-foreground hover:text-foreground">
           <Pencil className="size-3.5" />
@@ -109,13 +109,24 @@ export function ThreadSwitcher({ threads, activeThreadId, onSelect, onRename, on
   }, [open]);
 
   return (
-    <div ref={containerRef} className="relative min-w-0">
+    <div
+      ref={containerRef}
+      className="relative min-w-0"
+      onKeyDown={(event) => {
+        if (open && event.key === 'Escape' && !event.nativeEvent.isComposing && !(event.target instanceof HTMLInputElement)) {
+          event.stopPropagation();
+          setOpen(false);
+          containerRef.current?.querySelector('button')?.focus();
+        }
+      }}
+    >
       <motion.button
         type="button"
+        aria-expanded={open}
         whileTap={reduce ? undefined : { scale: 0.97 }}
         transition={SPRING_PRESS}
         onClick={() => setOpen((value) => !value)}
-        className="flex max-w-[240px] items-center gap-1 rounded-lg px-2 py-1 text-sm font-medium text-foreground hover:bg-muted"
+        className="flex w-fit max-w-full items-center gap-1 rounded-lg px-2 py-2 text-sm font-medium text-foreground hover:bg-muted"
       >
         <AnimatePresence mode="wait" initial={false}>
           <motion.span

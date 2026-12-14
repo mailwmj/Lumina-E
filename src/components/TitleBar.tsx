@@ -42,7 +42,7 @@ function TitleBarButton({
         type={type}
         data-no-drag="true"
         aria-label={label}
-        className={`flex h-8 w-8 items-center justify-center rounded-md text-text-muted transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45 ${
+        className={`flex h-8 w-8 items-center justify-center rounded-md text-text-muted transition-colors ${
           danger
             ? 'hover:bg-red-500 hover:text-white'
             : 'hover:bg-[var(--ui-hover)] hover:text-text-dark'
@@ -180,7 +180,7 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
           {titleText}
         </span>
         {persistError && (
-          <div role="alert" data-no-drag="true" className="ml-3 flex min-w-0 items-center gap-2 text-xs text-red-500">
+          <div role="alert" data-no-drag="true" className="ml-3 flex min-w-0 items-center gap-2 text-xs text-danger">
             <span className="truncate" title={t('project.saveFailed')}>{t('project.saveFailed')}</span>
             <UiButton size="sm" variant="muted" className="shrink-0" onClick={retryPersist}>
               {t('project.retrySave')}
@@ -192,7 +192,7 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
         ) : null}
       </div>
 
-      <div className="flex h-full shrink-0 items-center gap-0.5 px-1">
+      <div className="flex h-full shrink-0 items-center gap-1 px-2">
         <TitleBarButton
           label={i18n.language.startsWith('zh') ? t('titleBar.switchToEnglish') : t('titleBar.switchToChinese')}
           onClick={handleLanguageClick}

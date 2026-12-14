@@ -293,15 +293,11 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const suppressNextPaneClickRef = useRef(false);
   const suppressNextEdgeClickRef = useRef(false);
 
-  const [showNodeMenu, setShowNodeMenu] = useState(false);
+  const [nodeMenuOrigin, setNodeMenuOrigin] = useState<'pointer' | 'firstNode' | null>(null);
   const [menuPosition, setMenuPosition] = useState({ x: 0, y: 0 });
   const [flowPosition, setFlowPosition] = useState({ x: 0, y: 0 });
-  const [menuAllowedTypes, setMenuAllowedTypes] = useState<CanvasNodeType[] | undefined>(
-    undefined
-  );
-  const [pendingConnectStart, setPendingConnectStart] = useState<PendingConnectStart | null>(
-    null
-  );
+  const [menuAllowedTypes, setMenuAllowedTypes] = useState<CanvasNodeType[] | undefined>(undefined);
+  const [pendingConnectStart, setPendingConnectStart] = useState<PendingConnectStart | null>(null);
   const [pendingMultiConnectSourceNodeIds, setPendingMultiConnectSourceNodeIds] = useState<
     string[] | null
   >(null);
@@ -1335,7 +1331,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       setPreviewConnectionVisual(null);
       setNodeContextMenu(null);
       suppressNextPaneClickRef.current = true;
-      setShowNodeMenu(true);
+      setNodeMenuOrigin('pointer');
     },
     [connectNodesBatch, reactFlowInstance, scheduleCanvasPersist, snapToGridEnabled, t]
   );
@@ -1553,29 +1549,27 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     selectedUploadNodeId,
   ]);
 
-  const openNodeMenuAtClientPosition = useCallback((clientX: number, clientY: number) => {
+  const openNodeMenuAtClientPosition = useCallback((clientX: number, clientY: number, origin: 'pointer' | 'firstNode') => {
     const containerRect = wrapperRef.current?.getBoundingClientRect();
     if (!containerRect) {
       return;
     }
 
-    const flowPos = reactFlowInstance.screenToFlowPosition({
-      x: clientX,
-      y: clientY,
-    }, { snapToGrid: snapToGridEnabled });
-
-    setFlowPosition(flowPos);
-    setMenuPosition({
-      x: clientX - containerRect.left,
-      y: clientY - containerRect.top,
-    });
+    setFlowPosition(reactFlowInstance.screenToFlowPosition(
+      { x: clientX, y: clientY }, { snapToGrid: snapToGridEnabled }
+    ));
+    setMenuPosition({ x: clientX - containerRect.left, y: clientY - containerRect.top });
     setMenuAllowedTypes(undefined);
     setPendingConnectStart(null);
     setPendingMultiConnectSourceNodeIds(null);
     setPreviewConnectionVisual(null);
     setNodeContextMenu(null);
-    setShowNodeMenu(true);
+    setNodeMenuOrigin(origin);
   }, [reactFlowInstance, snapToGridEnabled]);
+
+  const fitFirstNodes = useCallback(() => {
+    if (nodeMenuOrigin === 'firstNode') void reactFlowInstance.fitView({ padding: 0.24, maxZoom: 1 });
+  }, [nodeMenuOrigin, reactFlowInstance]);
 
   const importCanvasMedia = useCallback(async (position: { x: number; y: number }) => {
     let selected: string | string[] | null;
@@ -1604,6 +1598,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     );
     if (items.length > 0) {
       addNodeBatch(layoutCanvasMediaImportNodes(items, position));
+      fitFirstNodes();
       scheduleCanvasPersist(0);
     }
     if (unsupportedAudioVideoPaths.length > 0) {
@@ -1619,7 +1614,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         t('common.error'),
       );
     }
-  }, [addNodeBatch, getCurrentProject, scheduleCanvasPersist, t, useUploadFilenameAsNodeTitle]);
+  }, [addNodeBatch, fitFirstNodes, getCurrentProject, scheduleCanvasPersist, t, useUploadFilenameAsNodeTitle]);
 
   const handleCanvasDrop = useCallback(
     async (event: ReactDragEvent<HTMLDivElement>) => {
@@ -1710,12 +1705,12 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     }
 
     if (event.detail >= 2) {
-      openNodeMenuAtClientPosition(event.clientX, event.clientY);
+      openNodeMenuAtClientPosition(event.clientX, event.clientY, 'pointer');
       return;
     }
 
     setSelectedNode(null);
-    setShowNodeMenu(false);
+    setNodeMenuOrigin(null);
     setMenuAllowedTypes(undefined);
     setPendingConnectStart(null);
     setPendingMultiConnectSourceNodeIds(null);
@@ -1727,7 +1722,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     event.preventDefault();
     event.stopPropagation();
     setNodeContextMenu(null);
-    openNodeMenuAtClientPosition(event.clientX, event.clientY);
+    openNodeMenuAtClientPosition(event.clientX, event.clientY, 'pointer');
   }, [openNodeMenuAtClientPosition]);
 
   const handleNodeSelect = useCallback(
@@ -1748,7 +1743,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
             t('canvas.multiConnect.invalidTarget'),
             t('common.error')
           );
-          setShowNodeMenu(false);
+          setNodeMenuOrigin(null);
           setMenuAllowedTypes(undefined);
           setPendingConnectStart(null);
           setPendingMultiConnectSourceNodeIds(null);
@@ -1758,6 +1753,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       }
 
       const newNodeId = addNode(type, flowPosition);
+      fitFirstNodes();
       if (batchSourceNodeIds && batchSourceNodeIds.length > 0) {
         const state = useCanvasStore.getState();
         const plan = buildBatchConnectionPlan(
@@ -1809,7 +1805,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       }
 
       scheduleCanvasPersist(0);
-      setShowNodeMenu(false);
+      setNodeMenuOrigin(null);
       setMenuAllowedTypes(undefined);
       setPendingConnectStart(null);
       setPendingMultiConnectSourceNodeIds(null);
@@ -1819,6 +1815,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       addNode,
       connectNodes,
       connectNodesBatch,
+      fitFirstNodes,
       flowPosition,
       importCanvasMedia,
       pendingConnectStart,
@@ -2027,7 +2024,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         setSelectedNode(node.id);
       }
 
-      setShowNodeMenu(false);
+      setNodeMenuOrigin(null);
       setMenuAllowedTypes(undefined);
       setPendingConnectStart(null);
       setPendingMultiConnectSourceNodeIds(null);
@@ -2058,7 +2055,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
   const handleConnectStart = useCallback(
     (event: MouseEvent | TouchEvent, params: OnConnectStartParams) => {
-      setShowNodeMenu(false);
+      setNodeMenuOrigin(null);
       setMenuAllowedTypes(undefined);
       setPendingMultiConnectSourceNodeIds(null);
       setPreviewConnectionVisual(null);
@@ -2481,14 +2478,14 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       setMenuAllowedTypes(allowedTypes);
       setPendingMultiConnectSourceNodeIds(null);
       suppressNextPaneClickRef.current = true;
-      setShowNodeMenu(true);
+      setNodeMenuOrigin('pointer');
     },
     [connectNodes, pendingConnectStart, reactFlowInstance, scheduleCanvasPersist, snapToGridEnabled]
   );
 
   const handleAddFirstNode = useCallback(() => {
     const bounds = wrapperRef.current?.getBoundingClientRect();
-    if (bounds) openNodeMenuAtClientPosition(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+    if (bounds) openNodeMenuAtClientPosition(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2, 'firstNode');
   }, [openNodeMenuAtClientPosition]);
 
   return (
@@ -2597,8 +2594,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         trailingActions={toolbarActions}
       />
 
-      {nodes.length === 0 && !showNodeMenu && <CanvasEmptyState onAddNode={handleAddFirstNode} />}
-      {showNodeMenu && previewConnectionVisual && (
+      {nodes.length === 0 && !nodeMenuOrigin && <CanvasEmptyState onAddNode={handleAddFirstNode} />}
+      {nodeMenuOrigin && previewConnectionVisual && (
         <svg
           className="pointer-events-none absolute z-40 overflow-visible"
           style={{
@@ -2621,13 +2618,13 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         </svg>
       )}
 
-      {showNodeMenu && (
+      {nodeMenuOrigin && (
         <NodeSelectionMenu
           position={menuPosition}
           allowedTypes={menuAllowedTypes}
           onSelect={handleNodeSelect}
           onClose={() => {
-            setShowNodeMenu(false);
+            setNodeMenuOrigin(null);
             setMenuAllowedTypes(undefined);
             setPendingConnectStart(null);
             setPendingMultiConnectSourceNodeIds(null);

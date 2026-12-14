@@ -18,6 +18,7 @@
       "error": "Something went wrong: {{message}}"
     },
     "empty": {
+      "suggestions": "Try a prompt",
       "prompt1": "Make a grand-opening poster for a coffee shop",
       "prompt2": "Draw an orange cat sitting on a windowsill",
       "prompt3": "Design a minimalist brand logo"
@@ -41,8 +42,8 @@
       "resolution": "Resolution",
       "noToolSupport": "No tool calling",
       "visionUnsupported": "This model cannot see images, so the Agent cannot check results.",
-      "noTextModel": "No text model available",
-      "noImageModel": "No image model available"
+      "noTextModel": "No text model",
+      "noImageModel": "No image model"
     },
     "thread": {
       "rename": "Rename",
@@ -612,6 +613,8 @@
   },
   "project": {
     "title": "Projects",
+    "total_one": "{{count}} project",
+    "total_other": "{{count}} projects",
     "newProject": "New Project",
     "newProjectTitle": "New Project",
     "open": "Open Project",
@@ -658,6 +661,10 @@
   "batchCrop": {
     "entry": "Image Crop",
     "targetSize": "Output Size",
+    "chooseSizeFirst": "Choose an output size on the left",
+    "sizeHint": "Every image in this batch will be cropped or padded to that size.",
+    "readyToAdd": "Add images to start cropping",
+    "noReview": "No images need review",
     "outputSize": "Output",
     "compositionMode": "Composition Mode",
     "mode": {
@@ -932,6 +939,7 @@
   "managed": {
     "login": {
       "title": "Sign in",
+      "hint": "Use the account provided by your administrator.",
       "username": "Username",
       "password": "Password",
       "submit": "Sign in",
@@ -939,6 +947,7 @@
     },
     "changePassword": {
       "title": "Change password",
+      "hint": "Set a new password to enter the workspace.",
       "current": "Current password",
       "new": "New password",
       "confirm": "Confirm new password",

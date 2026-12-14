@@ -1,7 +1,6 @@
 import type { Chat } from '@ai-sdk/react';
 import { useChat } from '@ai-sdk/react';
-import { Sparkles } from 'lucide-react';
-import { motion } from 'motion/react';
+import { ArrowRight, Sparkles } from '@/components/ui/icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -9,7 +8,6 @@ import type { AgentThreadRecord } from '@/commands/agentThreads';
 import { Message, MessageContent, MessageGroup } from '@/components/beui/agents/message';
 import { MessageBubble, MessageBubbleContent } from '@/components/beui/agents/message-bubble';
 import { MessageScroller } from '@/components/beui/agents/message-scroller';
-import { EASE_OUT, SPRING_LAYOUT } from '@/components/beui/lib/ease';
 import { cn } from '@/components/beui/lib/utils';
 import { prepareAgentMessage, updateAgentThreadModels } from '@/features/agent/application/agentThreadActions';
 import { pendingQuestionCallIds } from '@/features/agent/application/agentChatTransport';
@@ -66,30 +64,25 @@ function EmptyState({ onPick }: { onPick: (text: string) => void }) {
   const { t } = useTranslation();
   const prompts = [t('agent.empty.prompt1'), t('agent.empty.prompt2'), t('agent.empty.prompt3')];
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-6 px-6">
-      <motion.div
-        initial={{ opacity: 0, scale: 0.8, rotate: -12 }}
-        animate={{ opacity: 1, scale: 1, rotate: 0 }}
-        transition={SPRING_LAYOUT}
-        className="flex size-11 items-center justify-center rounded-2xl bg-foreground text-background"
-      >
-        <Sparkles className="size-5" />
-      </motion.div>
-      <div className="flex w-full flex-col gap-2">
-        {prompts.map((prompt, index) => (
-          <motion.button
-            key={prompt}
-            type="button"
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.08 + index * 0.06, duration: 0.3, ease: EASE_OUT }}
-            whileTap={{ scale: 0.98 }}
-            onClick={() => onPick(prompt)}
-            className="rounded-xl border border-border px-3.5 py-2.5 text-left text-sm text-foreground hover:bg-muted"
-          >
-            {prompt}
-          </motion.button>
-        ))}
+    <div className="ui-scrollbar flex h-full flex-col overflow-y-auto p-4">
+      <div className="mx-auto my-auto w-full max-w-sm">
+        <h2 className="mb-3 flex items-center gap-2 px-1 text-sm font-medium text-text-muted">
+          <Sparkles className="h-4 w-4 text-accent-ink" />
+          {t('agent.empty.suggestions')}
+        </h2>
+        <div className="flex flex-col gap-2">
+          {prompts.map((prompt) => (
+            <button
+              key={prompt}
+              type="button"
+              onClick={() => onPick(prompt)}
+              className="group flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-3 text-left text-sm leading-normal text-foreground transition-colors hover:bg-muted"
+            >
+              {prompt}
+              <ArrowRight className="h-4 w-4 shrink-0 text-text-muted transition-transform group-hover:translate-x-1" />
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -167,7 +160,7 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
                   key={message.id}
                   id={message.id}
                   from="assistant"
-                  className={cn('-mx-2 rounded-xl px-2 py-1 transition-colors duration-700', highlightId === message.id && 'bg-muted')}
+                  className={cn('-mx-2 rounded-xl px-2 py-1 transition-colors duration-200', highlightId === message.id && 'bg-muted')}
                 >
                   <MessageContent className="w-full gap-3">
                     <AgentMessageParts
@@ -188,7 +181,14 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
           </MessageScroller>
         )}
       </div>
-      {notice ? <p className="shrink-0 px-4 pb-1 text-xs text-muted-foreground">{notice}</p> : null}
+      {notice && (
+        <p
+          role={sendError || chatErrorNotice ? 'alert' : 'status'}
+          className={cn('shrink-0 break-words px-4 pb-2 text-xs leading-normal', sendError || chatErrorNotice ? 'text-danger' : 'text-text-muted')}
+        >
+          {notice}
+        </p>
+      )}
       <AgentComposer
         thread={thread}
         busy={busy}

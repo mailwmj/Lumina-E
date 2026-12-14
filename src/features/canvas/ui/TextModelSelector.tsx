@@ -46,7 +46,7 @@ export function TextModelSelector({
   if (options.length === 0 && !hasUnavailableSelection) {
     return (
       <span
-        className={`nodrag nowheel inline-flex shrink-0 items-center rounded-md border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-2 text-text-muted opacity-70 ${NODE_CONTROL_CHIP_CLASS} ${className}`}
+        className={`nodrag nowheel inline-flex shrink-0 items-center rounded-md border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-2 text-text-muted ${NODE_CONTROL_CHIP_CLASS} ${className}`}
       >
         {t('node.textModel.configure')}
       </span>

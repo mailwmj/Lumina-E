@@ -15,16 +15,16 @@
   --border-rgb: 228 228 231;
   --text: #18181b;
   --text-rgb: 24 24 27;
-  --text-muted: #71717a;
-  --text-muted-rgb: 113 113 122;
+  --text-muted: #62626b;
+  --text-muted-rgb: 98 98 107;
   --accent: #9de500;
   --accent-rgb: 157 229 0;
   --accent-foreground: #09090b;
   --edge: #7c3aed;
   --edge-rgb: 124 58 237;
-  --danger-rgb: 220 38 38;
+  --danger-rgb: 185 28 28;
   --warning-rgb: 180 83 9;
-  --success-rgb: 5 150 105;
+  --success-rgb: 4 120 87;
   --ui-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --canvas-bg: #f4f4f5;
   /* Pre-multiplied by the former 0.92 layer opacity so the grid layer stays at opacity: 1. */
@@ -36,8 +36,8 @@
   --ui-border-soft: rgba(9, 9, 11, 0.1);
   --ui-border-strong: rgba(9, 9, 11, 0.17);
   --ui-hover: rgba(9, 9, 11, 0.06);
-  --ui-shadow-panel: 0 10px 28px rgba(9, 9, 11, 0.14);
-  --ui-shadow-toolbar: 0 8px 24px rgba(9, 9, 11, 0.18);
+  --ui-shadow-panel: 0 8px 24px rgba(9, 9, 11, 0.1);
+  --ui-shadow-toolbar: 0 4px 16px rgba(9, 9, 11, 0.12);
   --ui-shadow-tooltip: 0 6px 18px rgba(9, 9, 11, 0.18);
   --node-selected-shadow: 0 0 0 1px rgb(var(--accent-rgb) / 0.4), 0 0 18px rgb(var(--accent-rgb) / 0.1);
   --canvas-selection-accent: var(--accent);
@@ -49,6 +49,8 @@
   --group-node-bg: color-mix(in srgb, rgb(var(--accent-rgb) / 0.08) 40%, rgb(var(--surface-rgb)));
   --ui-radius-control: 8px;
   --ui-radius-panel: 10px;
+  --ui-accent-ink: color-mix(in srgb, var(--accent) 28%, var(--text));
+  --ui-focus: color-mix(in srgb, var(--accent) 48%, var(--text));
   --node-radius: 10px;
   --node-inner-radius: var(--node-radius);
   --ui-muted-rgb: 244 244 245;
@@ -109,17 +111,35 @@ body {
   color: var(--text);
 }
 
-button:focus-visible,
-[role='button']:focus-visible {
-  outline: 2px solid rgb(var(--accent-rgb) / 0.55);
+:root :is(button, [role='button'], a[href]):focus-visible {
+  outline: 2px solid var(--ui-focus);
   outline-offset: 2px;
+}
+
+button:enabled:active,
+[role='button']:not([aria-disabled='true']):active {
+  opacity: 0.8;
 }
 
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
   outline: none;
-  border-color: rgb(var(--accent-rgb) / 0.58);
+  border-color: var(--ui-focus);
+}
+
+:is(input, textarea).ui-field:enabled:hover {
+  border-color: var(--ui-border-strong);
+}
+
+:is(input, textarea).ui-field:enabled:focus-visible {
+  border-color: var(--ui-focus);
+  box-shadow: 0 0 0 2px rgb(var(--accent-rgb) / 0.16);
+}
+
+:is(input, textarea).ui-field:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 
 ::selection {
@@ -192,6 +212,12 @@ html[data-platform='macos'] #root {
   background: rgba(148, 163, 184, 0.72);
 }
 
+.project-preview-placeholder {
+  background-image: radial-gradient(var(--ui-border-soft) 1px, transparent 1px);
+  background-size: 16px 16px;
+  background-position: center;
+}
+
 .batch-crop-react-crop {
   --rc-border-color: rgb(var(--accent-rgb) / 0.94);
   --rc-focus-color: var(--accent);
@@ -229,6 +255,15 @@ html[data-platform='macos'] #root {
 
 .canvas-surface {
   background-color: var(--canvas-bg);
+}
+
+.canvas-surface textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.canvas-surface :is(textarea, [contenteditable='true'][role='textbox']):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -2px;
 }
 
 /* Remove the redundant stacking context on the renderer wrapper so WebKit does
@@ -462,6 +497,13 @@ html[data-platform='macos'] #root {
   .canvas-selected-edge__flow,
   .node-toolbar-enter {
     animation: none;
+  }
+
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 

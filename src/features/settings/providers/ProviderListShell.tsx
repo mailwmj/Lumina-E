@@ -137,7 +137,7 @@ export function ProviderListShell<TItem>({
                 <button
                   type="button"
                   onClick={handleUndo}
-                  className="inline-flex shrink-0 items-center font-medium text-accent hover:underline"
+                  className="inline-flex shrink-0 items-center font-medium text-accent-ink hover:underline"
                 >
                   <Undo2 className="mr-1 h-3.5 w-3.5" />
                   {t('settings.undoRemove')}

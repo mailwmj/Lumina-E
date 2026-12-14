@@ -50,16 +50,16 @@ export function AccountSettings({ onLoggedOut }: AccountSettingsProps) {
   };
 
   return (
-    <div className="space-y-5 py-5">
+    <div className="space-y-6 py-6">
       {session && (
         <UiPanel className="grid grid-cols-2 gap-4 p-4">
           <div>
             <div className="text-xs text-text-muted">{t('managed.account.enterprise')}</div>
-            <div className="mt-1 text-sm font-medium text-text-dark">{session.account.enterprise_name}</div>
+            <div className="mt-1 break-words text-sm font-medium text-text-dark">{session.account.enterprise_name}</div>
           </div>
           <div>
             <div className="text-xs text-text-muted">{t('managed.account.displayName')}</div>
-            <div className="mt-1 text-sm font-medium text-text-dark">{session.account.display_name}</div>
+            <div className="mt-1 break-words text-sm font-medium text-text-dark">{session.account.display_name}</div>
           </div>
         </UiPanel>
       )}
@@ -78,8 +78,8 @@ export function AccountSettings({ onLoggedOut }: AccountSettingsProps) {
             <span className="text-xs text-text-muted">{t('managed.changePassword.confirm')}</span>
             <UiInput type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} autoComplete="new-password" disabled={submitting} />
           </label>
-          {errorMessage && <p role="alert" className="text-xs text-[rgb(var(--danger-rgb))]">{errorMessage}</p>}
-          {succeeded && <p role="status" className="text-xs text-[rgb(var(--success-rgb))]">{t('managed.changePassword.success')}</p>}
+          {errorMessage && <p role="alert" className="text-xs text-danger">{errorMessage}</p>}
+          {succeeded && <p role="status" className="text-xs text-success">{t('managed.changePassword.success')}</p>}
           <UiButton type="submit" variant="primary" size="sm" disabled={submitting || !currentPassword || !newPassword || !confirmPassword}>
             {submitting ? t('managed.changePassword.submitting') : t('managed.changePassword.submit')}
           </UiButton>

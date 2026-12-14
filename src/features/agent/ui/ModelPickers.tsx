@@ -16,7 +16,7 @@ import {
 } from '@/features/canvas/models/imageGenerationOptions';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 
-const TRIGGER_CLASS = 'h-8 w-full min-w-0 max-w-[125px] rounded-xl border-0 bg-transparent px-2 py-0 text-xs hover:bg-muted focus-visible:ring-2';
+const TRIGGER_CLASS = 'h-8 w-full min-w-0 max-w-32 rounded-lg border-0 bg-transparent px-1 py-0 text-xs hover:bg-muted focus-visible:ring-2 disabled:text-muted-foreground disabled:opacity-100';
 
 export function threadModelChoice(thread: AgentThreadRecord): AgentModelChoice {
   return {
@@ -59,8 +59,8 @@ export function ModelPickers({ thread, disabled, onChange }: {
         className="min-w-0"
       >
         <SelectTrigger hideChevron className={TRIGGER_CLASS}>
-          <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-            <BrainCircuit className="size-3.5 shrink-0" />
+          <span className="flex min-w-0 items-center gap-1" title={llmLabel?.displayName}>
+            {textModels.length > 0 && <BrainCircuit className="size-4 shrink-0" />}
             <span className="truncate">{llmLabel?.displayName ?? t(textModels.length ? 'agent.models.chooseModel' : 'agent.models.noTextModel')}</span>
           </span>
         </SelectTrigger>
@@ -93,8 +93,8 @@ export function ModelPickers({ thread, disabled, onChange }: {
         className="min-w-0"
       >
         <SelectTrigger hideChevron className={TRIGGER_CLASS}>
-          <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-            <ImageIcon className="size-3.5 shrink-0" />
+          <span className="flex min-w-0 items-center gap-1" title={imageLabel?.displayName}>
+            {imageModels.length > 0 && <ImageIcon className="size-4 shrink-0" />}
             <span className="truncate">{imageLabel?.displayName ?? t(imageModels.length ? 'agent.models.chooseModel' : 'agent.models.noImageModel')}</span>
           </span>
         </SelectTrigger>
@@ -116,7 +116,7 @@ export function ModelPickers({ thread, disabled, onChange }: {
       >
         <SelectTrigger hideChevron className={TRIGGER_CLASS}>
           <span className="sr-only">{t('agent.models.resolution')}</span>
-          <span className="text-muted-foreground">{effectiveResolution}</span>
+          <span>{effectiveResolution}</span>
         </SelectTrigger>
         <SelectContent className="left-auto w-24 shadow-none">
           {resolutionOptions.map((option) => (

@@ -36,7 +36,7 @@ function useActiveChat(projectId: string | null, threadId: string | null) {
   return chat?.id === threadId ? chat : undefined;
 }
 
-const ICON_BUTTON = 'rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground';
+const ICON_BUTTON = 'rounded-lg p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground';
 
 export function AgentPanel() {
   const { t } = useTranslation();
@@ -69,7 +69,7 @@ export function AgentPanel() {
           .then((refs) => addDraftRefs(activeThreadId, refs));
       }}
     >
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 px-2.5">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-2">
         <ThreadSwitcher
           threads={threads}
           activeThreadId={activeThreadId}
@@ -80,7 +80,7 @@ export function AgentPanel() {
             void deleteAgentThreadById(threadId);
           }}
         />
-        <div className="flex items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-1">
           <button type="button" aria-label={t('agent.panel.newThread')} title={t('agent.panel.newThread')}
             onClick={() => projectId && createAgentThread(projectId)} className={ICON_BUTTON}>
             <SquarePen className="size-4" />

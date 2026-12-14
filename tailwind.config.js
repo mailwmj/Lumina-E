@@ -31,6 +31,8 @@ export default {
           dark: withOpacity('--text-muted-rgb'),
         },
         accent: withOpacity('--accent-rgb'),
+        'accent-ink': 'var(--ui-accent-ink)',
+        'accent-foreground': 'var(--accent-foreground)',
         // shadcn-style tokens used by vendored beUI components, mapped onto Lumina's neutral palette.
         background: withOpacity('--surface-rgb'),
         foreground: withOpacity('--text-rgb'),

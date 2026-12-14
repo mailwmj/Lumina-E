@@ -113,19 +113,20 @@ export function BatchCropSidebar({
 
   return (
     <aside className="flex h-full min-h-0 w-[304px] min-w-[272px] flex-col border-r border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)]">
-      <div className="border-b border-[var(--ui-border-soft)] p-4">
-        <div className="mb-2 text-xs font-medium text-text-muted">{t('batchCrop.targetSize')}</div>
-        <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--ui-surface-field)] p-1">
+      <div className="p-4 pb-0">
+        <div className="mb-3 text-sm font-semibold text-text-dark">{t('batchCrop.targetSize')}</div>
+        <div role="group" aria-label={t('batchCrop.targetSize')} className="grid grid-cols-3 gap-1">
           {BATCH_CROP_TARGETS.map((target) => (
             <button
               key={target.id}
               type="button"
+              aria-pressed={targetId === target.id}
               disabled={busy || targetChangeDisabled}
               onClick={() => onTargetChange(target.id)}
-              className={`h-8 rounded-md text-[11px] font-medium transition-colors ${
+              className={`h-9 rounded-lg border text-xs font-medium tabular-nums transition-colors ${
                 targetId === target.id
-                  ? 'bg-[var(--ui-surface-elevated)] text-text-dark shadow-[0_0_0_1px_var(--ui-border-strong)]'
-                  : 'text-text-muted hover:bg-[var(--ui-hover)] hover:text-text-dark'
+                  ? 'border-[var(--ui-focus)] bg-accent/15 text-accent-ink'
+                  : 'border-[var(--ui-border-strong)] bg-[var(--ui-surface-field)] text-text-dark enabled:hover:bg-[var(--ui-hover)]'
               } disabled:cursor-not-allowed disabled:opacity-45`}
             >
               {target.width}×{target.height}
@@ -135,7 +136,7 @@ export function BatchCropSidebar({
       </div>
 
       <div
-        className="border-b border-[var(--ui-border-soft)] p-3"
+        className="border-b border-[var(--ui-border-soft)] p-4"
         onDragOver={(event) => event.preventDefault()}
         onDrop={handleDrop}
       >
@@ -154,23 +155,28 @@ export function BatchCropSidebar({
         <div className="flex gap-1">
           <button
             type="button"
+            aria-pressed={filter === 'all'}
             onClick={() => onFilterChange('all')}
-            className={`rounded-md px-2 py-1 text-xs ${filter === 'all' ? 'bg-[var(--ui-hover)] text-text-dark' : 'text-text-muted'}`}
+            className={`rounded-md px-2 py-1 text-xs transition-colors hover:bg-[var(--ui-hover)] ${filter === 'all' ? 'bg-[var(--ui-hover)] text-text-dark' : 'text-text-muted'}`}
           >
             {t('batchCrop.filterAll')}
           </button>
           <button
             type="button"
+            aria-pressed={filter === 'review'}
             onClick={() => onFilterChange('review')}
-            className={`rounded-md px-2 py-1 text-xs ${filter === 'review' ? 'bg-amber-500/12 text-amber-500' : 'text-text-muted'}`}
+            className={`rounded-md px-2 py-1 text-xs transition-colors hover:bg-[var(--ui-hover)] ${filter === 'review' ? 'bg-warning/10 text-warning' : 'text-text-muted'}`}
           >
             {t('batchCrop.filterReview')} {reviewCount || ''}
           </button>
         </div>
-        <span className="font-mono text-[11px] text-text-muted">{items.length}/{BATCH_CROP_MAX_IMAGES}</span>
+        <span className="truncate text-xs tabular-nums text-text-muted">{items.length}/{BATCH_CROP_MAX_IMAGES}</span>
       </div>
 
       <div className="ui-scrollbar-y min-h-0 flex-1 overflow-y-auto py-1">
+        {filter === 'review' && visibleItems.length === 0 && (
+          <p role="status" className="p-4 text-center text-sm text-text-muted">{t('batchCrop.noReview')}</p>
+        )}
         {visibleItems.map((item) => (
           <div
             key={item.id}
@@ -182,7 +188,7 @@ export function BatchCropSidebar({
             tabIndex={0}
             onClick={() => onSelectItem(item.id)}
             onKeyDown={(event) => handleItemKeyDown(event, item.id)}
-            className={`group flex h-[66px] w-full items-center gap-2 border-l-2 px-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/45 ${
+            className={`group flex h-16 w-full items-center gap-2 border-l-2 px-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/45 ${
               selectedId === item.id
                 ? 'border-l-accent bg-[var(--ui-hover)]'
                 : 'border-l-transparent hover:bg-[var(--ui-hover)]'
@@ -196,18 +202,18 @@ export function BatchCropSidebar({
             />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium text-text-dark">{item.fileName}</span>
-              <span className="mt-1 block font-mono text-[11px] text-text-muted">
+              <span className="mt-1 block truncate text-xs tabular-nums text-text-muted">
                 {t(`batchCrop.mode.${item.compositionMode}`)} · {formatBatchCropFileSize(item.fileSize)}
               </span>
             </span>
             {item.status === 'aiProcessing' || item.status === 'aiGenerated' || item.status === 'aiFailed' ? (
               <span
-                className={`shrink-0 whitespace-nowrap rounded px-1.5 py-1 text-[10px] font-medium leading-none ${
+                className={`shrink-0 whitespace-nowrap rounded px-1 py-1 text-xs font-medium leading-none ${
                   item.status === 'aiProcessing'
-                    ? 'bg-cyan-500/12 text-cyan-500'
+                    ? 'bg-accent/10 text-accent-ink'
                     : item.status === 'aiGenerated'
-                      ? 'bg-emerald-500/12 text-emerald-500'
-                      : 'bg-red-500/12 text-red-500'
+                      ? 'bg-success/10 text-success'
+                      : 'bg-danger/10 text-danger'
                 }`}
               >
                 {t(STATUS_KEYS[item.status])}
@@ -249,7 +255,7 @@ export function BatchCropSidebar({
                       onRemoveItem(item.id);
                     }
                   }}
-                  className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-red-500/10 hover:text-red-500 group-hover:flex"
+                  className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-danger/10 hover:text-danger group-hover:flex group-focus-within:flex"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </span>
@@ -261,8 +267,8 @@ export function BatchCropSidebar({
 
       <div className="border-t border-[var(--ui-border-soft)] p-3">
         {busy && (
-          <div className="mb-3">
-            <div className="mb-1.5 flex items-center justify-between text-[11px] text-text-muted">
+          <div role="status" className="mb-3">
+            <div className="mb-2 flex items-center justify-between text-xs text-text-muted">
               <span>{t(`batchCrop.phase.${phase}`)}</span>
               <span className="font-mono">{progress}/{progressTotal}</span>
             </div>
@@ -281,7 +287,7 @@ export function BatchCropSidebar({
           disabled={primaryDisabled}
           className="w-full gap-2"
         >
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Crop className="h-4 w-4" />}
+          {busy ? <Loader2 className="h-4 w-4 motion-safe:animate-spin" /> : <Crop className="h-4 w-4" />}
           {primaryLabel}
         </UiButton>
       </div>

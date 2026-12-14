@@ -143,7 +143,7 @@ function PolishProfileSection({
         <button
           type="button"
           onClick={() => onChange({ ...config, prompt: defaultPrompt })}
-          className="shrink-0 text-xs text-accent hover:underline"
+          className="shrink-0 text-xs text-accent-ink hover:underline"
         >
           {t('common.restoreDefault')}
         </button>

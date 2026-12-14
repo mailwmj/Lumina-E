@@ -3,12 +3,12 @@ import { useTranslation } from 'react-i18next';
 import {
   Hand,
   MousePointer2,
-  ZoomIn,
-  ZoomOut,
+  Plus,
+  Minus,
   Maximize2,
   Grid3X3,
 } from '@/components/ui/icons';
-import { useReactFlow } from '@xyflow/react';
+import { useReactFlow, useStore } from '@xyflow/react';
 
 import { UiTooltip } from '@/components/ui';
 import { useSettingsStore } from '@/stores/settingsStore';
@@ -43,12 +43,12 @@ export function CanvasToolbarButton({
       <button
         type={type}
         aria-label={label}
-        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45 disabled:cursor-not-allowed disabled:opacity-40 ${
+        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
           active
-            ? 'bg-accent/25 text-[var(--accent-foreground)] dark:bg-accent/18 dark:text-accent'
+            ? 'bg-accent/15 text-accent-ink enabled:hover:bg-accent/25'
             : danger
-              ? 'text-text-muted hover:bg-red-500/10 hover:text-red-400'
-              : 'text-text-muted hover:bg-[var(--ui-hover)] hover:text-text-dark'
+              ? 'text-text-muted enabled:hover:bg-danger/10 enabled:hover:text-danger'
+              : 'text-text-muted enabled:hover:bg-[var(--ui-hover)] enabled:hover:text-text-dark'
         } ${className}`}
         {...props}
       >
@@ -56,6 +56,11 @@ export function CanvasToolbarButton({
       </button>
     </UiTooltip>
   );
+}
+
+function ZoomLevel() {
+  const percent = useStore((state) => Math.round(state.transform[2] * 100));
+  return <span className="w-10 shrink-0 text-center text-xs font-medium tabular-nums">{percent}%</span>;
 }
 
 export const CanvasToolbar = memo(({
@@ -70,7 +75,7 @@ export const CanvasToolbar = memo(({
   const setSnapToGridEnabled = useSettingsStore((state) => state.setSnapToGridEnabled);
 
   return (
-    <div className="absolute bottom-3 left-1/2 z-10 flex h-11 max-w-[calc(100vw-136px)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] px-1.5 shadow-[var(--ui-shadow-toolbar)] no-scrollbar">
+    <div className="absolute bottom-4 left-1/2 z-10 flex h-11 w-max max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-1 rounded-[var(--ui-radius-panel)] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] px-1 shadow-[var(--ui-shadow-toolbar)]">
       <div className="flex items-center gap-1">
         <CanvasToolbarButton
           label={t('canvas.toolbar.panMode')}
@@ -90,23 +95,25 @@ export const CanvasToolbar = memo(({
         </CanvasToolbarButton>
       </div>
 
-      <div className="mx-1 h-5 w-px shrink-0 bg-[var(--ui-border-soft)]" />
+      <div className="h-5 w-px shrink-0 bg-[var(--ui-border-soft)]" />
 
-      <CanvasToolbarButton
-        label={t('canvas.toolbar.zoomIn')}
-        onClick={() => zoomIn()}
-        disabled={isLocked}
-      >
-        <ZoomIn className="h-4 w-4" />
-      </CanvasToolbarButton>
-
-      <CanvasToolbarButton
-        label={t('canvas.toolbar.zoomOut')}
-        onClick={() => zoomOut()}
-        disabled={isLocked}
-      >
-        <ZoomOut className="h-4 w-4" />
-      </CanvasToolbarButton>
+      <div className="flex items-center">
+        <CanvasToolbarButton
+          label={t('canvas.toolbar.zoomOut')}
+          onClick={() => zoomOut()}
+          disabled={isLocked}
+        >
+          <Minus className="h-4 w-4" />
+        </CanvasToolbarButton>
+        <ZoomLevel />
+        <CanvasToolbarButton
+          label={t('canvas.toolbar.zoomIn')}
+          onClick={() => zoomIn()}
+          disabled={isLocked}
+        >
+          <Plus className="h-4 w-4" />
+        </CanvasToolbarButton>
+      </div>
 
       <CanvasToolbarButton
         label={t('canvas.toolbar.fitView')}
@@ -126,7 +133,7 @@ export const CanvasToolbar = memo(({
 
       {trailingActions ? (
         <>
-          <div className="mx-1 h-5 w-px shrink-0 bg-[var(--ui-border-soft)]" />
+          <div className="h-5 w-px shrink-0 bg-[var(--ui-border-soft)]" />
           {trailingActions}
         </>
       ) : null}

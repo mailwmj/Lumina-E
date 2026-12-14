@@ -4,6 +4,7 @@ import { ReactFlowProvider } from '@xyflow/react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AgentWorkspace } from './features/agent/ui/AgentWorkspace';
+import { Loader2 } from './components/ui/icons';
 import { TitleBar } from './components/TitleBar';
 import { LogPanel } from '@/lib/logger/LogPanel';
 import { useLogPanelHotkey } from '@/lib/logger/useLogPanelHotkey';
@@ -160,6 +161,7 @@ function AppShell({ appUpdate }: { appUpdate?: UpdateSettings }) {
   }, []);
 
   useEffect(() => {
+    if (!isTauri()) return;
     let cancelled = false;
     let retryTimer: ReturnType<typeof window.setTimeout> | null = null;
 
@@ -198,15 +200,14 @@ function AppShell({ appUpdate }: { appUpdate?: UpdateSettings }) {
     };
   }, []);
 
-  if (managedStatus === 'idle' || managedStatus === 'restoring') {
-    return (
-      <ReactFlowProvider>
-        <div className="flex h-full w-full items-center justify-center bg-bg-dark">
-          <p role="status" className="text-sm text-text-muted">{t('common.loading')}</p>
-        </div>
-      </ReactFlowProvider>
-    );
-  }
+  const loading = (
+    <div role="status" className="flex h-full items-center justify-center gap-2 bg-bg-dark text-sm text-text-muted">
+      <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
+      {t('common.loading')}
+    </div>
+  );
+
+  if (managedStatus === 'idle' || managedStatus === 'restoring') return loading;
 
   if (!managedSession) {
     return (
@@ -234,15 +235,7 @@ function AppShell({ appUpdate }: { appUpdate?: UpdateSettings }) {
     );
   }
 
-  if (!isHydrated) {
-    return (
-      <ReactFlowProvider>
-        <div className="flex h-full w-full items-center justify-center bg-bg-dark">
-          <p role="status" className="text-sm text-text-muted">{t('common.loading')}</p>
-        </div>
-      </ReactFlowProvider>
-    );
-  }
+  if (!isHydrated) return loading;
 
   return (
     <ReactFlowProvider>

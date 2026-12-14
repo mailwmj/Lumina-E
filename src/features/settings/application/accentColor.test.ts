@@ -30,6 +30,11 @@ describe('accentColor', () => {
     expect(getAccentForeground('#312E81')).toBe('#FAFAFA');
   });
 
+  it('keeps 4.5:1 text contrast for accents where neither neutral is strong enough', () => {
+    expect(getAccentForeground('#747474')).toBe('#FFFFFF');
+    expect(getAccentForeground('#777777')).toBe('#000000');
+  });
+
   it('removes retired appearance presets while preserving unrelated settings', () => {
     expect(migrateAppearanceSettings({
       uiRadiusPreset: 'large',

@@ -5,6 +5,7 @@ import { UiTooltip } from '@/components/ui';
 import { X } from '@/components/ui/icons';
 import { UI_CONTENT_OVERLAY_INSET_CLASS, UI_DIALOG_TRANSITION_MS } from '@/components/ui/motion';
 import { useDialogTransition } from '@/components/ui/useDialogTransition';
+import { useModalFocus } from '@/components/ui/useModalFocus';
 import { AdvancedSettings } from '@/features/settings/AdvancedSettings';
 import { AccountSettings } from '@/features/managed/AccountSettings';
 import { CanvasAppearanceSettings } from '@/features/settings/CanvasAppearanceSettings';
@@ -48,6 +49,7 @@ export function SettingsDialog({
   const setExternalAgentConnection = useSettingsStore((state) => state.setExternalAgentConnection);
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>(initialCategory);
   const { shouldRender, isVisible } = useDialogTransition(isOpen, UI_DIALOG_TRANSITION_MS);
+  const modalRef = useModalFocus(isOpen, shouldRender, onClose);
 
   useEffect(() => {
     if (!isOpen) {
@@ -59,21 +61,26 @@ export function SettingsDialog({
   if (!shouldRender) return null;
 
   const categoryButtonClass = (category: SettingsCategory) =>
-    `mx-2 flex w-[calc(100%-1rem)] items-center rounded-lg px-3 py-2 text-left text-sm transition-colors ${
+    `flex w-full items-center rounded-lg px-3 py-2 text-left text-sm transition-colors ${
       activeCategory === category
-        ? 'bg-accent/14 font-medium text-accent'
+        ? 'bg-accent/14 font-semibold text-accent-ink'
         : 'text-text-muted hover:bg-[var(--ui-hover)] hover:text-text-dark'
     }`;
 
   return (
-    <div className={`fixed ${UI_CONTENT_OVERLAY_INSET_CLASS} z-50 flex items-center justify-center`}>
+    <div className={`fixed ${UI_CONTENT_OVERLAY_INSET_CLASS} z-50 flex items-center justify-center`} {...(!isOpen ? { inert: '' } : {})}>
       <div
         className={`absolute inset-0 bg-black/65 transition-opacity duration-200 ${isVisible ? 'opacity-100' : 'opacity-0'}`}
         onClick={onClose}
       />
       <div className="relative w-[min(94vw,920px)]">
         <div
-          className={`relative mx-auto flex h-[min(84vh,720px)] w-full overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] shadow-[var(--ui-shadow-panel)] transition-opacity duration-200 ${isVisible ? 'opacity-100' : 'opacity-0'}`}
+          ref={modalRef}
+          role="dialog"
+          aria-label={t('settings.title')}
+          aria-modal="true"
+          tabIndex={-1}
+          className={`ui-panel relative mx-auto flex h-[min(84vh,720px)] w-full overflow-hidden border transition-opacity duration-200 ${isVisible ? 'opacity-100' : 'opacity-0'}`}
         >
           <UiTooltip content={t('common.close')}>
             <button
@@ -87,17 +94,16 @@ export function SettingsDialog({
           </UiTooltip>
 
           <div className="flex w-[200px] shrink-0 flex-col border-r border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]">
-            <div className="px-4 py-4">
-              <span className="text-xs font-medium text-text-muted">{t('settings.title')}</span>
-            </div>
-            <nav className="flex-1 space-y-0.5">
+            <div className="px-5 py-4 text-base font-semibold leading-6">{t('settings.title')}</div>
+            <nav aria-label={t('settings.title')} className="ui-scrollbar flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-1">
               {NAV_ITEMS.map((category, index) => (
                 category === null ? (
-                  <div key={`divider-${index}`} className="mx-4 my-2 border-t border-[var(--ui-border-soft)]" />
+                  <div key={`divider-${index}`} className="mx-3 my-2 border-t border-[var(--ui-border-soft)]" />
                 ) : (
                   <button
                     key={category}
                     type="button"
+                    aria-current={activeCategory === category ? 'page' : undefined}
                     onClick={() => setActiveCategory(category)}
                     className={categoryButtonClass(category)}
                   >
@@ -116,10 +122,10 @@ export function SettingsDialog({
               <span className="shrink-0 text-xs text-text-muted">{t('settings.autosaveHint')}</span>
             </div>
 
-            <div className="ui-scrollbar flex-1 overflow-y-auto px-6">
+            <div key={activeCategory} className="ui-scrollbar min-h-0 flex-1 overflow-y-auto px-6">
               {activeCategory === 'account' && <AccountSettings onLoggedOut={onClose} />}
               {activeCategory === 'overview' && (
-                <div className="py-5">
+                <div className="py-6">
                   <SettingsOverview
                     appUpdate={appUpdate}
                     onNavigate={(target) => {

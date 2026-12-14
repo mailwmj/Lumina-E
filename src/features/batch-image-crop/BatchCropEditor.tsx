@@ -147,9 +147,15 @@ export function BatchCropEditor({
 
   if (!item) {
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-5 bg-bg-dark">
-        <ImagePlus className="h-10 w-10 text-text-muted opacity-50" aria-hidden="true" />
-        <UiButton type="button" variant="primary" disabled={busy || !canChooseImages} onClick={onChooseImages} className="gap-2">
+      <div className="flex min-w-0 flex-1 flex-col items-center justify-center bg-bg-dark p-6 text-center">
+        <ImagePlus className="mb-4 h-10 w-10 text-text-muted" />
+        <h1 className="text-xl font-semibold leading-tight">
+          {canChooseImages ? t('batchCrop.readyToAdd') : t('batchCrop.chooseSizeFirst')}
+        </h1>
+        <p className="mt-2 text-sm leading-normal text-text-muted">
+          {canChooseImages ? `${target.width} × ${target.height} px` : t('batchCrop.sizeHint')}
+        </p>
+        <UiButton type="button" variant="primary" disabled={busy || !canChooseImages} onClick={onChooseImages} className="mt-6 gap-2">
           <Plus className="h-4 w-4" />
           {t('batchCrop.addImages')}
         </UiButton>

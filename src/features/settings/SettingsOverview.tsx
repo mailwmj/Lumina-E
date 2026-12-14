@@ -12,8 +12,8 @@ import {
 import { useSettingsStore } from '@/stores/settingsStore';
 
 const LEVEL_STYLE: Record<CapabilityLevel, { card: string; dot: string }> = {
-  ready: { card: 'border-[var(--ui-border-soft)]', dot: 'bg-emerald-500' },
-  warn: { card: 'border-amber-500/40', dot: 'bg-amber-500' },
+  ready: { card: 'border-[var(--ui-border-soft)]', dot: 'bg-success' },
+  warn: { card: 'border-warning/40', dot: 'bg-warning' },
   missing: { card: 'border-dashed border-[var(--ui-border-strong)]', dot: 'bg-text-muted/40' },
 };
 
@@ -68,13 +68,13 @@ export function SettingsOverview({ onNavigate, appUpdate }: SettingsOverviewProp
               key={capability.key}
               type="button"
               onClick={() => onNavigate(capability.target)}
-              className={`group rounded-lg border ${style.card} bg-[var(--ui-surface-field)] p-4 text-left transition-colors hover:bg-[var(--ui-hover)]`}
+              className={`group min-w-0 rounded-lg border ${style.card} bg-[var(--ui-surface-field)] p-4 text-left transition-colors hover:bg-[var(--ui-hover)]`}
             >
               <div className="flex items-center justify-between gap-3">
                 <span className="text-sm font-medium text-text-dark">
                   {t(`settings.capability.${capability.key}`)}
                 </span>
-                <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-text-muted">
+                <span className="inline-flex shrink-0 items-center gap-1 text-xs text-text-muted">
                   <span className={`h-2 w-2 rounded-full ${style.dot}`} />
                   {t(`settings.capabilityLevel.${capability.level}`)}
                 </span>
@@ -82,9 +82,9 @@ export function SettingsOverview({ onNavigate, appUpdate }: SettingsOverviewProp
               <p className="mt-2 min-h-[2.5rem] break-words text-xs leading-5 text-text-muted">
                 {summarize(capability)}
               </p>
-              <span className="mt-2 inline-flex items-center text-xs font-medium text-accent">
+              <span className="mt-2 inline-flex items-center text-xs font-medium text-accent-ink">
                 {t(`settings.capabilityAction.${capability.level}`)}
-                <ChevronRight className="ml-0.5 h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                <ChevronRight className="ml-1 h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
               </span>
             </button>
           );

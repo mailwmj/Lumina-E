@@ -44,7 +44,7 @@ export function AgentComposer({ thread, busy, awaitingAnswer, onSend, onStop, on
   };
 
   return (
-    <div className={cn('relative shrink-0 space-y-2 px-3 pb-3', draft.refs.length ? 'pt-1' : 'pt-0')}>
+    <div className={cn('relative shrink-0 space-y-2 px-4 pb-4', draft.refs.length ? 'pt-1' : 'pt-0')}>
       <DraftRefChips refs={draft.refs} onRemove={(id) => removeDraftRef(thread.id, id)} />
       <div className="relative">
         <AnimatePresence>
@@ -59,6 +59,7 @@ export function AgentComposer({ thread, busy, awaitingAnswer, onSend, onStop, on
           ) : null}
         </AnimatePresence>
         <PromptInput
+          className="rounded-[var(--ui-radius-panel)] border-[var(--ui-border-strong)] focus-within:border-[var(--ui-focus)] [&_textarea]:pt-1 [&_textarea]:placeholder:text-text-muted [&_button[type=submit]]:shrink-0"
           placeholder={placeholder}
           labels={{
             addToPrompt: t('agent.composer.addToPrompt'),

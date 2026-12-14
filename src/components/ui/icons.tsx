@@ -50,6 +50,7 @@ import {
   Refresh01Icon,
   RotateLeft02Icon,
   Scissor01Icon,
+  Search01Icon,
   Settings02Icon,
   SlidersHorizontalIcon,
   SparklesIcon,
@@ -127,6 +128,7 @@ export const Redo2 = createNamedIcon(Redo02Icon, 'Redo2');
 export const RefreshCw = createNamedIcon(Refresh01Icon, 'RefreshCw');
 export const RotateCcw = createNamedIcon(RotateLeft02Icon, 'RotateCcw');
 export const Scissors = createNamedIcon(Scissor01Icon, 'Scissors');
+export const Search = createNamedIcon(Search01Icon, 'Search');
 export const Settings = createNamedIcon(Settings02Icon, 'Settings');
 export const SlidersHorizontal = createNamedIcon(SlidersHorizontalIcon, 'SlidersHorizontal');
 export const Sparkles = createNamedIcon(SparklesIcon, 'Sparkles');

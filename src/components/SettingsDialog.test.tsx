@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,6 +46,32 @@ describe('SettingsDialog', () => {
     container.remove();
     useManagedCatalogStore.getState().clear();
     vi.unstubAllGlobals();
+  });
+
+  it('keeps keyboard focus inside settings and returns it to the opener on Escape', async () => {
+    function SettingsEntry() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>Open settings</button>
+          <SettingsDialog isOpen={open} onClose={() => setOpen(false)} />
+        </>
+      );
+    }
+
+    await act(async () => root.render(<SettingsEntry />));
+    const entry = container.querySelector('button')!;
+    entry.focus();
+    await click(entry);
+    const dialog = container.querySelector('[role="dialog"][aria-modal="true"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.contains(document.activeElement)).toBe(true);
+    expect(dialog!.querySelector('nav [aria-current="page"]')?.textContent).toBe('概览');
+    await click(buttonWithText('生成偏好'));
+    expect(dialog!.querySelector('nav [aria-current="page"]')?.textContent).toBe('生成偏好');
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    expect(dialog!.closest('[inert]')).not.toBeNull();
+    expect(document.activeElement).toBe(entry);
   });
 
   it('opens on the overview without model services tab and routes polish cards to generation', async () => {

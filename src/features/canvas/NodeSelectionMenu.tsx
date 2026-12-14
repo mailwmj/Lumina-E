@@ -39,13 +39,8 @@ export function NodeSelectionMenu({
   // single-column for drag-connect menu (with allowedTypes filter)
   const isDoubleColumn = !allowedTypes;
 
-  const allowedTypeSet = useMemo(
-    () => (allowedTypes ? new Set(allowedTypes) : null),
-    [allowedTypes]
-  );
-
   const menuItems = useMemo(() => {
-    const candidates = !allowedTypeSet || !allowedTypes
+    const candidates = !allowedTypes
       ? nodeCatalog.getMenuDefinitions()
       : Array.from(new Set(allowedTypes)).map((type) => nodeCatalog.getDefinition(type));
 
@@ -64,12 +59,12 @@ export function NodeSelectionMenu({
     }
 
     return Array.from(dedupedByLabel.values());
-  }, [allowedTypeSet, allowedTypes]);
+  }, [allowedTypes]);
 
-  // Split items into two columns for double-column layout
   const halfLength = Math.ceil(menuItems.length / 2);
-  const leftColumnItems = isDoubleColumn ? menuItems.slice(0, halfLength) : menuItems;
-  const rightColumnItems = isDoubleColumn ? menuItems.slice(halfLength) : [];
+  const columns = isDoubleColumn
+    ? [menuItems.slice(0, halfLength), menuItems.slice(halfLength)]
+    : [menuItems];
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -84,13 +79,15 @@ export function NodeSelectionMenu({
       const menu = menuRef.current;
       const parent = menu?.parentElement;
       if (!menu || !parent) return;
+      const left = isDoubleColumn ? position.x - menu.offsetWidth / 2 : position.x;
       setBoundedPosition({
-        x: Math.max(8, Math.min(position.x, parent.clientWidth - menu.offsetWidth - 8)),
+        x: Math.max(8, Math.min(left, parent.clientWidth - menu.offsetWidth - 8)),
         y: Math.max(8, Math.min(position.y, parent.clientHeight - menu.offsetHeight - 8)),
       });
     };
     updatePosition();
     const observer = new ResizeObserver(updatePosition);
+    if (menuRef.current) observer.observe(menuRef.current);
     if (menuRef.current?.parentElement) observer.observe(menuRef.current.parentElement);
     return () => observer.disconnect();
   }, [position.x, position.y, menuItems.length, isDoubleColumn]);
@@ -118,6 +115,8 @@ export function NodeSelectionMenu({
   return (
     <div
       ref={menuRef}
+      role="group"
+      aria-label={t('canvas.addNode')}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.stopPropagation();
@@ -125,7 +124,7 @@ export function NodeSelectionMenu({
         }
       }}
       className={`
-        ui-scrollbar absolute z-50 overflow-y-auto rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-1 shadow-[var(--ui-shadow-panel)]
+        ui-scrollbar absolute z-50 overflow-y-auto rounded-[var(--ui-radius-panel)] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-2 shadow-[var(--ui-shadow-panel)]
         transition-[opacity,transform] duration-150 ease-ui-out
         ${isVisible ? 'translate-y-0 opacity-100' : '-translate-y-1 opacity-0'}
       `}
@@ -137,51 +136,30 @@ export function NodeSelectionMenu({
         maxHeight: 'calc(100% - 16px)',
       }}
     >
-      <div className={`flex ${isDoubleColumn ? '' : ''}`}>
-        {/* Left column or single column */}
-        <div className={`flex-1 ${isDoubleColumn ? '' : ''}`}>
-          {leftColumnItems.map((item) => {
-            const Icon = iconMap[item.menuIcon] ?? Image;
-            return (
-              <button
-                key={item.type}
-                className="flex h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--ui-hover)]"
-                onClick={() => {
-                  handleClose();
-                  setTimeout(() => onSelect(item.type), UI_POPOVER_TRANSITION_MS + 10);
-                }}
-              >
-                <div className="flex h-7 w-7 items-center justify-center rounded-md bg-accent/10">
-                  <Icon className="h-4 w-4 text-text-dark" />
-                </div>
-                <span className="text-sm text-text-dark">{t(item.menuLabelKey)}</span>
-              </button>
-            );
-          })}
-        </div>
-        {/* Right column - only for double column layout */}
-        {isDoubleColumn && rightColumnItems.length > 0 && (
-                  <div className="flex-1 border-l border-[var(--ui-border-soft)] pl-1">
-            {rightColumnItems.map((item) => {
+      <div className="flex gap-2">
+        {columns.map((items, column) => (
+          <div key={column} className="min-w-0 flex-1 space-y-1">
+            {items.map((item) => {
               const Icon = iconMap[item.menuIcon] ?? Image;
               return (
                 <button
                   key={item.type}
-                  className="flex h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--ui-hover)]"
+                  type="button"
+                  className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-sm leading-normal transition-colors hover:bg-[var(--ui-hover)] focus-visible:bg-[var(--ui-hover)]"
                   onClick={() => {
                     handleClose();
                     setTimeout(() => onSelect(item.type), UI_POPOVER_TRANSITION_MS + 10);
                   }}
                 >
-                  <div className="flex h-7 w-7 items-center justify-center rounded-md bg-accent/10">
-                    <Icon className="h-4 w-4 text-text-dark" />
-                  </div>
-                  <span className="text-sm text-text-dark">{t(item.menuLabelKey)}</span>
+                  <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-accent/10 text-accent-ink">
+                    <Icon className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0 break-words">{t(item.menuLabelKey)}</span>
                 </button>
               );
             })}
           </div>
-        )}
+        ))}
       </div>
     </div>
   );

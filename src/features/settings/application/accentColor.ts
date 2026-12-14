@@ -75,5 +75,8 @@ export function getAccentForeground(input: unknown): string {
   const accent = normalizeAccentColor(input);
   const darkContrast = getContrastRatio(accent, DARK_ACCENT_FOREGROUND);
   const lightContrast = getContrastRatio(accent, LIGHT_ACCENT_FOREGROUND);
+  if (Math.max(darkContrast, lightContrast) < 4.5) {
+    return getContrastRatio(accent, '#000000') >= 4.5 ? '#000000' : '#FFFFFF';
+  }
   return darkContrast >= lightContrast ? DARK_ACCENT_FOREGROUND : LIGHT_ACCENT_FOREGROUND;
 }
