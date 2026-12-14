@@ -1,0 +1,61 @@
+name: Package macOS Agent test
+on:
+  push:
+    branches: ['codex/agent-canvas-test-20261214']
+    paths: ['.github/workflows/package-mac-test.yml']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: '.nvmrc'
+      - name: Verify original DMG from build 49254287415
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16736489152/zip" > original.zip
+          echo 'f5717f3aeb6e9c9adcaff98b8a2091796d18d5210851ed903b76a3c75659bed6  original.zip' | shasum -a 256 -c -
+          unzip -p original.zip 'Lumina_0.2.75_universal.dmg' > original.dmg
+          hdiutil verify original.dmg
+      - name: Sign the bundled canvas agent and test app
+        run: |
+          mkdir -p original signed
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$PWD/original" original.dmg
+          trap 'hdiutil detach "$PWD/original"' EXIT
+          app="$PWD/signed/Lumina Agent Test.app"
+          ditto original/Lumina.app "$app"
+          codesign --force --sign - --timestamp=none --identifier lol.wmj.luminae.canvas-agent "$app/Contents/MacOS/lumina-canvas-agent"
+          codesign --force --sign - --timestamp=none "$app"
+          codesign --verify --strict --deep --all-architectures --verbose=2 "$app"
+      - name: Create and check the universal test image
+        run: |
+          image="$PWD/Lumina-Agent-Test-083fb15-macOS.dmg"
+          hdiutil create -volname 'Lumina Agent Test' -srcfolder "$PWD/signed" -format UDZO -fs HFS+ "$image"
+          hdiutil verify "$image"
+          mkdir package
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$PWD/package" "$image"
+          trap 'hdiutil detach "$PWD/package"' EXIT
+          app="$PWD/package/Lumina Agent Test.app"
+          codesign --verify --strict --deep --all-architectures --verbose=2 "$app"
+          for binary in lumina lumina-canvas-agent; do
+            archs="$(lipo -archs "$app/Contents/MacOS/$binary")"
+            echo "$binary $archs"
+            [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]] || exit 1
+          done
+          node scripts/smoke-canvas-agent-sidecar.mjs --executable "$app/Contents/MacOS/lumina-canvas-agent"
+          shasum -a 256 "$image"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-agent-test
+          path: 'Lumina-Agent-Test-083fb15-macOS.dmg'
+          if-no-files-found: error
