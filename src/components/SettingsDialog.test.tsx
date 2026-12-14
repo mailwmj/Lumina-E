@@ -4,6 +4,7 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useAppUpdate } from '@/features/app-update/useAppUpdate';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import i18n from '@/i18n';
 import { useSettingsStore } from '@/stores/settingsStore';
@@ -90,6 +91,44 @@ describe('SettingsDialog', () => {
 
     expect(headings()).toContain('生成偏好');
     expect(container.textContent).toContain('Studio Text 1');
+  });
+
+  it('keeps manual version checks in About and only labels preference pages as auto-saved', async () => {
+    function DesktopSettings() {
+      const update = useAppUpdate({ activeNodes: () => [], flush: async () => true });
+      return <SettingsDialog isOpen onClose={() => undefined} appUpdate={update} />;
+    }
+    await act(async () => root.render(<DesktopSettings />));
+    expect(buttonWithText('检查更新')).toBeUndefined();
+    await click(buttonWithText('关于'));
+    expect(headings()).toContain('关于');
+    expect(buttonWithText('检查更新')).toBeDefined();
+    expect(container.textContent).not.toContain('更改会自动保存');
+    await click(buttonWithText('账号'));
+    expect(container.textContent).not.toContain('更改会自动保存');
+    expect(buttonWithText('检查更新')).toBeUndefined();
+    await click(buttonWithText('画布与外观'));
+    expect(container.textContent).toContain('更改会自动保存');
+    await click(buttonWithText('问题反馈'));
+    expect(container.querySelector('textarea')).toBeTruthy();
+    expect(container.textContent).not.toContain('更改会自动保存');
+  });
+
+  it('masks a revealed password when moving to the next field even if the toggle does not receive focus', async () => {
+    await act(async () => {
+      root.render(<SettingsDialog isOpen initialCategory="account" onClose={() => undefined} />);
+    });
+    const fields = container.querySelectorAll<HTMLInputElement>('form input');
+    const toggle = container.querySelector<HTMLButtonElement>('form button[type="button"]')!;
+
+    // A pointer click in WebKit can leave the button unfocused.
+    await act(async () => {
+      (document.activeElement as HTMLElement).blur();
+      toggle.click();
+    });
+    expect(fields[0].getAttribute('type')).toBe('text');
+    await act(async () => fields[1].focus());
+    expect(fields[0].getAttribute('type')).toBe('password');
   });
 
   it('applies a change immediately, with no save button to forget', async () => {

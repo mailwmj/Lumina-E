@@ -91,7 +91,7 @@ export function SettingsTextArea({ value, onCommit, onBlur, className = '', ...p
         commit();
         onBlur?.(event);
       }}
-      className={`ui-scrollbar w-full resize-y rounded border border-border-dark bg-surface-dark px-3 py-2 text-sm text-text-dark placeholder:text-text-muted ${className}`}
+      className={`ui-field ui-scrollbar block w-full resize-y border px-3 py-2 text-sm leading-6 ${className}`}
     />
   );
 }

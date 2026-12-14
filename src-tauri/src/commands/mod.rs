@@ -3,6 +3,7 @@ pub mod ai;
 pub mod batch_image_composition;
 pub mod batch_image_crop;
 pub mod cleanup;
+pub mod feedback;
 pub mod image;
 pub mod image_display_tiers;
 pub mod image_metadata;

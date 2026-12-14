@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { UiButton } from '@/components/ui';
+import { RefreshCw } from '@/components/ui/icons';
 import { getAppVersion, updateErrorKeys } from './appUpdateIpc';
 import type { AppUpdateController } from './useAppUpdate';
 
@@ -19,23 +20,26 @@ export function AppUpdateSettings({ update }: { update: UpdateSettings }) {
   }, []);
 
   return (
-    <div className="mb-4 border-b border-[var(--ui-border-soft)] pb-4">
+    <div className="px-5 py-4">
       <div className="flex items-center justify-between gap-3">
-        <p className="text-sm text-text-dark">
+        <p className="select-text text-sm font-medium text-text-dark">
           {version?.ok ? t('appUpdate.currentVersion', { version: version.value })
             : version && t('appUpdate.versionUnavailable')}
         </p>
         <UiButton
           type="button"
           size="sm"
+          variant="primary"
+          className="gap-2"
           disabled={checking || notice?.phase === 'downloading' || notice?.phase === 'installing' || confirming !== null}
           onClick={() => void update.check(true)}
         >
+          <RefreshCw size={14} className={checking ? 'motion-safe:animate-spin' : undefined} />
           {checking ? t('appUpdate.checking') : t('appUpdate.check')}
         </UiButton>
       </div>
-      {feedback && (
-        <p role="status" className="mt-2 text-xs text-text-muted">
+      {!checking && feedback && (
+        <p role="status" className={`mt-2 text-xs ${'error' in feedback ? 'text-danger' : 'text-text-muted'}`}>
           {'error' in feedback ? t(updateErrorKeys[feedback.error]) : feedback.info
             ? t('appUpdate.available', { version: feedback.info.version }) : t('appUpdate.upToDate')}
         </p>

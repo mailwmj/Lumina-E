@@ -16,7 +16,7 @@ export function AgentSettings() {
   const setReasoningEffort = useAgentSettingsStore((state) => state.setReasoningEffort);
 
   return (
-    <div className="grid gap-3 py-4 sm:grid-cols-2">
+    <div className="grid gap-3 sm:grid-cols-2">
       <label className="block">
         <span className="mb-1 block text-xs font-medium text-text-dark">
           {t('settings.agentMaxImagesPerTurn')}

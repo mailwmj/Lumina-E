@@ -201,6 +201,8 @@
       "consoleOutput": "控制台输出",
       "persist": "持久化到文件",
       "consoleTimestamps": "控制台时间戳",
+      "resetDone": "已恢复默认日志设置",
+      "copyFailed": "复制日志失败",
       "openFolderError": "无法打开日志目录",
       "openFolder": "打开日志目录",
       "copyAll": "复制最近100条",
@@ -210,6 +212,34 @@
   "app": {
     "title": "流光",
     "subtitle": "智能视觉创作工作台"
+  },
+  "feedback": {
+    "copy": "复制脱敏日志",
+    "copied": "已复制",
+    "copyFailed": "复制失败",
+    "description": "问题描述",
+    "placeholder": "请描述当时的操作和出现的问题。可在这里直接粘贴截图。",
+    "add": "添加截图",
+    "hint": "最多 3 张，支持 PNG、JPEG、WebP，单张不超过 8 MB",
+    "image": "截图 {{number}}",
+    "remove": "移除截图 {{number}}",
+    "send": "提交反馈并上传日志",
+    "sending": "正在提交…",
+    "sent": "反馈已提交",
+    "receipt": "反馈编号",
+    "error": {
+      "not_configured": "此版本未配置反馈服务，无法提交。请联系管理员。",
+      "logs_unavailable": "无法读取诊断日志，请稍后重新打开问题反馈。",
+      "invalid_draft": "请检查问题描述和截图。",
+      "invalid_image": "截图无法处理。请检查数量、格式和大小，或缩小图片后重试。",
+      "rate_limited": "反馈服务暂时达到限额，请稍后重试。",
+      "delivery_failed": "未收到提交确认。请检查网络后重试。"
+    },
+    "copyId": "复制",
+    "screenshots": "截图",
+    "drop": "点击添加或拖入截图（选填）",
+    "thanks": "感谢你的反馈。后续沟通时，可以提供下方编号。",
+    "done": "完成"
   },
   "appUpdate": {
     "currentVersion": "当前版本 {{version}}",
@@ -877,7 +907,7 @@
     "accentColor": "强调色",
     "resetAccentColor": "恢复默认",
     "downloadPresetPaths": "下载预设路径",
-    "downloadPresetPathsDesc": "用于节点工具条下载菜单中的快速保存目录（最多 8 个）",
+    "downloadPresetPathsDesc": "在节点的下载菜单中，可直接选择下方目录保存文件。",
     "storyboardGenKeepStyleConsistent": "分镜图风格与参考图保持一致",
     "storyboardGenKeepStyleConsistentDesc": "启用后，分镜生成提示词会追加“图片风格与参考图保持一致”。",
     "storyboardGenDisableTextInImage": "分镜图禁止生成描述文本",
@@ -886,7 +916,8 @@
     "ignoreAtTagWhenCopyingAndGeneratingDesc": "启用后，复制文本和写入图片分镜元数据时会忽略类似“@图1”的标签；发送生成请求时仅移除“@”并保留“图1”。",
     "useUploadFilenameAsNodeTitle": "上传节点自动使用文件名作为标题",
     "useUploadFilenameAsNodeTitleDesc": "启用后，新上传图片会默认使用文件名作为节点标题（仍可双击手动重命名）。",
-    "downloadPathPlaceholder": "输入目录路径，例如 /Users/name/Pictures/Storyboard 或 D:\\\\Images\\\\Storyboard",
+    "folderPickerFailed": "无法打开文件夹选择器，请手动输入路径。",
+    "downloadPathPlaceholder": "输入或粘贴文件夹路径",
     "addPath": "添加路径",
     "chooseFolder": "选择文件夹",
     "noDownloadPresetPaths": "暂无预设路径",
@@ -935,11 +966,15 @@
       "canvasAppearance": "画布与外观",
       "files": "文件与下载",
       "integration": "集成",
+      "feedback": "问题反馈",
+      "about": "关于",
       "advanced": "高级"
     },
     "autosaveHint": "更改会自动保存",
-    "overviewAllReady": "所有功能都已就绪。",
-    "overviewNeedsAttention": "还有功能没准备好，点击卡片直接去处理。",
+    "shortcuts": "常用设置",
+    "folderCount": "{{count}} 个预设目录",
+    "agentAllowed": "已允许外部 Agent 访问",
+    "agentBlocked": "未允许外部 Agent 访问",
     "capability": {
       "image": "图片生成",
       "video": "视频生成",
@@ -950,11 +985,6 @@
       "ready": "可用",
       "warn": "需要处理",
       "missing": "未配置"
-    },
-    "capabilityAction": {
-      "ready": "管理",
-      "warn": "去处理",
-      "missing": "去配置"
     },
     "capabilitySummary": {
       "polishReady": "使用 {{model}}",
@@ -1016,6 +1046,8 @@
     },
     "account": {
       "enterprise": "企业",
+      "showField": "显示{{field}}",
+      "hideField": "隐藏{{field}}",
       "displayName": "姓名",
       "logout": "退出登录"
     },

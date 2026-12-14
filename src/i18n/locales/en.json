@@ -208,6 +208,8 @@
       "consoleOutput": "Console output",
       "persist": "Persist to file",
       "consoleTimestamps": "Console timestamps",
+      "resetDone": "Log settings reset",
+      "copyFailed": "Could not copy logs",
       "openFolderError": "Failed to open log directory",
       "openFolder": "Open log directory",
       "copyAll": "Copy last 100",
@@ -217,6 +219,34 @@
   "app": {
     "title": "Lumina",
     "subtitle": "AI Creative Workbench"
+  },
+  "feedback": {
+    "copy": "Copy logs",
+    "copied": "Copied",
+    "copyFailed": "Copy failed",
+    "description": "Describe the issue",
+    "placeholder": "Describe what happened. You can paste screenshots directly here.",
+    "add": "Add screenshot",
+    "hint": "Up to 3 images · PNG, JPEG or WebP · 8 MB each",
+    "image": "Screenshot {{number}}",
+    "remove": "Remove screenshot {{number}}",
+    "send": "Submit feedback and logs",
+    "sending": "Submitting…",
+    "sent": "Report submitted",
+    "receipt": "Report ID",
+    "error": {
+      "not_configured": "Reporting is not configured for this build. Contact your administrator.",
+      "logs_unavailable": "Unable to read diagnostic logs. Reopen this page to try again.",
+      "invalid_draft": "Check the description and screenshots.",
+      "invalid_image": "Check the number, format and size of the images or try a smaller screenshot.",
+      "rate_limited": "The reporting service has reached its limit. Try again later.",
+      "delivery_failed": "Submission was not confirmed. Check your connection and try again."
+    },
+    "copyId": "Copy",
+    "screenshots": "Screenshots",
+    "drop": "Choose or drop screenshots (optional)",
+    "thanks": "Thanks for your feedback. Use this ID if you follow up.",
+    "done": "Done"
   },
   "appUpdate": {
     "currentVersion": "Current version {{version}}",
@@ -889,7 +919,7 @@
     "accentColor": "Accent Color",
     "resetAccentColor": "Reset",
     "downloadPresetPaths": "Download Preset Paths",
-    "downloadPresetPathsDesc": "Used by node toolbar download menu for quick-save directories (up to 8).",
+    "downloadPresetPathsDesc": "Save directly to these folders from the node download menu.",
     "storyboardGenKeepStyleConsistent": "Keep storyboard style aligned with references",
     "storyboardGenKeepStyleConsistentDesc": "When enabled, storyboard generation prompt appends \"图片风格与参考图保持一致\".",
     "storyboardGenDisableTextInImage": "Disallow descriptive text in storyboard image",
@@ -898,7 +928,8 @@
     "ignoreAtTagWhenCopyingAndGeneratingDesc": "When enabled, copied text and embedded storyboard metadata remove tags like \"@图1\"; generation requests only remove \"@\" and keep \"图1\".",
     "useUploadFilenameAsNodeTitle": "Use uploaded filename as node title",
     "useUploadFilenameAsNodeTitleDesc": "When enabled, newly uploaded images use the file name as the node title by default (still editable via double-click).",
-    "downloadPathPlaceholder": "Input folder path, e.g. /Users/name/Pictures/Storyboard or D:\\\\Images\\\\Storyboard",
+    "folderPickerFailed": "Could not open the folder picker. Enter the path manually.",
+    "downloadPathPlaceholder": "Enter or paste a folder path",
     "addPath": "Add Path",
     "chooseFolder": "Choose Folder",
     "noDownloadPresetPaths": "No preset path yet",
@@ -944,14 +975,19 @@
       "overview": "Overview",
       "services": "Model services",
       "generation": "Generation",
-      "canvasAppearance": "Canvas & appearance",
+      "canvasAppearance": "Canvas & theme",
       "files": "Files & downloads",
       "integration": "Integrations",
+      "feedback": "Report a problem",
+      "about": "About",
       "advanced": "Advanced"
     },
     "autosaveHint": "Changes save automatically",
-    "overviewAllReady": "Everything is ready.",
-    "overviewNeedsAttention": "Some features aren't ready yet. Click a card to fix it.",
+    "shortcuts": "Quick settings",
+    "folderCount_one": "{{count}} preset folder",
+    "folderCount_other": "{{count}} preset folders",
+    "agentAllowed": "External access allowed",
+    "agentBlocked": "External access disabled",
     "capability": {
       "image": "Image generation",
       "video": "Video generation",
@@ -962,11 +998,6 @@
       "ready": "Ready",
       "warn": "Needs attention",
       "missing": "Not set up"
-    },
-    "capabilityAction": {
-      "ready": "Manage",
-      "warn": "Fix",
-      "missing": "Set up"
     },
     "capabilitySummary": {
       "polishReady": "Using {{model}}",
@@ -1028,6 +1059,8 @@
     },
     "account": {
       "enterprise": "Enterprise",
+      "showField": "Show {{field}}",
+      "hideField": "Hide {{field}}",
       "displayName": "Name",
       "logout": "Sign out"
     },

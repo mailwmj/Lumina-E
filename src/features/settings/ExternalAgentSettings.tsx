@@ -91,7 +91,7 @@ export function ExternalAgentSettings({
   const readiness = resolveReadiness(value.enabled, runtime, health, runtimeError);
 
   return (
-    <div className="space-y-5 py-5">
+    <div className="space-y-6 py-6">
       <SettingsCheckboxCard
         checked={value.enabled}
         onCheckedChange={(enabled) => onChange({ ...value, enabled })}
@@ -100,7 +100,7 @@ export function ExternalAgentSettings({
       />
 
       {managedByLumina ? (
-        <section className="border-t border-[var(--ui-border-soft)] pt-5">
+        <section className="rounded-xl border border-[var(--ui-border-soft)] p-5">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
               <h3 className="text-sm font-medium text-text-dark">
@@ -164,7 +164,7 @@ export function ExternalAgentSettings({
                     : <Copy className="h-3.5 w-3.5" />}
                 </UiIconButton>
               </div>
-              <pre className="mt-3 max-h-36 overflow-auto whitespace-pre-wrap break-all border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-3 py-2.5 font-mono text-[11px] leading-5 text-text-dark">
+              <pre className="ui-scrollbar mt-3 max-h-36 select-text overflow-auto rounded-lg whitespace-pre-wrap break-all border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-3 py-2.5 font-mono text-[11px] leading-5 text-text-dark">
                 {runtime.registrationCommand}
               </pre>
             </div>
@@ -172,7 +172,7 @@ export function ExternalAgentSettings({
         </section>
       ) : (
         <>
-          <p className="text-xs leading-5 text-text-muted">
+          <p className="border-t border-[var(--ui-border-soft)] pt-5 text-xs leading-5 text-text-muted">
             {t('settings.externalAgentBrowserDevelopment')}
           </p>
           <section>

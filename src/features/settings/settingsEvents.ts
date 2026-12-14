@@ -5,7 +5,9 @@ export type SettingsCategory =
   | 'canvasAppearance'
   | 'files'
   | 'integration'
-  | 'advanced';
+  | 'advanced'
+  | 'feedback'
+  | 'about';
 
 export interface OpenSettingsEventDetail {
   category?: SettingsCategory;

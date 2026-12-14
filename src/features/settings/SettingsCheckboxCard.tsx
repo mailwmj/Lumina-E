@@ -14,31 +14,17 @@ export function SettingsCheckboxCard({
   onCheckedChange,
 }: SettingsCheckboxCardProps) {
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={() => onCheckedChange(!checked)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          onCheckedChange(!checked);
-        }
-      }}
-      className="w-full border-b border-[var(--ui-border-soft)] py-3 text-left transition-colors hover:bg-[var(--ui-hover)] last:border-b-0"
-    >
-      <div className="flex items-start gap-3">
-        <UiCheckbox
-          aria-label={title}
-          checked={checked}
-          onCheckedChange={onCheckedChange}
-          onClick={(event) => event.stopPropagation()}
-          className="mt-0.5 shrink-0"
-        />
-        <div>
-          <h3 className="text-sm font-medium text-text-dark">{title}</h3>
-          <p className="mt-1 text-xs text-text-muted">{description}</p>
-        </div>
-      </div>
-    </div>
+    <label className="flex cursor-pointer items-center justify-between gap-6 text-left">
+      <span>
+        <span className="block text-sm font-medium text-text-dark">{title}</span>
+        <span className="mt-1 block text-xs leading-5 text-text-muted">{description}</span>
+      </span>
+      <UiCheckbox
+        aria-label={title}
+        checked={checked}
+        onCheckedChange={onCheckedChange}
+        className="shrink-0"
+      />
+    </label>
   );
 }

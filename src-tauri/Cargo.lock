@@ -2785,6 +2785,7 @@ dependencies = [
  "machine-uid",
  "mockito",
  "png 0.17.16",
+ "regex",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",

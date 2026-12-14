@@ -9,6 +9,7 @@ import {
   AspectRatioIcon,
   BlocksIcon,
   BrushIcon,
+  Building03Icon,
   Cancel01Icon,
   CenterFocusIcon,
   ChevronDownIcon,
@@ -35,6 +36,7 @@ import {
   LanguageSquareIcon,
   LayoutGridIcon,
   Loading03Icon,
+  Logout03Icon,
   MagicWand02Icon,
   Maximize02Icon,
   Message02Icon,
@@ -63,6 +65,7 @@ import {
   Undo02Icon,
   Unlink02Icon,
   Upload04Icon,
+  UserCircleIcon,
   Video02Icon,
   VolumeHighIcon,
   ZapIcon,
@@ -89,6 +92,7 @@ export const ArrowRight = createNamedIcon(ArrowRight01Icon, 'ArrowRight');
 export const AspectRatio = createNamedIcon(AspectRatioIcon, 'AspectRatio');
 export const Blocks = createNamedIcon(BlocksIcon, 'Blocks');
 export const Brush = createNamedIcon(BrushIcon, 'Brush');
+export const Building = createNamedIcon(Building03Icon, 'Building');
 export const CenterFocus = createNamedIcon(CenterFocusIcon, 'CenterFocus');
 export const Check = createNamedIcon(Tick02Icon, 'Check');
 export const ChevronDown = createNamedIcon(ChevronDownIcon, 'ChevronDown');
@@ -114,6 +118,7 @@ export const Info = createNamedIcon(InformationCircleIcon, 'Info');
 export const Languages = createNamedIcon(LanguageSquareIcon, 'Languages');
 export const LayoutGrid = createNamedIcon(LayoutGridIcon, 'LayoutGrid');
 export const Loader2 = createNamedIcon(Loading03Icon, 'Loader2');
+export const LogOut = createNamedIcon(Logout03Icon, 'LogOut');
 export const Maximize2 = createNamedIcon(Maximize02Icon, 'Maximize2');
 export const MessageCircle = createNamedIcon(Message02Icon, 'MessageCircle');
 export const Minus = createNamedIcon(MinusSignIcon, 'Minus');
@@ -142,6 +147,7 @@ export const Type = createNamedIcon(TextIcon, 'Type');
 export const Undo2 = createNamedIcon(Undo02Icon, 'Undo2');
 export const Unlink2 = createNamedIcon(Unlink02Icon, 'Unlink2');
 export const Upload = createNamedIcon(Upload04Icon, 'Upload');
+export const User = createNamedIcon(UserCircleIcon, 'User');
 export const Video = createNamedIcon(Video02Icon, 'Video');
 export const Volume2 = createNamedIcon(VolumeHighIcon, 'Volume2');
 export const Wand2 = createNamedIcon(MagicWand02Icon, 'Wand2');

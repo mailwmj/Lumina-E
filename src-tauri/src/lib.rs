@@ -11,6 +11,7 @@ use commands::agent_threads;
 use commands::ai as ai_commands;
 use commands::batch_image_crop;
 use commands::batch_image_composition;
+use commands::feedback;
 use commands::image;
 use commands::image_display_tiers;
 use commands::image_metadata;
@@ -284,6 +285,8 @@ pub fn run() {
             agent_threads::upsert_agent_node_origins,
             agent_threads::list_agent_node_origins,
             system::get_runtime_system_info,
+            feedback::feedback_diagnostics,
+            feedback::submit_feedback,
             logging::append_frontend_log,
             logging::open_log_dir,
             managed::commands::managed_login,

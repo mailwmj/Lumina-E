@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ChevronRight, RotateCcw } from '@/components/ui/icons';
 import { UiSelect } from '@/components/ui';
 import {
   listConfiguredTextModels,
@@ -46,6 +47,7 @@ function PolishProfileSection({
   onChange,
 }: PolishProfileSectionProps) {
   const { t } = useTranslation();
+  const [editingTemplate, setEditingTemplate] = useState(false);
   const managedModels = useManagedCatalogStore((state) => state.models);
   const textModels = useMemo(() => listConfiguredTextModels(managedModels), [managedModels]);
   const resolved = useMemo(
@@ -68,8 +70,8 @@ function PolishProfileSection({
   ) ?? '';
 
   return (
-    <section className="border-b border-[var(--ui-border-soft)] py-4 last:border-b-0">
-      <h3 className="text-sm font-medium text-text-dark">{title}</h3>
+    <section className="rounded-xl border border-[var(--ui-border-soft)] p-4">
+      <h4 className="text-sm font-semibold text-text-dark">{title}</h4>
       <p className="mt-1 text-xs text-text-muted">{description}</p>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -135,24 +137,36 @@ function PolishProfileSection({
         </label>
       </div>
 
-      <div className="mb-2 mt-4 flex items-center justify-between gap-3">
-        <div>
-          <h4 className="text-xs font-medium text-text-dark">{templateTitle}</h4>
-          <p className="mt-1 text-xs text-text-muted">{templateDescription}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => onChange({ ...config, prompt: defaultPrompt })}
-          className="shrink-0 text-xs text-accent-ink hover:underline"
-        >
-          {t('common.restoreDefault')}
-        </button>
-      </div>
-      <SettingsTextArea
-        value={config.prompt}
-        onCommit={(prompt) => onChange({ ...config, prompt })}
-        rows={7}
-      />
+      <details
+        className="group mt-4 border-t border-[var(--ui-border-soft)] pt-3"
+        onToggle={(event) => setEditingTemplate(event.currentTarget.open)}
+      >
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-text-muted hover:text-text-dark [&::-webkit-details-marker]:hidden">
+          <ChevronRight size={14} className="transition-transform group-open:rotate-90" />
+          {templateTitle}
+        </summary>
+        {editingTemplate && (
+          <>
+            <div className="my-2 flex items-center justify-between gap-3">
+              <p className="text-xs leading-5 text-text-muted">{templateDescription}</p>
+              <button
+                type="button"
+                onClick={() => onChange({ ...config, prompt: defaultPrompt })}
+                className="flex shrink-0 items-center gap-1.5 text-xs text-accent-ink hover:underline"
+              >
+                <RotateCcw size={13} />
+                {t('common.restoreDefault')}
+              </button>
+            </div>
+            <SettingsTextArea
+              aria-label={templateTitle}
+              value={config.prompt}
+              onCommit={(prompt) => onChange({ ...config, prompt })}
+              rows={7}
+            />
+          </>
+        )}
+      </details>
     </section>
   );
 }

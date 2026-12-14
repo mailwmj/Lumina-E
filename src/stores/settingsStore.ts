@@ -520,6 +520,8 @@ function normalizeCanvasEdgeRoutingMode(
   return 'spline';
 }
 
+export const MAX_DOWNLOAD_PRESET_PATHS = 8;
+
 function normalizeDownloadPresetPaths(input: unknown): string[] {
   if (!Array.isArray(input)) {
     return [];
@@ -531,7 +533,7 @@ function normalizeDownloadPresetPaths(input: unknown): string[] {
         .map((path) => path.trim())
         .filter((path) => path.length > 0)
     )
-  ).slice(0, 8);
+  ).slice(0, MAX_DOWNLOAD_PRESET_PATHS);
 }
 
 function normalizeBooleanSetting(input: unknown, fallback: boolean): boolean {

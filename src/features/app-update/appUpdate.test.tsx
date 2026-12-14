@@ -7,7 +7,7 @@ import { emit } from '@tauri-apps/api/event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
-import { SettingsOverview } from '@/features/settings/SettingsOverview';
+import { AboutSettings } from '@/features/settings/AboutSettings';
 import { useCanvasStore } from '@/stores/canvasStore';
 import i18n from '@/i18n';
 import { AppUpdateNotice } from './AppUpdateNotice';
@@ -19,7 +19,7 @@ const period = 6 * 60 * 60 * 1000;
 
 function UpdateUi() {
   const update = useAppUpdate({ activeNodes: () => useCanvasStore.getState().nodes, flush: async () => true });
-  return <><SettingsOverview onNavigate={() => {}} appUpdate={update} /><AppUpdateNotice update={update} /></>;
+  return <><AboutSettings update={update} onFeedback={() => {}} /><AppUpdateNotice update={update} /></>;
 }
 
 describe('desktop app updates', () => {
