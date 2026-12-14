@@ -17,6 +17,8 @@ on:
 
 jobs:
   build-windows:
+    # Skip Windows for a manual test build on this macOS test branch.
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.release_tag != ''
     runs-on: windows-latest
     env:
       LUMINA_CONTROL_PLANE_URL: ${{ vars.LUMINA_CONTROL_PLANE_URL || 'https://luminae.wmj.lol' }}
