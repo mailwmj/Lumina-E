@@ -73,9 +73,7 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
   const appTitle = t('app.title');
   const titleText = contextTitle
     ? `${contextTitle} - ${appTitle}`
-    : currentProjectName
-      ? `${currentProjectName} - ${appTitle}`
-      : appTitle;
+    : currentProjectName || appTitle;
 
   const handleMinimize = useCallback(async () => {
     if (!appWindow) return;

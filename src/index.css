@@ -261,6 +261,13 @@ html[data-platform='macos'] #root {
   color: var(--text-muted);
 }
 
+/* An overflowing prompt can make WebKit rasterize the entire zoomed viewport
+   at 1x, even when the prompt is offscreen. Keep idle editors scrollable by
+   script and enable native scrolling on hover or keyboard focus. */
+html[data-platform='macos'] .canvas-surface .react-flow__node [contenteditable][role='textbox']:not(:hover):not(:focus) {
+  overflow-y: hidden;
+}
+
 .canvas-surface :is(textarea, [contenteditable='true'][role='textbox']):focus-visible {
   outline: 2px solid var(--ui-focus);
   outline-offset: -2px;
