@@ -52,6 +52,10 @@ describe('ask_user card', () => {
       interactive={interactive}
       requestedImageCount={null}
       remainingImages={4}
+      review={{ imageModel: undefined, resolution: '2K', canRespond: true, editingId: null, onEdit: () => {} }}
+      revisedCallId={undefined}
+      onLocateGroup={() => {}}
+      onReusePrompt={() => {}}
       onApproval={() => {}}
       onAnswer={onAnswer}
       onLocate={() => {}}

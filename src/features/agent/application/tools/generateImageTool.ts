@@ -5,7 +5,7 @@ import {
   type GenerateImageInput,
   type GenerateImageOutput,
 } from '@/features/agent/domain/agentTools';
-import { waitForImageResults } from '@/features/agent/application/agentImageState';
+import { readAgentImageState, waitForImageResults } from '@/features/agent/application/agentImageState';
 import { resolveGenerationRowPositions } from '@/features/agent/application/generationRowLayout';
 import type { TurnBudgetCounter } from '@/features/agent/application/turnBudget';
 import type { CanvasChangeOperation } from '@/features/canvas-agent/domain/types';
@@ -53,8 +53,11 @@ function createGenerationNodes(
   if (!projectId) {
     throw new Error('No project is open.');
   }
+  const canvas = useCanvasStore.getState();
   const positions = resolveGenerationRowPositions({
-    nodes: useCanvasStore.getState().nodes,
+    nodes: canvas.nodes,
+    edges: canvas.edges,
+    viewport: canvas,
     threadNodeIds,
     referenceNodeIds: input.referenceNodeIds ?? [],
     rows: outputCounts.map((outputCount) => ({ outputCount, aspectRatio: input.aspectRatio })),
@@ -92,10 +95,9 @@ function createGenerationNodes(
   return outputCounts.map((_, index) => applied.nodeIdMap[`agent-gen-${index}`]);
 }
 
-export async function executeGenerateImage(
+async function submitGeneration(
   input: GenerateImageInput,
   context: GenerateImageToolContext,
-  abortSignal?: AbortSignal,
 ): Promise<GenerateImageOutput> {
   const { budget } = context;
   if (!context.imageModelId) {
@@ -148,12 +150,26 @@ export async function executeGenerateImage(
       grantedCount: granted,
       ...(granted < requested ? { truncatedFrom: requested } : {}),
       sourceNodeIds,
-      results: await waitForImageResults(resultNodeIds, abortSignal),
+      results: resultNodeIds.map((id) => readAgentImageState(useCanvasStore.getState().nodes, id)),
       budget: budget.snapshot(),
     };
   } catch (error) {
     return failBeforeSubmission(error instanceof Error ? error.message : String(error));
   }
+}
+
+// The SDK publishes preliminary outputs to the UI and only sends the last one to the model.
+// Bind to the actual result nodes before waiting, even if the user stops listening later.
+export async function* streamGenerateImage(
+  input: GenerateImageInput,
+  context: GenerateImageToolContext,
+  abortSignal: AbortSignal | undefined,
+): AsyncGenerator<GenerateImageOutput> {
+  const submitted = await submitGeneration(input, context);
+  yield submitted;
+  if (submitted.status !== 'completed' || !submitted.results.some((result) => result.status === 'generating')) return;
+  const results = await waitForImageResults(submitted.results.map((result) => result.nodeId), abortSignal);
+  yield { ...submitted, results, budget: context.budget.snapshot() };
 }
 
 export function createGenerateImageTool(context: GenerateImageToolContext) {
@@ -165,6 +181,6 @@ export function createGenerateImageTool(context: GenerateImageToolContext) {
     ].join(' '),
     inputSchema: generateImageInputSchema,
     needsApproval: true,
-    execute: (input, { abortSignal }) => executeGenerateImage(input, context, abortSignal),
+    execute: (input, { abortSignal }) => streamGenerateImage(input, context, abortSignal),
   });
 }

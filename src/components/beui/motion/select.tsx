@@ -66,6 +66,7 @@ interface SelectContextValue {
   /** Closes the panel; focus inside it returns to the trigger. */
   close: () => void;
   reduce: boolean;
+  instant: boolean;
   progress: MotionValue<number>;
   triggerId: string;
   listId: string;
@@ -96,6 +97,7 @@ export interface SelectProps {
   open?: boolean;
   /** Uncontrolled initial open state. Default false. */
   defaultOpen?: boolean;
+  instant?: boolean;
   /**
    * Fires whenever the panel opens or closes. The panel is absolutely
    * positioned inside the field, so a layout that stacks selects has to know
@@ -113,12 +115,14 @@ export function Select({
   onValueChange,
   open: openProp,
   defaultOpen = false,
+  instant = false,
   onOpenChange,
   disabled = false,
   className,
   children,
 }: SelectProps) {
-  const reduce = useReducedMotion() ?? false;
+  const prefersReducedMotion = useReducedMotion();
+  const reduce = instant || !!prefersReducedMotion;
   const baseId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
@@ -181,13 +185,14 @@ export function Select({
 
   // Reduced motion has no travel, so the progress only carries a short fade.
   useEffect(() => {
+    if (instant) return;
     const animation = animate(
       progress,
       open ? 1 : 0,
       reduce ? { duration: 0.12 } : open ? UNFOLD_SPRING : UNFOLD_EXIT,
     );
     return () => animation.stop();
-  }, [open, progress, reduce]);
+  }, [instant, open, progress, reduce]);
 
   // close on outside pointer / escape
   useEffect(() => {
@@ -227,6 +232,7 @@ export function Select({
       rows,
       close,
       reduce,
+      instant,
       progress,
       triggerId: `${baseId}-trigger`,
       listId: `${baseId}-list`,
@@ -245,6 +251,7 @@ export function Select({
       rows,
       close,
       reduce,
+      instant,
       progress,
       baseId,
       disabled,
@@ -300,7 +307,7 @@ export function SelectTrigger({ className, hideChevron = false, children }: Sele
           ctx.setOpen(true);
         }
       }}
-      style={{
+      style={ctx.instant ? undefined : {
         borderTopLeftRadius: ctx.reduce || !isTop ? RADIUS : nearRadius,
         borderTopRightRadius: ctx.reduce || !isTop ? RADIUS : nearRadius,
         borderBottomLeftRadius: ctx.reduce || isTop ? RADIUS : nearRadius,
@@ -317,7 +324,7 @@ export function SelectTrigger({ className, hideChevron = false, children }: Sele
       {hideChevron ? null : (
         <motion.span
           aria-hidden
-          style={{ rotate }}
+          style={{ rotate: ctx.instant ? (ctx.open ? 180 : 0) : rotate }}
           className="text-muted-foreground"
         >
           <ChevronDown className="h-4 w-4" />
@@ -369,22 +376,22 @@ export function SelectContent({ className, children }: SelectContentProps) {
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (!open) setExiting(true);
+    if (!open && !ctx.instant) setExiting(true);
   }
-  const present = open || exiting;
+  const present = open || (!ctx.instant && exiting);
   useMotionValueEvent(progress, "animationComplete", () => {
     if (progress.get() === 0) setExiting(false);
   });
 
   useLayoutEffect(() => {
     const node = panelRef.current;
-    if (!node || !present) return;
+    if (!node || !present || reduce) return;
     const measure = () => setHeight(node.offsetHeight);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [present]);
+  }, [present, reduce]);
 
   // On open, flip upward when there isn't room below and there's more above.
   useLayoutEffect(() => {
@@ -450,10 +457,7 @@ export function SelectContent({ className, children }: SelectContentProps) {
         visibility: present ? undefined : "hidden",
         maxHeight: present ? undefined : 0,
         borderWidth: present ? undefined : 0,
-        y,
-        clipPath,
-        borderRadius,
-        opacity,
+        ...(ctx.instant ? { borderRadius: RADIUS } : { y, clipPath, borderRadius, opacity }),
         pointerEvents: open ? "auto" : "none",
         marginTop: isTop ? 0 : GAP,
         marginBottom: isTop ? GAP : 0,

@@ -6,6 +6,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   type TextareaHTMLAttributes,
   useCallback,
   useEffect,
@@ -73,6 +74,9 @@ export interface PromptInputProps extends Omit<
   onAction?: (action: string) => void;
   onSubmit?: (value: string, model?: string) => void | Promise<void>;
   loading?: boolean;
+  submitDisabled?: boolean;
+  textAreaRef?: RefObject<HTMLTextAreaElement>;
+  attachments?: ReactNode;
   onStop?: () => void;
   minRows?: number;
   maxRows?: number;
@@ -93,6 +97,9 @@ export function PromptInput({
   onAction,
   onSubmit,
   loading = false,
+  submitDisabled,
+  textAreaRef,
+  attachments,
   onStop,
   minRows = 2,
   maxRows = 8,
@@ -107,7 +114,8 @@ export function PromptInput({
 }: PromptInputProps) {
   const reduce = useReducedMotion() ?? false;
   const labels = { ...DEFAULT_LABELS, ...labelOverrides };
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const localRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = textAreaRef ?? localRef;
   const measurementRef = useRef<HTMLDivElement>(null);
   const [internalValue, setInternalValue] = useState(defaultValue);
   const [internalModel, setInternalModel] = useState(
@@ -119,7 +127,7 @@ export function PromptInput({
   const currentModel = models.find(
     (option) => option.value === currentModelValue,
   );
-  const canSubmit = Boolean(currentValue.trim()) && !disabled && !loading;
+  const canSubmit = Boolean(currentValue.trim()) && !disabled && !loading && !submitDisabled;
 
   const resizeTextarea = useCallback(() => {
     const textarea = textareaRef.current;
@@ -133,11 +141,11 @@ export function PromptInput({
     );
     const height = `${nextHeight}px`;
     if (textarea.style.height !== height) textarea.style.height = height;
-  }, [currentValue, maxRows, minRows]);
+  }, [currentValue, maxRows, minRows, textareaRef]);
 
   useLayoutEffect(() => {
     resizeTextarea();
-  }, [resizeTextarea]);
+  }, [resizeTextarea, textareaRef]);
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -160,7 +168,7 @@ export function PromptInput({
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     const prompt = currentValue.trim();
-    if (!prompt || disabled || loading) return;
+    if (!canSubmit) return;
 
     onSubmit?.(prompt, currentModelValue);
     if (value === undefined) setInternalValue("");
@@ -173,7 +181,8 @@ export function PromptInput({
       event.defaultPrevented ||
       event.key !== "Enter" ||
       event.shiftKey ||
-      event.nativeEvent.isComposing
+      event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229
     ) {
       return;
     }
@@ -197,6 +206,7 @@ export function PromptInput({
       >
         {`${currentValue}\u200b`}
       </div>
+      {attachments}
       <textarea
         ref={textareaRef}
         value={currentValue}
@@ -319,6 +329,7 @@ export function PromptInput({
           size="icon"
           disabled={loading ? !onStop : !canSubmit}
           aria-label={loading ? labels.stop : labels.send}
+          title={loading ? labels.stop : labels.send}
           onClick={loading ? onStop : undefined}
           className="ml-auto size-8 rounded-full"
         >

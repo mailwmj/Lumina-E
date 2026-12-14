@@ -1,8 +1,10 @@
 import {
+  CANVAS_NODE_TYPES,
   DEFAULT_NODE_WIDTH,
   type CanvasEdge,
   type CanvasNode,
 } from '@/features/canvas/domain/canvasNodes';
+import { resolveTextGenerationLayout } from './textGenerationLayout';
 
 export interface ImageResultBatchSize {
   width: number;
@@ -13,12 +15,12 @@ export interface ImageResultBatchPlacementInput {
   sourceNodeId: string;
   nodes: readonly CanvasNode[];
   /** Identifies the source's earlier outputs, which a new batch may stack below. */
-  edges: readonly Pick<CanvasEdge, 'source' | 'target'>[];
+  edges: readonly Pick<CanvasEdge, 'source' | 'target' | 'data'>[];
   resultSize: ImageResultBatchSize;
   resultCount: number;
 }
 
-interface CanvasRect {
+export interface CanvasRect {
   x: number;
   y: number;
   width: number;
@@ -34,15 +36,19 @@ export const IMAGE_RESULT_BATCH_GAP = 48;
 
 const FALLBACK_ORIGIN = { x: 100, centerY: 100 };
 
-function resolveNodeSize(node: CanvasNode): ImageResultBatchSize {
+function resolveNodeSize(node: CanvasNode, hasImageContext: boolean, hasTextContext: boolean): ImageResultBatchSize {
   const styleWidth = typeof node.style?.width === 'number' ? node.style.width : null;
   const styleHeight = typeof node.style?.height === 'number' ? node.style.height : null;
   const declaredWidth = typeof node.width === 'number' ? node.width : null;
   const declaredHeight = typeof node.height === 'number' ? node.height : null;
 
+  // A submission can create its outputs before React Flow measures the editor.
+  const initial = node.type === CANVAS_NODE_TYPES.imageEdit
+    ? resolveTextGenerationLayout({ hasImageContext, hasTextContext, hasResult: false })
+    : { width: DEFAULT_NODE_WIDTH, height: 200 };
   return {
-    width: node.measured?.width ?? declaredWidth ?? styleWidth ?? DEFAULT_NODE_WIDTH,
-    height: node.measured?.height ?? declaredHeight ?? styleHeight ?? 200,
+    width: node.measured?.width ?? declaredWidth ?? styleWidth ?? initial.width,
+    height: node.measured?.height ?? declaredHeight ?? styleHeight ?? initial.height,
   };
 }
 
@@ -69,16 +75,24 @@ function resolveAbsolutePosition(
   return { x, y };
 }
 
-function resolveNodeRect(
-  node: CanvasNode,
-  nodesById: ReadonlyMap<string, CanvasNode>
-): CanvasRect {
-  const position = resolveAbsolutePosition(node, nodesById);
-  const size = resolveNodeSize(node);
-  return { ...position, ...size };
+export function resolveCanvasNodeRects(
+  nodes: readonly CanvasNode[],
+  edges: readonly Pick<CanvasEdge, 'source' | 'target' | 'data'>[],
+): Map<string, CanvasRect> {
+  const nodesById = new Map(nodes.map((node) => [node.id, node]));
+  const withImages = new Set<string>();
+  const withText = new Set<string>();
+  for (const edge of edges) {
+    if (edge.data?.valueType === 'text') withText.add(edge.target);
+    else withImages.add(edge.target);
+  }
+  return new Map(nodes.map((node) => [node.id, {
+    ...resolveAbsolutePosition(node, nodesById),
+    ...resolveNodeSize(node, withImages.has(node.id), withText.has(node.id)),
+  }]));
 }
 
-function rectsCollide(left: CanvasRect, right: CanvasRect): boolean {
+export function rectsCollide(left: CanvasRect, right: CanvasRect): boolean {
   return (
     left.x < right.x + right.width + IMAGE_RESULT_BATCH_GAP
     && left.x + left.width + IMAGE_RESULT_BATCH_GAP > right.x
@@ -87,10 +101,17 @@ function rectsCollide(left: CanvasRect, right: CanvasRect): boolean {
   );
 }
 
-function resolveBatchGrid(resultCount: number): { columns: number; rows: number } {
+export function resolveImageResultGrid(resultCount: number, size: ImageResultBatchSize) {
   // 1 result: single slot; 2: vertical comparison strip; 3-4: 2x2 grid.
   const columns = resultCount > 2 ? 2 : 1;
-  return { columns, rows: Math.ceil(resultCount / columns) };
+  const rows = Math.ceil(resultCount / columns);
+  return {
+    columns,
+    block: {
+      width: columns * size.width + (columns - 1) * IMAGE_RESULT_ITEM_GAP,
+      height: rows * size.height + (rows - 1) * IMAGE_RESULT_ITEM_GAP,
+    },
+  };
 }
 
 interface PlacementObstacle extends CanvasRect {
@@ -206,23 +227,18 @@ export function resolveImageResultBatchPositions({
     return [];
   }
 
-  const { columns, rows } = resolveBatchGrid(safeResultCount);
-  const block = {
-    width: columns * resultSize.width + (columns - 1) * IMAGE_RESULT_ITEM_GAP,
-    height: rows * resultSize.height + (rows - 1) * IMAGE_RESULT_ITEM_GAP,
-  };
-  const nodesById = new Map(nodes.map((node) => [node.id, node] as const));
-  const sourceNode = nodesById.get(sourceNodeId);
+  const { columns, block } = resolveImageResultGrid(safeResultCount, resultSize);
+  const rects = resolveCanvasNodeRects(nodes, edges);
+  const sourceRect = rects.get(sourceNodeId);
   let blockPosition: { x: number; y: number };
 
-  if (sourceNode) {
-    const sourceRect = resolveNodeRect(sourceNode, nodesById);
+  if (sourceRect) {
     const ownedIds = new Set(
       edges.filter((edge) => edge.source === sourceNodeId).map((edge) => edge.target)
     );
     const obstacles = nodes
       .filter((node) => node.id !== sourceNodeId)
-      .map((node) => ({ ...resolveNodeRect(node, nodesById), owned: ownedIds.has(node.id) }));
+      .map((node) => ({ ...rects.get(node.id)!, owned: ownedIds.has(node.id) }));
     blockPosition = resolveBatchBlockPosition(
       sourceRect,
       {

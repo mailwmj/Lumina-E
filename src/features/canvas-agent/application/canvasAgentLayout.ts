@@ -1,3 +1,6 @@
+import type { Viewport } from '@xyflow/react';
+
+import { rectsCollide, type CanvasRect } from '@/features/canvas/application/imageResultPlacement';
 import {
   CANVAS_NODE_TYPES,
   DEFAULT_NODE_WIDTH,
@@ -19,9 +22,54 @@ export interface CanvasAgentLayoutPlacement {
   height: number;
 }
 
-const COLUMN_GAP = 160;
-const ROW_GAP = 72;
+export const COLUMN_GAP = 160;
+export const ROW_GAP = 72;
 const EMPTY_CANVAS_ORIGIN = { x: 120, y: 120 };
+
+export interface AgentCanvasViewport {
+  currentViewport: Viewport;
+  canvasViewportSize: { width: number; height: number };
+}
+
+/** Find a free column near the current view without letting distant nodes expand its bounds. */
+export function resolveAgentColumnOrigin(
+  obstacles: readonly CanvasRect[],
+  items: readonly { width: number; height: number }[],
+  { currentViewport, canvasViewportSize }: AgentCanvasViewport,
+) {
+  if (!canvasViewportSize.width || !canvasViewportSize.height) {
+    return obstacles.length ? {
+      x: Math.max(...obstacles.map((rect) => rect.x + rect.width)) + COLUMN_GAP,
+      y: Math.min(...obstacles.map((rect) => rect.y)),
+    } : EMPTY_CANVAS_ORIGIN;
+  }
+  const size = {
+    width: Math.max(...items.map((item) => item.width)),
+    height: items.reduce((total, item) => total + item.height, 0) + ROW_GAP * (items.length - 1),
+  };
+  const { x, y, zoom } = currentViewport;
+  const origin = {
+    x: Math.round((canvasViewportSize.width / 2 - x) / zoom - size.width / 2),
+    y: Math.round((canvasViewportSize.height / 2 - y) / zoom - size.height / 2),
+  };
+  // Slide in each cardinal direction until the entire column fits. Prefer growing down on a tie.
+  const candidates = [
+    (rect: CanvasRect) => ({ x: origin.x, y: rect.y + rect.height + ROW_GAP }),
+    (rect: CanvasRect) => ({ x: rect.x + rect.width + COLUMN_GAP, y: origin.y }),
+    (rect: CanvasRect) => ({ x: origin.x, y: rect.y - size.height - ROW_GAP }),
+    (rect: CanvasRect) => ({ x: rect.x - size.width - COLUMN_GAP, y: origin.y }),
+  ].map((advance) => {
+    let position = origin;
+    for (;;) {
+      const candidate = { ...position, ...size };
+      const blocker = obstacles.find((rect) => rectsCollide(candidate, rect));
+      if (!blocker) return position;
+      position = advance(blocker);
+    }
+  });
+  const distance = (point: typeof origin) => Math.hypot(point.x - origin.x, point.y - origin.y);
+  return candidates.sort((left, right) => distance(left) - distance(right))[0];
+}
 
 export function resolveCanvasAgentColumnLayout(
   nodes: readonly CanvasNode[],
@@ -32,7 +80,7 @@ export function resolveCanvasAgentColumnLayout(
     return [];
   }
 
-  const measuredNodes = nodes.map((node) => ({
+  const measuredNodes = anchor ? [] : nodes.map((node) => ({
     x: node.position.x,
     y: node.position.y,
     width: resolveNodeWidth(node),

@@ -75,7 +75,10 @@ export const CanvasToolbar = memo(({
   const setSnapToGridEnabled = useSettingsStore((state) => state.setSnapToGridEnabled);
 
   return (
-    <div className="absolute bottom-4 left-1/2 z-10 flex h-11 w-max max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-1 rounded-[var(--ui-radius-panel)] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] px-1 shadow-[var(--ui-shadow-toolbar)]">
+    <div
+      style={{ transform: 'translateX(min(50vw - 50%, 100vw - var(--canvas-toolbar-clearance, 0px) - 100% - 8px))' }}
+      className="absolute bottom-4 left-0 z-10 flex h-11 w-max max-w-[calc(100%-16px)] items-center gap-1 rounded-[var(--ui-radius-panel)] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] px-1 shadow-[var(--ui-shadow-toolbar)]"
+    >
       <div className="flex items-center gap-1">
         <CanvasToolbarButton
           label={t('canvas.toolbar.panMode')}

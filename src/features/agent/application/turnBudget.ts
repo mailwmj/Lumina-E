@@ -30,6 +30,7 @@ interface BudgetMessagePart {
   type: string;
   state?: string;
   output?: unknown;
+  approval?: { approved?: boolean; reason?: string };
 }
 
 interface BudgetMessage {
@@ -52,11 +53,11 @@ function answeredInChat(message: BudgetMessage): boolean {
   ));
 }
 
-/** A chat reply to pending questions continues their turn; any other user message starts one. */
+/** A chat reply to questions or a revision with new references continues the same turn. */
 function turnStartIndex(messages: readonly BudgetMessage[]): number {
   const roles = messages.map((message) => message.role);
   let start = roles.lastIndexOf('user');
-  while (start > 0 && answeredInChat(messages[start - 1])) {
+  while (start > 0 && (answeredInChat(messages[start - 1]) || (messages[start].metadata as AgentMessageMetadata | undefined)?.revisionOf)) {
     const previous = roles.lastIndexOf('user', start - 1);
     if (previous < 0) break;
     start = previous;
@@ -66,10 +67,19 @@ function turnStartIndex(messages: readonly BudgetMessage[]): number {
 
 /** The latest explicit count the user gave in this turn, or null. */
 export function resolveTurnImageCount(messages: readonly BudgetMessage[]): number | null {
-  return messages
-    .slice(Math.max(0, turnStartIndex(messages)))
-    .filter((message) => message.role === 'user')
-    .reduce<number | null>((count, message) => (message.metadata as AgentMessageMetadata | undefined)?.requestedImageCount ?? count, null);
+  let count: number | null = null;
+  for (const message of messages.slice(Math.max(0, turnStartIndex(messages)))) {
+    if (message.role === 'user') {
+      count = (message.metadata as AgentMessageMetadata | undefined)?.requestedImageCount ?? count;
+      continue;
+    }
+    for (const part of message.parts) {
+      if (part.type === 'tool-generate_image' && part.approval?.approved === false && part.approval.reason) {
+        count = parseRequestedImageCount(part.approval.reason) ?? count;
+      }
+    }
+  }
+  return count;
 }
 
 /**

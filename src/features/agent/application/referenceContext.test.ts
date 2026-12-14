@@ -50,6 +50,21 @@ describe('withReferenceContext', () => {
     expect(contextText(last)).toContain('result-1: deleted by the user');
   });
 
+  it('preserves result numbering after a deletion and distinguishes a revised plan from a new task', () => {
+    const messages = [
+      transcript[0],
+      { role: 'assistant', parts: [{
+        type: 'tool-generate_image', state: 'output-available',
+        output: { results: [{ nodeId: 'old' }, { nodeId: 'kept' }] },
+      }] },
+      { role: 'user', metadata: { revisionOf: 'plan', refs: [{ nodeId: 'kept' }] }, parts: [] },
+    ];
+    const last = withReferenceContext(messages, [node(CANVAS_NODE_TYPES.exportImage, 'kept', { imageUrl: 'b.png' })])[2];
+    expect(contextText(last)).toContain('[Latest results]\n1 = old\n2 = kept');
+    expect(contextText(last)).toContain('[Revise proposal] plan');
+    expect(contextText(last)).toContain('old: deleted by the user');
+  });
+
   it('adds the canvas state only to the newest user message and leaves the input untouched', () => {
     const before = JSON.stringify(transcript);
     const [first] = withReferenceContext(transcript, []);

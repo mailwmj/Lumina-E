@@ -698,8 +698,12 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     );
     const chat = await mountConversation();
     await act(async () => chat.sendMessage({ text: '画画室' }));
-    await type(container.querySelector('[data-state="pending"] textarea')!, '把暖光改成冷光');
     await click(button(i18n.t('agent.confirm.requestChanges')));
+    const composer = container.querySelector<HTMLTextAreaElement>('form textarea')!;
+    expect(document.activeElement).toBe(composer);
+    await type(composer, '把暖光改成冷光');
+    expect(button(i18n.t('agent.confirm.generate')).disabled).toBe(true);
+    await click(container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('agent.composer.sendReview')}"]`)!);
     await vi.waitFor(() => expect(chat.status).toBe('ready'));
 
     expect(requests[1].messages.filter((m) => m.role === 'tool')).toEqual([
@@ -716,6 +720,8 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
     const requests = replayManagedSteps({ tool_calls: [toolDelta('generate_image', 'g1', { prompt: '暖光画室' })] }, { content: '明白了，先不生成。' });
     const chat = await mountConversation();
     await act(async () => chat.sendMessage({ text: '画画室' }));
+    await click(button(i18n.t('agent.confirm.newMessage')));
+    expect(container.textContent).toContain(i18n.t('agent.confirm.newNotice'));
     const composer = container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${i18n.t('agent.composer.placeholder')}"]`)!;
     await type(composer, '先不生成，讨论一下背景');
     await click(container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('agent.composer.send')}"]`)!);
@@ -924,6 +930,8 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
               budget: { limit: 4, used: 1 },
             },
           }}
+          onReusePrompt={() => undefined}
+          onLocateGroup={() => undefined}
           onLocate={() => undefined}
           onContinue={() => undefined}
         />
@@ -1060,8 +1068,7 @@ describe('managed agent UI error handling, ModelPickers resolutions, and AgentIm
   const cardsWithState = (state: string) => [...container.querySelectorAll(`[data-state="${state}"]`)];
   const cardButton = (label: string, scope: ParentNode = container) =>
     [...scope.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)!;
-  const approvalCards = () => [...container.querySelectorAll('[data-state="pending"]')]
-    .filter((card) => card.querySelector('textarea[aria-label="' + i18n.t('agent.confirm.feedback') + '"]'));
+  const approvalCards = () => [...container.querySelectorAll('[data-state="pending"][data-proposal]')];
 
   /** What a provider validates: every assistant tool_call has exactly one tool result. */
   const expectPairedToolCalls = (messages: Array<{ role: string; tool_call_id?: string; tool_calls?: Array<{ id: string }> }>) => {

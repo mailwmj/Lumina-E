@@ -42,19 +42,24 @@ function createChat(threadId: string, messages: CanvasAgentUIMessage[]): AgentCh
     transport: new AgentChatTransport(() => threadModels(threadId)),
     sendAutomaticallyWhen: shouldResumeAfterToolOutput,
   });
-  // useChat subscribes the same way; the service throttles writes while streaming.
-  const offMessages = chat['~registerMessagesCallback'](() => {
-    persistThreadMessages(threadId, chat.messages, isBusy(chat));
-  });
-  const offStatus = chat['~registerStatusCallback'](() => {
-    if (!isBusy(chat)) persistThreadMessages(threadId, chat.messages, false);
-  });
-  detachers.set(threadId, () => {
-    offMessages();
-    offStatus();
-  });
+  detachers.set(threadId, observeAgentChat(chat, {
+    messages: () => persistThreadMessages(threadId, chat.messages, isBusy(chat)),
+    status: () => {
+      if (!isBusy(chat)) persistThreadMessages(threadId, chat.messages, false);
+    },
+  }));
   chats.set(threadId, chat);
   return chat;
+}
+
+// Keep SDK-specific subscriptions here. Inactive threads keep streaming without a mounted useChat.
+export function observeAgentChat(chat: AgentChat, on: { messages: () => void; status: () => void }) {
+  const offMessages = chat['~registerMessagesCallback'](on.messages);
+  const offStatus = chat['~registerStatusCallback'](on.status);
+  return () => {
+    offMessages();
+    offStatus();
+  };
 }
 
 export function getLoadedAgentChat(threadId: string): AgentChat | undefined {

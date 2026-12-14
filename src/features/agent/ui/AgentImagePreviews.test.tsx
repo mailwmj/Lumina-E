@@ -56,6 +56,8 @@ describe('agent image previews', () => {
             results: [{ nodeId: node.id, status: 'ready' }], budget: { limit: 1, used: 1 },
           },
         }}
+        onReusePrompt={() => {}}
+        onLocateGroup={() => {}}
         onLocate={() => {}}
         onContinue={() => {}}
       />

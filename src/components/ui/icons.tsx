@@ -6,6 +6,7 @@ import {
   AtSignIcon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  AspectRatioIcon,
   BlocksIcon,
   BrushIcon,
   Cancel01Icon,
@@ -85,6 +86,7 @@ export const AlertTriangle = createNamedIcon(Alert02Icon, 'AlertTriangle');
 export const AtSign = createNamedIcon(AtSignIcon, 'AtSign');
 export const ArrowLeft = createNamedIcon(ArrowLeft01Icon, 'ArrowLeft');
 export const ArrowRight = createNamedIcon(ArrowRight01Icon, 'ArrowRight');
+export const AspectRatio = createNamedIcon(AspectRatioIcon, 'AspectRatio');
 export const Blocks = createNamedIcon(BlocksIcon, 'Blocks');
 export const Brush = createNamedIcon(BrushIcon, 'Brush');
 export const CenterFocus = createNamedIcon(CenterFocusIcon, 'CenterFocus');

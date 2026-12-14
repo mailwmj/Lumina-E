@@ -47,7 +47,7 @@ export function createCanvasAgent(config: CanvasAgentConfig) {
     ? ['generate_image', 'view_images', 'ask_user']
     : ['generate_image', 'ask_user'];
 
-  const agent = new ToolLoopAgent({
+  return new ToolLoopAgent({
     model: config.model,
     instructions: buildAgentInstructions(config),
     tools: createAgentTools(config),
@@ -57,29 +57,12 @@ export function createCanvasAgent(config: CanvasAgentConfig) {
     stopWhen: isStepCount(MAX_STEPS_PER_RUN),
     providerOptions: config.providerOptions,
     prepareStep: ({ messages }) => ({ messages: pruneHistoryImages(messages) }),
+    // The SDK's default handler logs the entire upstream response.
+    onError: ({ error }) => {
+      const managed = extractAgentManagedError(error);
+      logger.warn('[Agent] stream error', { code: managed?.code ?? 'upstream_error' });
+    },
   });
-
-  // ToolLoopAgent forwards extra stream options to streamText; injecting onError suppresses
-  // AI SDK's default console.error(error) so raw upstream payloads never leak into logs.
-  const originalStream = agent.stream.bind(agent);
-  type StreamOptions = Parameters<typeof originalStream>[0];
-  type StreamOptionsWithError = StreamOptions & {
-    onError?: (event: { error: unknown }) => void;
-  };
-  const streamWithErrorHandler = originalStream as (
-    options: StreamOptionsWithError
-  ) => ReturnType<typeof originalStream>;
-
-  agent.stream = (options: StreamOptions) =>
-    streamWithErrorHandler({
-      onError: ({ error }) => {
-        const managed = extractAgentManagedError(error);
-        logger.warn('[Agent] stream error', { code: managed?.code ?? 'upstream_error' });
-      },
-      ...options,
-    });
-
-  return agent;
 }
 
 export type CanvasAgentUIMessage = UIMessage<AgentMessageMetadata, {

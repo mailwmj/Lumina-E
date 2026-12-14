@@ -1,5 +1,5 @@
 import { motion } from 'motion/react';
-import { type PointerEvent as ReactPointerEvent, useState } from 'react';
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { SPRING_PANEL } from '@/components/beui/lib/ease';
@@ -50,7 +50,11 @@ export function AgentWorkspace({ projectId }: { projectId: string }) {
 
   return (
     <div className="relative h-full w-full overflow-hidden">
-      <div className="absolute inset-y-0 left-0" style={{ right: open ? width : 0 }}>
+      {/* Keep the toggle under the pointer even when the panel is closed. */}
+      <div
+        className="absolute inset-y-0 left-0"
+        style={{ right: open ? width : 0, '--canvas-toolbar-clearance': `${width}px` } as CSSProperties}
+      >
         <Canvas
           toolbarActions={
             <CanvasToolbarButton

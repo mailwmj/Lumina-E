@@ -40,12 +40,18 @@ export function withoutIncompleteToolCalls<M extends CanvasAgentUIMessage>(messa
   return messages.map((message, index) => {
     let changed = false;
     const parts = message.parts.flatMap((part) => {
+      // One UI part produces both a call and a result. Without input, the SDK omits
+      // the required function.arguments field when replaying the call.
+      if (isToolUIPart(part) && part.state === 'output-error' && part.input === undefined) {
+        changed = true;
+        return [];
+      }
       if (part.type === 'tool-generate_image' && index < messages.length - 1
         && (part.state === 'approval-requested' || (part.state === 'approval-responded' && part.approval.approved))) {
         changed = true;
         return [{ ...part, state: 'approval-responded', approval: { ...part.approval, approved: false } } as M['parts'][number]];
       }
-      if (!part.type.startsWith('tool-') || !INCOMPLETE_TOOL_STATES.has((part as { state?: string }).state ?? '')) {
+      if (!isToolUIPart(part) || !INCOMPLETE_TOOL_STATES.has(part.state)) {
         return [part];
       }
       changed = true;
@@ -100,7 +106,7 @@ function agentToolChunks() {
         controller.enqueue({ type: 'data-preparing-tool', id: chunk.toolCallId, data: null });
       }
       if (chunk.type === 'tool-input-error' && isCardTool(chunk.toolName)) chunk = { ...chunk, input: undefined };
-      // Our schema only strips unknown keys, so approval can revalidate the parsed input.
+      // Approval revalidates the normalized input. Persist only the fields in our schema.
       if (chunk.type === 'tool-approval-request') delete chunk.inputSchemaInput;
       if (chunk.type === 'tool-input-available' && chunk.toolName === 'ask_user') {
         const input = chunk.input as AskUserInput;

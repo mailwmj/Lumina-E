@@ -14,7 +14,6 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type KeyboardEvent, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { AgentDisclosure } from "@/components/beui/agents/agent-disclosure";
-import { ActionSwapRollText } from "@/components/beui/motion/action-swap-roll";
 import { Button } from "@/components/beui/motion/button";
 import { Checkbox } from "@/components/beui/motion/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/beui/motion/radio";
@@ -134,7 +133,7 @@ function CustomAnswerField({
       placeholder={placeholder}
       onChange={(event) => onChange(event.target.value)}
       onKeyDown={handleKeyDown}
-      className="block max-h-40 w-full resize-none rounded-xl bg-background/70 px-3 py-2 text-sm leading-5 text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:bg-background focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+      className="block max-h-40 w-full resize-none rounded-xl bg-background/70 px-3 py-2 text-sm leading-5 text-foreground outline-none ring-1 ring-inset ring-[var(--ui-border-strong)] transition-colors placeholder:text-muted-foreground focus:bg-background focus:ring-2 focus:ring-[var(--ui-focus)] disabled:opacity-50"
     />
   );
 }
@@ -304,7 +303,6 @@ export function ApprovalCard({
     ? (currentAnswers[question.id] ?? EMPTY_ANSWER)
     : EMPTY_ANSWER;
   const displayTitle = question?.title ?? title;
-  const titleKey = question?.id ?? String(status);
   const labels = { ...DEFAULT_LABELS, ...labelOverrides };
   const statusLabel = labels.status[status];
 
@@ -371,10 +369,8 @@ export function ApprovalCard({
 
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-start gap-3">
-            <h3 className="min-w-0 flex-1 text-base font-medium leading-5 text-foreground">
-              <ActionSwapRollText value={titleKey}>
-                {displayTitle}
-              </ActionSwapRollText>
+            <h3 className="min-w-0 flex-1 break-words text-base font-medium leading-5 text-foreground">
+              {displayTitle}
             </h3>
             {questionMode && interactive ? (
               multipleQuestions ? (
