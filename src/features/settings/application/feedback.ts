@@ -16,6 +16,10 @@ export function readDiagnostics() {
   return invoke<string>('feedback_diagnostics');
 }
 
+export function downloadFeedbackLogs() {
+  return invoke<string>('download_feedback_logs');
+}
+
 export function submitFeedback(draft: FeedbackDraft) {
   return invoke<string>('submit_feedback', { draft });
 }

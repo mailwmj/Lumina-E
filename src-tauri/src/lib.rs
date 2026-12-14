@@ -286,6 +286,7 @@ pub fn run() {
             agent_threads::list_agent_node_origins,
             system::get_runtime_system_info,
             feedback::feedback_diagnostics,
+            feedback::archive::download_feedback_logs,
             feedback::submit_feedback,
             logging::append_frontend_log,
             logging::open_log_dir,

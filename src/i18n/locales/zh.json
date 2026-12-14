@@ -214,6 +214,9 @@
     "subtitle": "智能视觉创作工作台"
   },
   "feedback": {
+    "download": "下载日志包",
+    "saving": "正在打包…",
+    "saved": "日志包已保存到下载文件夹",
     "copy": "复制脱敏日志",
     "copied": "已复制",
     "copyFailed": "复制失败",
@@ -229,6 +232,7 @@
     "receipt": "反馈编号",
     "error": {
       "not_configured": "此版本未配置反馈服务，无法提交。请联系管理员。",
+      "log_save_failed": "无法保存日志包，请检查下载文件夹权限和可用空间。",
       "logs_unavailable": "无法读取诊断日志，请稍后重新打开问题反馈。",
       "invalid_draft": "请检查问题描述和截图。",
       "invalid_image": "截图无法处理。请检查数量、格式和大小，或缩小图片后重试。",

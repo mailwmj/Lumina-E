@@ -1,3 +1,4 @@
+pub(crate) mod archive;
 mod diagnostics;
 mod sentry;
 
@@ -14,6 +15,7 @@ const IMAGE_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) enum FeedbackError {
     NotConfigured,
     LogsUnavailable,
+    LogSaveFailed,
     InvalidDraft,
     InvalidImage,
     RateLimited,

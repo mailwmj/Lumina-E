@@ -1,9 +1,12 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { UiButton, UiTextArea } from '@/components/ui';
-import { Check, Copy, ImagePlus, Plus, X } from '@/components/ui/icons';
-import { feedbackError, readDiagnostics, readScreenshots, submitFeedback, type FeedbackError } from './application/feedback';
+import { Check, Copy, Download, ImagePlus, Plus, X } from '@/components/ui/icons';
+import {
+  downloadFeedbackLogs, feedbackError, readDiagnostics, readScreenshots,
+  submitFeedback, type FeedbackError,
+} from './application/feedback';
 
 const MAX_SCREENSHOTS = 3;
 
@@ -29,6 +32,51 @@ function CopyButton({ receipt }: { receipt?: string }) {
       {status === 'copied' ? <Check size={15} /> : <Copy size={15} />}
       <span aria-live="polite">{label}</span>
     </UiButton>
+  );
+}
+
+function LogDownload({ disabled }: { disabled: boolean }) {
+  const { t } = useTranslation();
+  const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'logs_unavailable' | 'log_save_failed'>('idle');
+
+  useEffect(() => {
+    if (status !== 'saved') return;
+    const timer = window.setTimeout(() => setStatus('idle'), 2600);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+
+  const download = async () => {
+    setStatus('saving');
+    try {
+      await downloadFeedbackLogs();
+      setStatus('saved');
+    } catch (reason) {
+      setStatus(reason === 'logs_unavailable' ? reason : 'log_save_failed');
+    }
+  };
+
+  return (
+    <div className="mr-auto">
+      <UiButton
+        type="button" variant="ghost" className="gap-2 px-2 text-text-muted"
+        disabled={status === 'saving' || disabled} onClick={() => void download()}
+      >
+        <Download size={16} />
+        {status === 'saving' ? t('feedback.saving') : t('feedback.download')}
+      </UiButton>
+      {status === 'saved' && (
+        <div
+          role="status"
+          className="pointer-events-none absolute bottom-full left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] px-3 py-2 text-xs text-text-dark shadow-[var(--ui-shadow-tooltip)]"
+        >
+          <Check size={16} className="text-success" />
+          {t('feedback.saved')}
+        </div>
+      )}
+      {(status === 'logs_unavailable' || status === 'log_save_failed') && (
+        <p role="alert" className="mt-1 text-xs text-danger">{t(`feedback.error.${status}`)}</p>
+      )}
+    </div>
   );
 }
 
@@ -195,9 +243,14 @@ export function FeedbackSettings({ onDone }: { onDone: () => void }) {
           </div>
         </div>
       </div>
-      <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--ui-border-soft)] pt-5">
-        {error && <p role="alert" className="mr-auto text-xs text-warning">{t(`feedback.error.${error}`)}</p>}
-        {(error === 'delivery_failed' || error === 'rate_limited' || error === 'not_configured') && <CopyButton />}
+      <div className="relative flex flex-wrap items-center justify-end gap-3 border-t border-[var(--ui-border-soft)] pt-5">
+        {error && (
+          <div className="flex basis-full items-center justify-between gap-2">
+            <p role="alert" className="text-xs text-warning">{t(`feedback.error.${error}`)}</p>
+            {(error === 'delivery_failed' || error === 'rate_limited' || error === 'not_configured') && <CopyButton />}
+          </div>
+        )}
+        <LogDownload disabled={busy === 'sending'} />
         <UiButton type="button" variant="primary" disabled={!canSend} onClick={() => void send()}>
           {busy === 'sending' ? t('feedback.sending') : t('feedback.send')}
         </UiButton>

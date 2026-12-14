@@ -48,6 +48,21 @@ it('needs a description and a single deliberate click, with no extra review pane
   expect(container.textContent).not.toContain('复制脱敏日志');
 });
 
+it('allows a local ZIP without a description and keeps the draft when saving fails', async () => {
+  const { edit, send, textarea } = await render();
+  const download = Array.from(container.querySelectorAll('button')).find((button) => button.textContent === '下载日志包');
+  expect(download).toBeDefined();
+  expect(download!.disabled).toBe(false);
+  expect(send.disabled).toBe(true);
+  await edit('offline draft');
+  await act(async () => download!.click());
+  expect(container.querySelector('[role=alert]')?.textContent).toContain('无法保存日志包');
+  expect(textarea.value).toBe('offline draft');
+  expect(download!.disabled).toBe(false);
+  expect(send.disabled).toBe(false);
+  expect(container.textContent).not.toContain('未收到提交确认');
+});
+
 it('pastes a screenshot inside the description without replacing text or forwarding it to the canvas', async () => {
   const { edit, textarea } = await render();
   await edit('The window disappeared');

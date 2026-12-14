@@ -221,6 +221,9 @@
     "subtitle": "AI Creative Workbench"
   },
   "feedback": {
+    "download": "Download logs (ZIP)",
+    "saving": "Saving…",
+    "saved": "Log ZIP saved to Downloads",
     "copy": "Copy logs",
     "copied": "Copied",
     "copyFailed": "Copy failed",
@@ -236,6 +239,7 @@
     "receipt": "Report ID",
     "error": {
       "not_configured": "Reporting is not configured for this build. Contact your administrator.",
+      "log_save_failed": "Could not save logs. Check your Downloads folder permissions and free space.",
       "logs_unavailable": "Unable to read diagnostic logs. Reopen this page to try again.",
       "invalid_draft": "Check the description and screenshots.",
       "invalid_image": "Check the number, format and size of the images or try a smaller screenshot.",
