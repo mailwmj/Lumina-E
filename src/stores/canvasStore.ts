@@ -1,3 +1,4 @@
+import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { closedImageViewer, openedImageViewer, navigatedImageViewer, type ImageViewerItem, type ImageViewerState } from '@/features/canvas/application/imageViewerState';
 import { create } from 'zustand';
 import { classifyNodeChanges } from './canvasNodeChanges';
@@ -527,12 +528,10 @@ function normalizeNodes(rawNodes: CanvasNode[]): CanvasNode[] {
         (mergedData as { frames: StoryboardFrameItem[] }).frames = frames.map((frame, index) => ({
           id: frame.id,
           imageUrl: frame.imageUrl ?? null,
+          imagePreviewBlockedFor: frame.imagePreviewBlockedFor ?? null,
           previewImageUrl: frame.previewImageUrl ?? null,
           referenceImageUrl: frame.referenceImageUrl ?? null,
-          aspectRatio:
-            typeof frame.aspectRatio === 'string'
-              ? frame.aspectRatio
-              : normalizedFrameAspectRatio,
+          aspectRatio: typeof frame.aspectRatio === 'string' ? frame.aspectRatio : normalizedFrameAspectRatio,
           note: frame.note ?? '',
           order: Number.isFinite(frame.order) ? frame.order : index,
         }));
@@ -1194,6 +1193,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   },
 
   openImageViewer: (imageUrl, imageList = [], nodeId) => {
+    recordRuntimeAction('image-preview');
     set({ imageViewer: openedImageViewer(imageUrl, imageList, nodeId) });
   },
   closeImageViewer: () => { set({ imageViewer: closedImageViewer() }); },

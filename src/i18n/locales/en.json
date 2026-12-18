@@ -208,6 +208,9 @@
       "consoleOutput": "Console output",
       "persist": "Persist to file",
       "consoleTimestamps": "Console timestamps",
+      "shareCrashes": "Automatically send failure summaries",
+      "shareCrashesHint": "On the next launch after an unexpected exit or crash, share the failure type, fault code or code location, version and OS with Sentry. Actions, project data, logs and memory dumps stay private. Turn this off at any time.",
+      "shareCrashesFailed": "Could not read or save the reporting preference. Please try again.",
       "resetDone": "Log settings reset",
       "copyFailed": "Could not copy logs",
       "openFolderError": "Failed to open log directory",
@@ -332,6 +335,7 @@
       "invalidTarget": "Not all selected nodes can connect to this target"
     },
     "mediaImport": {
+      "imageResourceLimit": "The image exceeds the safe processing limit. Resize or compress it before importing.",
       "images": "Images",
       "videos": "Videos",
       "audio": "Audio",
@@ -458,6 +462,8 @@
       }
     },
     "imageNode": {
+      "previewPending": "Preview currently unavailable",
+      "previewBlocked": "Preview disabled. The original has not been deleted.",
       "title": "Image Node",
       "prompt": "Prompt",
       "model": "Model",
@@ -746,6 +752,13 @@
     "emptyHint": "Keep references, prompts, and generated results together on a canvas you can return to.",
     "search": "Search projects by name",
     "clearSearch": "Clear search",
+    "safeOpen": "Open safely",
+    "safeOpenHint": "Select images to pause. Original files and connections are kept. Preview settings are saved with the project. Open safely again to restore them.",
+    "pausedCount": "Paused images ({{count}})",
+    "resumeAll": "Resume all",
+    "pauseAll": "Pause all",
+    "inlineImage": "Embedded image {{index}}",
+    "enterCanvas": "Apply and open canvas",
     "openNamed": "Open project: {{name}}",
     "nodeCount_one": "{{count}} node",
     "nodeCount_other": "{{count}} nodes",

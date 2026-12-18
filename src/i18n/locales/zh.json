@@ -201,6 +201,9 @@
       "consoleOutput": "控制台输出",
       "persist": "持久化到文件",
       "consoleTimestamps": "控制台时间戳",
+      "shareCrashes": "自动发送故障摘要",
+      "shareCrashesHint": "开启后，应用在下次启动时向 Sentry 发送上次异常退出或崩溃的类型、故障码或代码位置、版本和系统类型。不含操作记录、项目内容、日志文件或内存转储。可随时关闭。",
+      "shareCrashesFailed": "无法读取或保存故障摘要设置，请重试。",
       "resetDone": "已恢复默认日志设置",
       "copyFailed": "复制日志失败",
       "openFolderError": "无法打开日志目录",
@@ -325,6 +328,7 @@
       "invalidTarget": "所选节点无法全部连接到该目标"
     },
     "mediaImport": {
+      "imageResourceLimit": "图片超出安全处理上限，请缩小尺寸或压缩后重新导入。",
       "images": "图片",
       "videos": "视频",
       "audio": "音频",
@@ -451,6 +455,8 @@
       }
     },
     "imageNode": {
+      "previewPending": "预览暂不可用",
+      "previewBlocked": "预览已停用，原图未被删除。",
       "title": "图片节点",
       "prompt": "提示词",
       "model": "模型",
@@ -738,6 +744,13 @@
     "emptyHint": "在同一张画布上整理素材、编写提示词，保存每次生成的结果。",
     "search": "搜索项目名称",
     "clearSearch": "清空搜索",
+    "safeOpen": "安全打开",
+    "safeOpenHint": "勾选要暂停预览的图片。进入画布后会保留原图和连线，预览设置随项目保存。再次安全打开即可恢复。",
+    "pausedCount": "已暂停 {{count}} 张图片",
+    "resumeAll": "全部恢复",
+    "pauseAll": "全部暂停",
+    "inlineImage": "内嵌图片 {{index}}",
+    "enterCanvas": "应用并进入画布",
     "openNamed": "打开项目：{{name}}",
     "nodeCount": "{{count}} 个节点",
     "resultCount": "显示 {{count}} / {{total}} 个项目",

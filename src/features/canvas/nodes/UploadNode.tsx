@@ -8,7 +8,6 @@ import {
   useState,
   type ChangeEvent,
   type DragEvent,
-  type SyntheticEvent,
 } from 'react';
 import {
   Position,
@@ -31,6 +30,8 @@ import {
 import {
   resolveNodeDisplayName,
 } from '@/features/canvas/domain/nodeDisplay';
+import { formatCanvasMediaImportFailures } from '@/features/canvas/application/canvasMediaImport';
+import { showErrorDialog } from '@/features/canvas/application/errorDialog';
 import { canvasEventBus } from '@/features/canvas/application/canvasServices';
 import { NodeResizeHandle } from '@/features/canvas/ui/NodeResizeHandle';
 import {
@@ -95,10 +96,9 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
     name: string;
     size: number;
     startedAt: number;
-    transientLoaded: boolean;
     stableLoaded: boolean;
   } | null>(null);
-  const [transientPreviewUrl, setTransientPreviewUrl] = useState<string | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
   const mattingState = useImageMattingNodeState(id, data.imageUrl ?? data.referenceImageUrl);
   const isMattingRunning = mattingState?.status === 'running';
   const hasMattingError = mattingState?.status === 'error' && Boolean(mattingState.errorMessage);
@@ -126,42 +126,15 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
     [data]
   );
 
-  const clearTransientPreview = useCallback(() => {
-    setTransientPreviewUrl((current) => {
-      if (current) {
-        URL.revokeObjectURL(current);
-      }
-      return null;
-    });
-  }, []);
-
   const processFile = useCallback(
     async (file: File) => {
       const sequence = uploadSequenceRef.current + 1;
       uploadSequenceRef.current = sequence;
       const started = performance.now();
       clearImageMattingNodeError(id);
-      clearTransientPreview();
-      const optimisticPreviewUrl = URL.createObjectURL(file);
-      setTransientPreviewUrl(optimisticPreviewUrl);
-      uploadPerfRef.current = {
-        sequence,
-        name: file.name,
-        size: file.size,
-        startedAt: started,
-        transientLoaded: false,
-        stableLoaded: false,
-      };
-      requestAnimationFrame(() => {
-        const perf = uploadPerfRef.current;
-        if (!perf || perf.sequence !== sequence) {
-          return;
-        }
-        logger.info(
-          `[upload-perf][e2e] preview-state-committed nodeId=${id} name="${file.name}" elapsed=${Math.round(performance.now() - started)}ms`
-        );
-      });
-
+      // Do not give the WebView an unvalidated full-resolution object URL.
+      setIsImporting(true);
+      uploadPerfRef.current = null;
       try {
         const projectId = getCurrentProject()?.id;
         const prepared = await prepareNodeImageFromFile(
@@ -169,7 +142,10 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
           CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
           projectId
         );
+        if (uploadSequenceRef.current !== sequence) return;
+        uploadPerfRef.current = { sequence, name: file.name, size: file.size, startedAt: started, stableLoaded: false };
         const nextData: Partial<UploadImageNodeData> = {
+          imagePreviewBlockedFor: null,
           imageUrl: prepared.imageUrl,
           previewImageUrl: prepared.previewImageUrl,
           referenceImageUrl: prepared.referenceImageUrl,
@@ -185,54 +161,24 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
           `[upload-perf][node] processFile success nodeId=${id} name="${file.name}" size=${file.size}B elapsed=${Math.round(performance.now() - started)}ms`
         );
       } catch (error) {
-        if (uploadSequenceRef.current === sequence) {
-          clearTransientPreview();
-        }
-        logger.error(
-          `[upload-perf][node] processFile failed nodeId=${id} name="${file.name}" size=${file.size}B elapsed=${Math.round(performance.now() - started)}ms`,
-          error
-        );
-        throw error;
+        if (uploadSequenceRef.current !== sequence) return;
+        logger.error('[upload-perf][node] processFile failed', error);
+        void showErrorDialog(formatCanvasMediaImportFailures(t, [{ path: file.name, error }]), t('common.error'));
+      } finally {
+        if (uploadSequenceRef.current === sequence) setIsImporting(false);
       }
     },
-    [clearTransientPreview, id, updateNodeData, useUploadFilenameAsNodeTitle]
+    [getCurrentProject, id, t, updateNodeData, useUploadFilenameAsNodeTitle]
   );
 
-  const handleImageLoad = useCallback((event: SyntheticEvent<HTMLImageElement>) => {
+  const handleImageLoad = useCallback(() => {
     const perf = uploadPerfRef.current;
-    if (!perf) {
-      return;
-    }
-
-    const displayedSrc = event.currentTarget.currentSrc || event.currentTarget.src || '';
-    const isTransient = displayedSrc.startsWith('blob:');
-    const now = performance.now();
-
-    if (isTransient && !perf.transientLoaded) {
-      perf.transientLoaded = true;
-      logger.info(
-        `[upload-perf][e2e] first-visible transient nodeId=${id} name="${perf.name}" size=${perf.size}B elapsed=${Math.round(now - perf.startedAt)}ms`
-      );
-      requestAnimationFrame(() => {
-        const nextPerf = uploadPerfRef.current;
-        if (!nextPerf || nextPerf.sequence !== perf.sequence) {
-          return;
-        }
-        logger.info(
-          `[upload-perf][e2e] first-painted transient nodeId=${id} name="${nextPerf.name}" elapsed=${Math.round(performance.now() - nextPerf.startedAt)}ms`
-        );
-      });
-      return;
-    }
-
-    if (!isTransient && !perf.stableLoaded) {
+    if (perf && !perf.stableLoaded) {
+      const now = performance.now();
       perf.stableLoaded = true;
       logger.info(
         `[upload-perf][e2e] stable-visible nodeId=${id} name="${perf.name}" size=${perf.size}B elapsed=${Math.round(now - perf.startedAt)}ms`
       );
-      if (uploadSequenceRef.current === perf.sequence) {
-        clearTransientPreview();
-      }
       requestAnimationFrame(() => {
         const nextPerf = uploadPerfRef.current;
         if (!nextPerf || nextPerf.sequence !== perf.sequence) {
@@ -243,7 +189,7 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
         );
       });
     }
-  }, [clearTransientPreview, id]);
+  }, [id]);
 
   const handleDrop = useCallback(
     async (event: DragEvent<HTMLElement>) => {
@@ -297,24 +243,25 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
 
   const handleNodeClick = useCallback(() => {
     setSelectedNode(id);
-    if (!data.imageUrl && !transientPreviewUrl) {
+    if (!data.imageUrl && !isImporting) {
       inputRef.current?.click();
     }
-  }, [data.imageUrl, id, setSelectedNode, transientPreviewUrl]);
+  }, [data.imageUrl, id, setSelectedNode, isImporting]);
 
   useEffect(() => () => {
     uploadPerfRef.current = null;
-    clearTransientPreview();
-  }, [clearTransientPreview]);
+    uploadSequenceRef.current += 1;
+  }, []);
 
-  const stableImageSource = useCanvasNodeImageSource({
+  const previewBlocked = data.imageUrl && data.imagePreviewBlockedFor === data.imageUrl;
+  const imageSource = useCanvasNodeImageSource({
+    imagePreviewBlockedFor: data.imagePreviewBlockedFor,
     nodeId: id,
     imageUrl: data.imageUrl,
     previewImageUrl: data.previewImageUrl,
     referenceImageUrl: data.referenceImageUrl,
     displayTiers: data.displayTiers,
   });
-  const imageSource = transientPreviewUrl ?? stableImageSource;
 
   useEffect(() => {
     updateNodeInternals(id);
@@ -329,17 +276,21 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
           : resolveNodeSurfaceStateClass(selected)}
       `}
       style={{ width: resolvedWidth, height: resolvedHeight }}
-      aria-busy={isMattingRunning || undefined}
+      aria-busy={isMattingRunning || isImporting || undefined}
       onClick={handleNodeClick}
       onDrop={handleDrop}
       onDragOver={handleDragOver}
     >
-      {data.imageUrl || transientPreviewUrl ? (
+      {data.imageUrl && !imageSource ? (
+        <div className="flex h-full items-center justify-center px-4 text-center text-xs text-text-muted">
+          {previewBlocked ? t('node.imageNode.previewBlocked') : t('node.imageNode.previewPending')}
+        </div>
+      ) : data.imageUrl ? (
         <div
           className="relative h-full w-full overflow-hidden rounded-[var(--node-radius)] bg-bg-dark"
         >
           <CanvasNodeImage
-                viewerNodeId={id}
+            viewerNodeId={id}
             src={imageSource ?? ''}
             viewerSourceUrl={data.imageUrl ? resolveImageDisplayUrl(data.imageUrl) : null}
             alt={t('node.upload.uploadedAlt')}
@@ -358,7 +309,7 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
         >
           <div className="flex h-full w-full cursor-pointer flex-col items-center justify-center gap-2 text-text-muted/85">
             <Upload className="h-7 w-7 opacity-60" />
-            <span className="px-3 text-center text-[12px] leading-6">{t('node.upload.hint')}</span>
+            <span className="px-3 text-center text-[12px] leading-6">{isImporting ? t('common.loading') : t('node.upload.hint')}</span>
           </div>
         </label>
       )}
@@ -370,10 +321,10 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
         onChange={handleFileChange}
       />
 
-      {selected && (transientPreviewUrl || data.imageUrl) && (
+      {selected && data.imageUrl && imageSource && (
         <SelectedImageMetadata
           filename={metadataFileName}
-          imageSource={transientPreviewUrl ?? resolveImageDisplayUrl(data.imageUrl ?? '')}
+          imageSource={resolveImageDisplayUrl(data.imageUrl)}
         />
       )}
 

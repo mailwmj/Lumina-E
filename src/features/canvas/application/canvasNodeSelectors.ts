@@ -1,5 +1,7 @@
 import type {
   CanvasNode,
+  CanvasNodeData,
+  StoryboardFrameItem,
   CanvasEdge,
   CanvasWorkflowNode,
 } from '../domain/canvasNodes';
@@ -107,10 +109,25 @@ export function createNodeSelector(nodeId: string) {
   return ({ nodes }: { nodes: readonly CanvasNode[] }) => indexNodes(nodes).get(nodeId);
 }
 
+function withoutBlockedImage<T extends CanvasNodeData | StoryboardFrameItem>(data: T): T {
+  if (!data.imageUrl || data.imagePreviewBlockedFor !== data.imageUrl) return data;
+  return { ...data, imageUrl: null, previewImageUrl: null, referenceImageUrl: null, displayTiers: null };
+}
+
+function inputPreviewData(data: CanvasNodeData): CanvasNodeData {
+  if (!Array.isArray(data.frames) || !data.frames.some(frame => frame.imageUrl && frame.imagePreviewBlockedFor === frame.imageUrl)) {
+    return withoutBlockedImage(data);
+  }
+  return { ...withoutBlockedImage(data), frames: data.frames.map(withoutBlockedImage) };
+}
+
 /** Stable input subgraph, including transitive text sources and original edge order. */
 export function createNodeInputGraphSelector(nodeId: string) {
   let lastNodes: readonly CanvasNode[] | null = null;
   let lastEdges: readonly CanvasEdge[] | null = null;
+  // A downstream chip can load the original even when the source node is hidden.
+  // Restrict this projection to the UI, preserving the original graph and files.
+  const previews = new WeakMap<CanvasNodeData, CanvasNodeData>();
   let dependencies = [nodeId];
   let inputEdges: CanvasEdge[] = [];
   let result: { workflowNodes: CanvasWorkflowNode[]; edges: CanvasEdge[] } = {
@@ -141,7 +158,13 @@ export function createNodeInputGraphSelector(nodeId: string) {
     const byId = indexNodes(state.nodes);
     const nextNodes = dependencies.flatMap(id => {
       const node = byId.get(id);
-      return node ? [{ id: node.id, type: node.type, data: node.data }] : [];
+      if (!node) return [];
+      let data = id === nodeId ? node.data : previews.get(node.data);
+      if (!data) {
+        data = inputPreviewData(node.data);
+        previews.set(node.data, data);
+      }
+      return [{ id: node.id, type: node.type, data }];
     });
     const sameNodes = nextNodes.length === result.workflowNodes.length
       && nextNodes.every((node, i) => {

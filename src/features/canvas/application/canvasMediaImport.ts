@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import {
   CANVAS_NODE_TYPES,
   EXPORT_RESULT_NODE_DEFAULT_WIDTH,
@@ -9,6 +10,7 @@ import {
 } from '@/features/canvas/domain/canvasNodes';
 import {
   CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
+  isImageResourceLimit,
   prepareNodeImage,
 } from '@/features/canvas/application/imageData';
 import { resolveFittedImageNodeSize, type ImageNodeSize } from '@/features/canvas/application/imageNodeSizing';
@@ -55,6 +57,17 @@ export interface PreparedCanvasMediaImport {
 export interface CanvasMediaImportFailure {
   path: string;
   error: unknown;
+}
+
+export function formatCanvasMediaImportFailures(
+  t: TFunction,
+  failures: readonly CanvasMediaImportFailure[]
+): string {
+  const names = failures.map(({ path }) => getCanvasMediaFileName(path)).join('、');
+  const summary = t('canvas.mediaImport.failed', { count: failures.length, names });
+  return failures.some(({ error }) => isImageResourceLimit(error))
+    ? `${summary}\n${t('canvas.mediaImport.imageResourceLimit')}`
+    : summary;
 }
 
 export interface CanvasMediaImportBatchResult {

@@ -196,7 +196,7 @@ export async function pollExportImageGenerationJob({
         CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
         projectId
       ).catch((error) => {
-        logger.warn('[GenerationJob] Failed to create image preview, using original image', {
+        logger.warn('[GenerationJob] Failed to create image preview', {
           nodeId,
           error,
         });
@@ -209,8 +209,8 @@ export async function pollExportImageGenerationJob({
 
       completeImageGenerationResult(nodeId, {
         imageUrl: imageWithMetadata,
-        previewImageUrl: preview?.previewImageUrl ?? imageWithMetadata,
-        referenceImageUrl: preview?.referenceImageUrl ?? imageWithMetadata,
+        previewImageUrl: preview?.previewImageUrl ?? null,
+        referenceImageUrl: preview?.referenceImageUrl ?? null,
         generatedImageHasAlpha: preview?.sourceHasAlpha,
         aspectRatio: typeof currentData.aspectRatio === 'string' ? currentData.aspectRatio : undefined,
       });

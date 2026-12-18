@@ -4,16 +4,13 @@ import { createCanvasImageDecodeQueue } from '@/features/canvas/application/canv
 import { useCanvasImageQualityStore } from '@/features/canvas/application/canvasImageQualityStore';
 import {
   resolveCanvasImageTierLadder,
+  waitingForNativePreview,
+  type CanvasImageTierSourceInput,
 } from '@/features/canvas/application/canvasImageRenderPolicy';
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
-import type { CanvasImageDisplayTiers } from '@/features/canvas/domain/canvasNodes';
 
-interface CanvasNodeImageSourceInput {
+interface CanvasNodeImageSourceInput extends CanvasImageTierSourceInput {
   nodeId: string;
-  imageUrl?: string | null;
-  previewImageUrl?: string | null;
-  referenceImageUrl?: string | null;
-  displayTiers?: CanvasImageDisplayTiers | null;
 }
 
 function preloadImage(source: string): Promise<void> {
@@ -34,6 +31,7 @@ const imageDecodeQueue = createCanvasImageDecodeQueue(preloadImage);
 
 export function useCanvasNodeImageSource({
   nodeId,
+  imagePreviewBlockedFor,
   imageUrl,
   previewImageUrl,
   referenceImageUrl,
@@ -43,13 +41,13 @@ export function useCanvasNodeImageSource({
     (state) => state.displayUrlByNodeId[nodeId] ?? null
   );
   const tiers = useMemo(
-    () => resolveCanvasImageTierLadder({
-      imageUrl,
-      previewImageUrl,
-      referenceImageUrl,
-      displayTiers,
-    }),
-    [displayTiers, imageUrl, previewImageUrl, referenceImageUrl]
+    () => {
+      const source = {
+        imageUrl, imagePreviewBlockedFor, previewImageUrl, referenceImageUrl, displayTiers,
+      };
+      return waitingForNativePreview(source) ? [] : resolveCanvasImageTierLadder(source);
+    },
+    [displayTiers, imagePreviewBlockedFor, imageUrl, previewImageUrl, referenceImageUrl]
   );
   const lowestTierUrl = tiers[0]?.url ?? null;
   const targetUrl = useMemo(() => {
@@ -107,5 +105,5 @@ export function useCanvasNodeImageSource({
     };
   }, [displaySource, lowestDisplaySource, targetDisplaySource]);
 
-  return displaySource;
+  return targetDisplaySource ? displaySource : null;
 }

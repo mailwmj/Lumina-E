@@ -129,3 +129,15 @@ describe('node input graph isolation', () => {
     expect(a(state)).toBe(result);
   });
 });
+
+it('does not reload an isolated original through a downstream reference thumbnail', () => {
+  const source = createUploadNode('a');
+  source.data.imagePreviewBlockedFor = source.data.imageUrl;
+  const select = createNodeInputGraphSelector('b');
+  const nodes = [source, createUploadNode('b')];
+  const edges = [{ id: 'ab', source: 'a', target: 'b' }];
+  const graph = select({ nodes, edges });
+  expect(graph.workflowNodes.find(n => n.id === 'a')?.data.imageUrl).toBeNull();
+  expect(source.data.imageUrl).toBe('file://a.png');
+  expect(select({ nodes: [...nodes], edges })).toBe(graph);
+});

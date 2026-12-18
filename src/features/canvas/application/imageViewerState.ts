@@ -36,9 +36,11 @@ export function navigatedImageViewer(state: ImageViewerState, direction: 'prev' 
 export function buildGenerationBatchViewerItems(nodeId: string, nodes: readonly CanvasNode[]): ImageViewerItem[] {
   const source = nodes.find((node) => node.id === nodeId);
   if (!source || !isExportImageNode(source) || !source.data.imageUrl || source.data.isGenerating || source.data.generationError) return [];
+  if (source.data.imagePreviewBlockedFor === source.data.imageUrl) return [];
   const batchId = source.data.generationBatchId;
   if (!batchId) return [{ url: source.data.imageUrl, nodeId }];
   return nodes.filter(isExportImageNode)
+    .filter((node) => node.data.imagePreviewBlockedFor !== node.data.imageUrl)
     .filter((node) => node.data.generationBatchId === batchId && node.data.imageUrl && !node.data.isGenerating && !node.data.generationError)
     .sort((a, b) => (a.data.generationBatchIndex ?? 0) - (b.data.generationBatchIndex ?? 0))
     .map((node) => ({ url: node.data.imageUrl!, nodeId: node.id }));

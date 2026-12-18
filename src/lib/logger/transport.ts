@@ -18,6 +18,11 @@ export class Transport {
     useLogStore.getState().appendEntry(entry);
 
     if (config.persist && this.isTauri()) {
+      // The WebView may exit before the timer or any earlier IPC finishes.
+      if (entry.level === 'warn' || entry.level === 'error') {
+        void this.flush([entry]);
+        return;
+      }
       this.queue.push(entry);
       this.scheduleFlush();
     }

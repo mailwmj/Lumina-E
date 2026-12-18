@@ -1,3 +1,4 @@
+import { waitingForNativePreview } from '../application/canvasImageRenderPolicy';
 import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ImagePlus, SquareArrowOutUpRight } from '@/components/ui/icons';
@@ -40,6 +41,7 @@ export const StoryboardFrameCard = memo(
     const { t } = useTranslation();
     const updateStoryboardFrame = useCanvasStore((state) => state.updateStoryboardFrame);
 
+    const blocked = frame.imageUrl && frame.imagePreviewBlockedFor === frame.imageUrl;
     const imageSource = useMemo(() => {
       const picked = frame.previewImageUrl || frame.imageUrl;
       return picked ? resolveImageDisplayUrl(picked) : null;
@@ -75,7 +77,11 @@ export const StoryboardFrameCard = memo(
             onSortStart(frame.id);
           }}
         >
-          {frame.imageUrl || frame.previewImageUrl ? (
+          {blocked || waitingForNativePreview(frame) ? (
+            <div className="flex h-full items-center justify-center text-center text-xs text-text-muted">
+              {blocked ? t('node.imageNode.previewBlocked') : t('node.imageNode.previewPending')}
+            </div>
+          ) : frame.imageUrl || frame.previewImageUrl ? (
             <CanvasNodeImage
               src={imageSource ?? ''}
               alt={t('node.storyboardNode.frameIndex', { index: index + 1 })}

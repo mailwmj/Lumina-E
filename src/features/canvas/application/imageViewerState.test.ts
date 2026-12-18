@@ -7,6 +7,12 @@ const result = (id: string, index: number, data = {}) => ({ ...canvasNodeFactory
   { x: 0, y: 0 }, { generationBatchId: 'batch', generationBatchIndex: index, imageUrl: `/${id}.png`, ...data }), id });
 afterEach(() => useCanvasStore.getState().closeImageViewer());
 describe('generation batch viewer list', () => {
+  it('skips blocked originals in batch navigation', () => {
+    const nodes = [result('ok', 0), result('large', 1, { imagePreviewBlockedFor: '/large.png' })];
+    expect(buildGenerationBatchViewerItems('ok', nodes)).toEqual([{ url: '/ok.png', nodeId: 'ok' }]);
+    expect(buildGenerationBatchViewerItems('large', nodes)).toEqual([]);
+  });
+
   it('sorts by batch index and excludes other batches, generating and failed images', () => {
     const a = result('first', 0), b = result('second', 1);
     const nodes = [b, result('pending', 2, { isGenerating: true }), result('failed', 3, { generationError: 'failed' }),

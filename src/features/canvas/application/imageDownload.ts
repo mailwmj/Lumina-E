@@ -1,3 +1,4 @@
+import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { save } from '@tauri-apps/plugin-dialog';
 import { dirname, downloadDir, join } from '@tauri-apps/api/path';
 import { saveImageSourceToDirectory, saveImageSourceToPath } from '@/commands/image';
@@ -9,6 +10,7 @@ import { resolveImageCommandSource } from './imageCommandSource';
 export async function downloadImage(source: string, options: { nodeId?: string; targetDir?: string } = {}): Promise<'saved' | 'cancelled' | 'failed'> {
   const resolved = resolveImageCommandSource(source);
   if (!resolved) return 'failed';
+  recordRuntimeAction('export');
   const settings = useSettingsStore.getState();
   const fileName = resolveImageFileName(resolved, options.nodeId ? `node-${options.nodeId}` : 'image.png');
   try {

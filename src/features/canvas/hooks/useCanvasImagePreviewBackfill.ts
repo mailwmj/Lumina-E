@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import {
   collectCanvasImageDisplayTiersJobs,
   collectCanvasImagePreviewJobs,
+  createBlockedPreviewPatch,
   createCanvasImageDisplayTiersPatch,
   createCanvasImagePreviewPatch,
   getCanvasImageBackfillJobKey,
@@ -14,6 +15,7 @@ import {
   CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
   createNodeImageDisplayTiers,
   createNodeImagePreview,
+  isPermanentImageFailure,
 } from '@/features/canvas/application/imageData';
 import type {
   CanvasImageDisplayTiers,
@@ -186,7 +188,11 @@ export function useCanvasImagePreviewBackfill({
               return;
             }
             const failures = (tierRetriesRef.current.get(key)?.failures ?? 0) + 1;
-            if (job.kind === 'displayTiers' && failures < MAX_TIER_ATTEMPTS) {
+            if (isPermanentImageFailure(error)) {
+              const node = useCanvasStore.getState().nodes.find((item) => item.id === job.nodeId);
+              const patch = node && createBlockedPreviewPatch(node, job);
+              if (patch) updateNodeDataWithoutHistory(job.nodeId, patch);
+            } else if (job.kind === 'displayTiers' && failures < MAX_TIER_ATTEMPTS) {
               const delay = BACKFILL_IDLE_DELAY_MS * 2 ** (failures - 1);
               tierRetriesRef.current.set(key, { failures, readyAt: performance.now() + delay });
               continue;

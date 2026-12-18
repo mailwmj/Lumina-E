@@ -1,3 +1,4 @@
+import { isTauri } from '@tauri-apps/api/core';
 import type { Viewport } from '@xyflow/react';
 
 import {
@@ -16,6 +17,7 @@ const FALLBACK_PREVIEW_TIER_COST_PIXELS =
 const FALLBACK_TOP_TIER_COST_PIXELS = 16_000_000;
 
 export interface CanvasImageTierSourceInput {
+  imagePreviewBlockedFor?: string | null;
   imageUrl?: string | null;
   previewImageUrl?: string | null;
   referenceImageUrl?: string | null;
@@ -64,25 +66,24 @@ function isCanvasImageRenderNode(node: CanvasNode): boolean {
     || node.type === CANVAS_NODE_TYPES.exportImage;
 }
 
-function getNodeTierSource(node: CanvasNode): CanvasImageTierSourceInput {
-  const data = node.data as {
-    imageUrl?: string | null;
-    previewImageUrl?: string | null;
-    referenceImageUrl?: string | null;
-    displayTiers?: CanvasImageDisplayTiers | null;
-  };
-  return {
-    imageUrl: data.imageUrl,
-    previewImageUrl: data.previewImageUrl,
-    referenceImageUrl: data.referenceImageUrl,
-    displayTiers: data.displayTiers,
-  };
+// Legacy projects may have only an original. Let native backfill validate
+// and derive it before any WebView image element can request it.
+export function needsNativePreview(source: CanvasImageTierSourceInput): boolean {
+  if (!source.imageUrl || source.displayTiers?.source === source.imageUrl) return false;
+  return !source.previewImageUrl || (
+    source.previewImageUrl === source.imageUrl && !source.referenceImageUrl
+  );
+}
+
+export function waitingForNativePreview(source: CanvasImageTierSourceInput): boolean {
+  return needsNativePreview(source) && isTauri();
 }
 
 export function resolveCanvasImageTierLadder(
   source: CanvasImageTierSourceInput
 ): CanvasImageResolvedTier[] {
   const imageUrl = nonEmptyString(source.imageUrl);
+  if (imageUrl && source.imagePreviewBlockedFor === imageUrl) return [];
   const previewUrl = nonEmptyString(source.previewImageUrl);
   const referenceUrl = nonEmptyString(source.referenceImageUrl);
   const topUrl = referenceUrl ?? imageUrl;
@@ -312,7 +313,7 @@ export function assignCanvasImageDisplayUrls({
     if (!isCanvasImageRenderNode(node)) {
       continue;
     }
-    const tiers = resolveCanvasImageTierLadder(getNodeTierSource(node));
+    const tiers = resolveCanvasImageTierLadder(node.data as CanvasImageTierSourceInput);
     if (tiers.length === 0) {
       continue;
     }

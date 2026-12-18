@@ -1,11 +1,11 @@
+import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { copyCanvasSelection, handleCanvasPasteShortcut, handleCanvasImagePaste } from './application/canvasClipboard';
 import { CanvasImageClipboardSession, isCanvasTypingTarget } from './application/imageClipboard';
 import { registerCanvasPersistFlush } from './application/canvasPersistFlush';
 import { isGenerationJobCurrent } from './application/generationJobGuard';
 import { pollExportImageGenerationJob } from './application/imageGenerationPoll';
 import {
-  pollModel3dResultJob,
-  sanitizeDuplicatedModel3dNodeData,
+  pollModel3dResultJob, sanitizeDuplicatedModel3dNodeData,
 } from './application/model3dGenerationRun';
 import {
   isImageMattingPollActive,
@@ -101,7 +101,8 @@ import {
 } from '@/features/canvas/domain/nodeRegistry';
 import {
   createCanvasMediaImportDialogFilters,
-  getCanvasMediaFileName,
+  formatCanvasMediaImportFailures,
+  type CanvasMediaImportFailure,
   layoutCanvasMediaImportNodes,
   partitionDroppedCanvasFiles,
   prepareCanvasMediaImportBatch,
@@ -592,6 +593,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     }
     const restoreTimer = setTimeout(() => {
       isRestoringCanvasRef.current = false;
+      if (project) recordRuntimeAction('canvas-ready');
     }, 0);
 
     return () => {
@@ -1608,11 +1610,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       );
     }
     if (failures.length > 0) {
-      const names = failures.map((failure) => getCanvasMediaFileName(failure.path)).join('、');
-      void showErrorDialog(
-        t('canvas.mediaImport.failed', { count: failures.length, names }),
-        t('common.error'),
-      );
+      void showErrorDialog(formatCanvasMediaImportFailures(t, failures), t('common.error'));
     }
   }, [addNodeBatch, fitFirstNodes, getCurrentProject, scheduleCanvasPersist, t, useUploadFilenameAsNodeTitle]);
 
@@ -1658,6 +1656,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
       const projectId = getCurrentProject()?.id;
 
+      const failures: CanvasMediaImportFailure[] = [];
       for (const file of imageFiles) {
         try {
           const prepared = await prepareNodeImageFromFile(
@@ -1682,8 +1681,12 @@ export function Canvas({ toolbarActions }: CanvasProps) {
             currentX += (newNode.measured?.width ?? DEFAULT_NODE_WIDTH) + 40;
           }
         } catch (error) {
+          failures.push({ path: file.name, error });
           logger.error('Failed to process dropped image:', error);
         }
+      }
+      if (failures.length > 0) {
+        void showErrorDialog(formatCanvasMediaImportFailures(t, failures), t('common.error'));
       }
     },
     [addNode, getCurrentProject, nodes, reactFlowInstance, snapToGridEnabled, t, useUploadFilenameAsNodeTitle]

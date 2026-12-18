@@ -9,6 +9,7 @@ import {
   CANVAS_IMAGE_DECODE_BUDGET_PIXELS,
   assignCanvasImageDisplayUrls,
   resolveCanvasImageTierLadder,
+  needsNativePreview,
 } from './canvasImageRenderPolicy';
 
 function buildStandardTiers(
@@ -67,6 +68,27 @@ function createImageNode(
 }
 
 describe('canvas image render policy', () => {
+  it('defers legacy originals until a preview or a validated tier is available', () => {
+    const imageUrl = 'file:///original.jpg';
+    expect(needsNativePreview({ imageUrl })).toBe(true);
+    expect(needsNativePreview({ imageUrl, previewImageUrl: imageUrl })).toBe(true);
+    expect(needsNativePreview({ imageUrl, previewImageUrl: '/preview.jpg' })).toBe(false);
+    expect(needsNativePreview({ imageUrl, previewImageUrl: imageUrl, referenceImageUrl: imageUrl })).toBe(false);
+    expect(needsNativePreview({ imageUrl, displayTiers: buildStandardTiers('n', [512], imageUrl) })).toBe(false);
+  });
+
+  it('does not schedule any tier of a blocked source and accepts its replacement', () => {
+    const source = {
+      imageUrl: '/large.png',
+      previewImageUrl: '/preview.png',
+      imagePreviewBlockedFor: '/large.png',
+      displayTiers: buildStandardTiers('large', [512, 1024], '/large.png'),
+    };
+    expect(resolveCanvasImageTierLadder(source)).toEqual([]);
+    expect(resolveCanvasImageTierLadder({ ...source, imageUrl: '/ok.png', previewImageUrl: null }))
+      .toMatchObject([{ url: '/ok.png' }]);
+  });
+
   it('(a) assigns the lowest tier to all 60 nodes in an overview (~200 physical px each)', () => {
     const nodes = Array.from({ length: 60 }, (_, index) => {
       const col = index % 10;

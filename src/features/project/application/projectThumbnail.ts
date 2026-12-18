@@ -13,6 +13,7 @@ export function selectProjectThumbnail(nodes: readonly CanvasNode[]): string | n
     for (let index = nodes.length - 1; index >= 0; index -= 1) {
       const node = nodes[index];
       if (!predicate(node) || node.data.isGenerating || node.data.generationError) continue;
+      if (node.data.imageUrl && node.data.imagePreviewBlockedFor === node.data.imageUrl) continue;
       const url = persistedImageUrl(node.data.previewImageUrl) ?? persistedImageUrl(node.data.imageUrl);
       if (url) return url;
     }

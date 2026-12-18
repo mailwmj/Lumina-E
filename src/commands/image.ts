@@ -140,16 +140,13 @@ export async function prepareNodeImageSource(
 
 export async function prepareNodeImageBinary(
   bytes: Uint8Array,
-  extension?: string,
-  maxPreviewDimension = 1024,
-  projectId?: string
+  maxPreviewDimension: number,
+  projectId: string | undefined
 ): Promise<PrepareNodeImageSourceResult> {
-  return await invoke('prepare_node_image_binary', {
-    bytes: Array.from(bytes),
-    extension,
-    maxPreviewDimension,
-    projectId,
-  });
+  // A JSON number array would expand every byte into a JS number before IPC.
+  const headers: Record<string, string> = { 'x-max-preview-dimension': String(maxPreviewDimension) };
+  if (projectId !== undefined) headers['x-project-id'] = projectId;
+  return await invoke('prepare_node_image_binary', bytes, { headers });
 }
 
 export async function createImagePreview(

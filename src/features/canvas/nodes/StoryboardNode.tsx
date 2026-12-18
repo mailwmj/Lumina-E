@@ -165,7 +165,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
         continue;
       }
       const imageUrl = sourceNode.data.imageUrl;
-      if (!imageUrl) {
+      if (!imageUrl || sourceNode.data.imagePreviewBlockedFor === imageUrl) {
         continue;
       }
       if (!dedupedByImageUrl.has(imageUrl)) {
@@ -194,6 +194,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
   const frameViewerImageList = useMemo(
     () =>
       orderedFrames
+        .filter((frame) => !frame.imageUrl || frame.imagePreviewBlockedFor !== frame.imageUrl)
         .map((frame) => {
           const source = frame.imageUrl || frame.previewImageUrl;
           return source ? resolveImageDisplayUrl(source) : null;

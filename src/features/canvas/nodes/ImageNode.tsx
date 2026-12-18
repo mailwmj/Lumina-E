@@ -175,7 +175,9 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
     return t('node.imageNode.waitingResultDelayed', { minutes: waitedMinutes });
   }, [generationRecoveryState, isExportResultNode, isGenerating, t, waitedMinutes]);
 
+  const previewBlocked = data.imageUrl && data.imagePreviewBlockedFor === data.imageUrl;
   const imageSource = useCanvasNodeImageSource({
+    imagePreviewBlockedFor: data.imagePreviewBlockedFor,
     nodeId: id,
     imageUrl: data.imageUrl,
     previewImageUrl: data.previewImageUrl,
@@ -185,9 +187,9 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
 
   // 获取原图 URL 用于查看器
   const originalImageUrl = useMemo(() => {
-    if (!data.imageUrl) return null;
+    if (previewBlocked || !data.imageUrl) return null;
     return resolveImageDisplayUrl(data.imageUrl);
-  }, [data.imageUrl]);
+  }, [data.imageUrl, previewBlocked]);
 
   return (
     <div
@@ -206,7 +208,11 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
       <div
         className={`relative h-full w-full overflow-hidden rounded-[var(--node-radius)] ${hasGenerationError ? 'bg-transparent' : imageSurface}`}
       >
-        {data.imageUrl ? (
+        {data.imageUrl && !imageSource ? (
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-text-muted">
+            {previewBlocked ? t('node.imageNode.previewBlocked') : t('node.imageNode.previewPending')}
+          </div>
+        ) : data.imageUrl ? (
           <CanvasNodeImage
             src={imageSource ?? ''}
             alt={isExportResultNode ? t('node.imageNode.resultAlt') : t('node.imageNode.generatedAlt')}
@@ -284,7 +290,7 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
         )}
       </div>
 
-      {selected && originalImageUrl && (
+      {selected && imageSource && originalImageUrl && (
         <SelectedImageMetadata
           filename={metadataFileName}
           imageSource={originalImageUrl}

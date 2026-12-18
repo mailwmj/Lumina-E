@@ -72,8 +72,9 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
-  const [openError, setOpenError] = useState<{ id: string; name: string } | null>(null);
-  const openingTarget = useRef<{ id: string; name: string } | null>(null);
+  type OpenTarget = { id: string; name: string; mode: 'normal' | 'safe' };
+  const [openError, setOpenError] = useState<OpenTarget | null>(null);
+  const openingTarget = useRef<OpenTarget | null>(null);
 
   const { projects, isOpeningProject, createProject, deleteProject, renameProject, openProject } =
     useProjectStore();
@@ -85,10 +86,11 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
     }
   }), []);
 
-  const handleOpen = (project: { id: string; name: string }) => {
+  const handleOpen = (project: OpenTarget) => {
     setOpenError(null);
     openingTarget.current = project;
-    openProject(project.id);
+    if (project.mode === 'safe') openProject(project.id, 'safe');
+    else openProject(project.id);
   };
 
   const handleCreateProject = () => {
@@ -253,7 +255,7 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
                 key={project.id}
                 project={project}
                 disabled={isOpeningProject}
-                onOpen={() => handleOpen(project)}
+                onOpen={mode => handleOpen({ id: project.id, name: project.name, mode })}
                 onRename={() => handleRenameClick(project.id, project.name)}
                 onDelete={() => setDeleteTarget({ id: project.id, name: project.name })}
               />

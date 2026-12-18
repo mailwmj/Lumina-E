@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 
+import { CrashReporting } from '@/features/settings/CrashReporting';
 import { LoggingSettings } from '@/features/settings/LoggingSettings';
 import { SettingsCheckboxCard } from '@/features/settings/SettingsCheckboxCard';
 import { SettingsPageSection } from '@/features/settings/SettingsPageSection';
@@ -28,6 +29,7 @@ export function AdvancedSettings() {
 
       <SettingsPageSection title={t('settings.logging')}>
         <LoggingSettings />
+        <CrashReporting />
       </SettingsPageSection>
     </div>
   );

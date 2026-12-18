@@ -2782,6 +2782,7 @@ dependencies = [
  "hkdf",
  "image",
  "imageproc",
+ "libc",
  "machine-uid",
  "mockito",
  "png 0.17.16",
@@ -2805,6 +2806,8 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
+ "webview2-com",
+ "windows",
  "zip",
 ]
 

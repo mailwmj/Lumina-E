@@ -1,4 +1,5 @@
 pub(crate) mod archive;
+pub(crate) mod automatic;
 mod diagnostics;
 mod sentry;
 

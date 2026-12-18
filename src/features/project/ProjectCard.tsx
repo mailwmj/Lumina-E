@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
 import { useTranslation } from 'react-i18next';
-import { Blocks, Pencil, Trash2 } from '@/components/ui/icons';
+import { Blocks, EyeOff, Pencil, Trash2 } from '@/components/ui/icons';
 import { UiIconButton } from '@/components/ui';
 import type { ProjectSummary } from '@/stores/projectStore';
 import { recordProjectOpenClick } from '@/features/app/projectOpenPaneClickGuard';
@@ -9,7 +9,7 @@ import { recordProjectOpenClick } from '@/features/app/projectOpenPaneClickGuard
 interface ProjectCardProps {
   project: ProjectSummary;
   disabled: boolean;
-  onOpen: () => void;
+  onOpen: (mode: 'normal' | 'safe') => void;
   onRename: () => void;
   onDelete: () => void;
 }
@@ -29,7 +29,7 @@ export function ProjectCard({ project, disabled, onOpen, onRename, onDelete }: P
         aria-label={t('project.openNamed', { name: project.name })}
         onClick={(event) => {
           recordProjectOpenClick(event);
-          onOpen();
+          onOpen('normal');
         }}
         className="flex w-full flex-col overflow-hidden rounded-[inherit] text-left disabled:cursor-wait disabled:opacity-50"
       >
@@ -55,6 +55,9 @@ export function ProjectCard({ project, disabled, onOpen, onRename, onDelete }: P
         </span>
       </button>
       <div className="pointer-events-none absolute right-2 top-2 flex items-center gap-1 rounded-lg bg-surface-dark p-1 opacity-0 shadow-sm transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+        <UiIconButton label={t('project.safeOpen')} disabled={disabled} onClick={() => onOpen('safe')} className="h-8 w-8 border-0">
+          <EyeOff className="h-3.5 w-3.5" />
+        </UiIconButton>
         <UiIconButton label={t('project.rename')} disabled={disabled} onClick={onRename} className="h-8 w-8 border-0">
           <Pencil className="h-3.5 w-3.5" />
         </UiIconButton>

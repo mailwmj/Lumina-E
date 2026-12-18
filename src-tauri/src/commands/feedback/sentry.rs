@@ -32,7 +32,25 @@ fn attach(body: &mut Vec<u8>, filename: &str, mime: &str, data: &[u8]) {
     body.extend_from_slice(data);
 }
 
-// A single explicit feedback envelope keeps background sessions and event capture off.
+// Automatic reports contain a single validated signature, without any attachments.
+pub(super) fn failure_envelope(signature: &str) -> Report {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let header = json!({"event_id":id,"sent_at":chrono::Utc::now().to_rfc3339()});
+    let item = json!({"type":"event"});
+    let event = json!({
+        "event_id":id,"level":"error","platform":"native",
+        "timestamp":chrono::Utc::now().to_rfc3339(),
+        "message":format!("Lumina {signature}"),
+        "release":format!("lumina@{}",env!("CARGO_PKG_VERSION")),
+        "environment":if cfg!(debug_assertions){"development"}else{"production"},
+        "tags":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
+    });
+    Report {
+        id,
+        body: format!("{header}\n{item}\n{event}").into_bytes(),
+    }
+}
+
 pub(super) fn envelope(draft: FeedbackDraft, diagnostics: &str) -> Result<Report, FeedbackError> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let header = json!({"event_id":id, "sent_at":chrono::Utc::now().to_rfc3339()});
@@ -100,6 +118,56 @@ pub(super) async fn deliver(destination: Url, report: Report) -> Result<String, 
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[tokio::test]
+    async fn automatic_signature_is_a_single_event_and_validates_the_local_receipt() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/envelope",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut size = None;
+            for line in reader.by_ref().lines() {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
+                    size = Some(n.parse().unwrap());
+                }
+            }
+            let mut body = vec![0; size.unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            let parts: Vec<Value> = body
+                .split(|b| *b == b'\n')
+                .map(|s| serde_json::from_slice(s).unwrap())
+                .collect();
+            assert_eq!(parts.len(), 3);
+            assert_eq!(parts[1]["type"], "event");
+            assert_eq!(parts[2]["message"], "Lumina no-clean-exit");
+            assert!(parts[2].get("user").is_none() && parts[2].get("contexts").is_none());
+            let reply = json!({"id":parts[0]["event_id"]}).to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            )
+            .unwrap();
+        });
+        let report = failure_envelope("no-clean-exit");
+        let expected = report.id.clone();
+        assert_eq!(deliver(url, report).await.unwrap(), expected);
+        server.join().unwrap();
+    }
 
     #[test]
     fn only_accept_public_sentry_cloud_destinations() {

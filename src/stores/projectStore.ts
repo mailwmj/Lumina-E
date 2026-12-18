@@ -1,3 +1,4 @@
+import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { selectProjectThumbnail } from '@/features/project/application/projectThumbnail';
 import { logger } from '@/lib/logger';
 import { create } from 'zustand';
@@ -126,52 +127,23 @@ function mapNodeImageReferences(
   nodes: CanvasNode[],
   mapImageUrl: (imageUrl: string | null | undefined) => string | null | undefined
 ): CanvasNode[] {
-  return nodes.map((node) => {
-    const nodeData = node.data as Record<string, unknown>;
-    const nextData: Record<string, unknown> = { ...nodeData };
-
-    if ('imageUrl' in nextData) {
-      nextData.imageUrl = mapImageUrl(nextData.imageUrl as string | null | undefined) ?? null;
+  const imageFields = ['imageUrl', 'previewImageUrl', 'referenceImageUrl', 'imagePreviewBlockedFor'];
+  function mapFields(data: Record<string, unknown>) {
+    const mapped = { ...data };
+    for (const field of imageFields) {
+      if (field in data) mapped[field] = mapImageUrl(data[field] as string | null | undefined) ?? null;
     }
-    if ('previewImageUrl' in nextData) {
-      nextData.previewImageUrl =
-        mapImageUrl(nextData.previewImageUrl as string | null | undefined) ?? null;
+    return mapped;
+  }
+
+  return nodes.map(node => {
+    const data = mapFields(node.data);
+    if (Array.isArray(data.frames)) {
+      data.frames = data.frames.map(frame =>
+        frame && typeof frame === 'object' ? mapFields(frame) : frame
+      );
     }
-    if ('referenceImageUrl' in nextData) {
-      nextData.referenceImageUrl =
-        mapImageUrl(nextData.referenceImageUrl as string | null | undefined) ?? null;
-    }
-
-    if (Array.isArray(nextData.frames)) {
-      nextData.frames = nextData.frames.map((frame) => {
-        if (!frame || typeof frame !== 'object') {
-          return frame;
-        }
-
-        const frameRecord = frame as Record<string, unknown>;
-        if (
-          !('imageUrl' in frameRecord)
-          && !('previewImageUrl' in frameRecord)
-          && !('referenceImageUrl' in frameRecord)
-        ) {
-          return frame;
-        }
-
-        return {
-          ...frameRecord,
-          imageUrl: mapImageUrl(frameRecord.imageUrl as string | null | undefined) ?? null,
-          previewImageUrl:
-            mapImageUrl(frameRecord.previewImageUrl as string | null | undefined) ?? null,
-          referenceImageUrl:
-            mapImageUrl(frameRecord.referenceImageUrl as string | null | undefined) ?? null,
-        };
-      });
-    }
-
-    return {
-      ...node,
-      data: nextData as CanvasNodeData,
-    };
+    return { ...node, data: data as CanvasNodeData };
   });
 }
 
@@ -779,7 +751,9 @@ interface ProjectState {
   createProject: (name: string) => string;
   deleteProject: (id: string) => void;
   renameProject: (id: string, name: string) => void;
-  openProject: (id: string) => void;
+  safeMode: boolean;
+  openProject: (id: string, mode?: 'safe') => void;
+  enterRecoveredProject: (id: string, nodes: CanvasNode[]) => void;
   closeProject: () => void;
   getCurrentProject: () => Project | null;
   saveCurrentProject: (
@@ -794,6 +768,7 @@ interface ProjectState {
 
 export const useProjectStore = create<ProjectState>((set, get) => ({
   projects: [],
+  safeMode: false,
   persistError: null,
   currentProjectId: null,
   currentProject: null,
@@ -845,6 +820,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       projects: [{ ...project }, ...state.projects],
       persistError: null,
       currentProjectId: id,
+      safeMode: false,
       currentProject: project,
       isOpeningProject: false,
     }));
@@ -860,6 +836,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     set((state) => ({
       projects: state.projects.filter((project) => project.id !== id),
       persistError: state.persistError?.projectId === id ? null : state.persistError,
+      safeMode: state.safeMode && state.currentProjectId !== id,
       currentProjectId: state.currentProjectId === id ? null : state.currentProjectId,
       currentProject: state.currentProject?.id === id ? null : state.currentProject,
       isOpeningProject: false,
@@ -906,7 +883,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     });
   },
 
-  openProject: (id) => {
+  openProject: (id, mode) => {
+    recordRuntimeAction(mode === 'safe' ? 'safe-open' : 'project-open');
     const reqSeq = ++openProjectRequestSeq;
     useCanvasStore.getState().closeImageViewer();
     set({ isOpeningProject: true });
@@ -926,6 +904,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         set((state) => ({
           persistError: null,
           currentProjectId: id,
+          safeMode: mode === 'safe',
           currentProject: project,
           isOpeningProject: false,
           projects: updateProjectSummary(state.projects, {
@@ -947,13 +926,24 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     })();
   },
 
+  enterRecoveredProject: (id, nodes) => {
+    const { currentProject, safeMode } = get();
+    if (!safeMode || currentProject?.id !== id) return;
+    // The previous canvas stays in memory after navigating home. Never mount its media before recovery.
+    useCanvasStore.getState().setCanvasData(nodes, currentProject.edges, currentProject.history);
+    useCanvasStore.getState().setViewportState(currentProject.viewport);
+    set({ currentProject: { ...currentProject, nodes }, safeMode: false });
+  },
+
   closeProject: () => {
+    recordRuntimeAction('project-close');
     openProjectRequestSeq += 1;
     useCanvasStore.getState().closeImageViewer();
     const { currentProjectId, currentProject } = get();
     let persistedSummary: ProjectSummary | null = null;
 
-    if (currentProjectId && currentProject && currentProject.id === currentProjectId) {
+    // The recovery screen never mounts the canvas. Its store can still belong to a different project.
+    if (!get().safeMode && currentProjectId && currentProject && currentProject.id === currentProjectId) {
       const canvasState = useCanvasStore.getState();
       const nextProject: Project = {
         ...currentProject,
@@ -977,6 +967,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     }
 
     set((state) => ({
+      safeMode: false,
       projects: persistedSummary
         ? updateProjectSummary(state.projects, persistedSummary)
         : state.projects,

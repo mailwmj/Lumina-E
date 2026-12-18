@@ -1,3 +1,4 @@
+import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import {
   CANVAS_NODE_TYPES,
   VIDEO_RESULT_NODE_DEFAULT_HEIGHT,
@@ -77,6 +78,7 @@ export function createVideoOutputNode({
     return null;
   }
 
+  recordRuntimeAction('video-generate');
   addEdge(sourceNodeId, nodeId);
   return nodeId;
 }

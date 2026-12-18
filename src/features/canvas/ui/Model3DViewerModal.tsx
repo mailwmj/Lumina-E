@@ -1,3 +1,4 @@
+import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { UiPanel, UiTooltip } from '@/components/ui';
@@ -59,6 +60,10 @@ export function Model3DViewerModal({
       modelUrl: data.modelUrl,
       parts: isSplit ? data.parts : null,
     });
+
+  useEffect(() => {
+    if (open) recordRuntimeAction('model-open');
+  }, [open]);
 
   const needsPreviewCapture = isSplit && !data.previewImageUrl;
 

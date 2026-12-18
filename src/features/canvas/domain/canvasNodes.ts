@@ -94,6 +94,7 @@ export interface CanvasImageDisplayTiers {
 }
 
 export interface NodeImageData extends NodeDisplayData {
+  imagePreviewBlockedFor?: string | null;
   imageUrl: string | null;
   previewImageUrl?: string | null;
   referenceImageUrl?: string | null;
@@ -197,6 +198,7 @@ export interface ImageEditNodeData extends NodeImageData {
 
 export interface StoryboardFrameItem {
   id: string;
+  imagePreviewBlockedFor?: string | null;
   imageUrl: string | null;
   previewImageUrl?: string | null;
   referenceImageUrl?: string | null;

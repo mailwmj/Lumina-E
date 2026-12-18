@@ -4,12 +4,17 @@ use arboard::{Clipboard, ImageData};
 use directories::UserDirs;
 use fast_image_resize as fir;
 use fast_image_resize::images::Image as FirImage;
-use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, Rgba, RgbaImage};
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, Rgba, RgbaImage};
 use imageproc::drawing::{draw_text_mut, text_size};
 
 mod preview;
+mod source;
+
+pub(crate) use source::{resolve_canvas_bytes, CanvasImageQueue};
+use source::{check_input_size, resolve_source_bytes};
 pub use preview::CreateImagePreviewResult;
-use preview::{encode_preview_derivative, preview_source_decoder};
+pub(crate) use preview::{decode_error, preview_source_decoder};
+use preview::encode_preview_derivative;
 use png::{BitDepth, ColorType, Decoder, Encoder};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -1419,15 +1424,14 @@ fn stroke_bottom_edge(image: &mut RgbaImage, x: u32, y: u32, width: u32, height:
 }
 
 pub(crate) fn resize_image_fast(source: &DynamicImage, target_width: u32, target_height: u32) -> Result<RgbaImage, String> {
-    let source_rgba = source.to_rgba8();
-    let source_width = source_rgba.width().max(1);
-    let source_height = source_rgba.height().max(1);
-    let source_pixels = source_rgba.into_raw();
-
-    let source_image = FirImage::from_vec_u8(
-        source_width,
-        source_height,
-        source_pixels,
+    let source_rgba = match source.as_rgba8() {
+        Some(image) => Cow::Borrowed(image),
+        None => Cow::Owned(source.to_rgba8()),
+    };
+    let source_image = fir::images::ImageRef::new(
+        source_rgba.width(),
+        source_rgba.height(),
+        source_rgba.as_raw(),
         fir::PixelType::U8x4,
     )
     .map_err(|e| format!("Failed to create source image for fast resize: {}", e))?;
@@ -1626,38 +1630,34 @@ fn create_reference_derivative_bytes_with_policy(
 fn prepare_node_image_from_bytes(
     app: &AppHandle,
     bytes: &[u8],
-    extension: &str,
     safe_max_dimension: u32,
     trace_tag: &str,
     project_id: Option<&str>,
 ) -> Result<PrepareNodeImageResult, String> {
     let started = Instant::now();
     let probe_started = Instant::now();
-    let (raw_width, raw_height) = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| format!("Failed to guess image format: {}", e))?
-        .into_dimensions()
-        .map_err(|e| format!("Failed to parse image dimensions: {}", e))?;
+    let decoder = preview_source_decoder(bytes)?;
+    let (raw_width, raw_height) = decoder.dimensions();
     let probe_elapsed = probe_started.elapsed().as_millis();
     let width = raw_width.max(1);
     let height = raw_height.max(1);
 
     let persist_started = Instant::now();
     // Decode and re-encode as JPEG for uniform format
-    let image = image::load_from_memory(bytes)
-        .map_err(|e| format!("Failed to decode image: {}", e))?;
+    let image = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
     let mut jpeg_buffer = Cursor::new(Vec::new());
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_buffer, 90);
     image
         .write_with_encoder(encoder)
         .map_err(|e| format!("Failed to encode JPEG: {}", e))?;
-    let persisted_image_bytes = jpeg_buffer.into_inner();
-    let image_path = persist_image_bytes(app, &persisted_image_bytes, "jpg", project_id)?;
+    let persisted_size = jpeg_buffer.get_ref().len();
+    let image_path = persist_image_bytes(app, jpeg_buffer.get_ref(), "jpg", project_id)?;
+    drop(jpeg_buffer);
     let persist_elapsed = persist_started.elapsed().as_millis();
     let resize_started = Instant::now();
     let preview_policy = preview_derivative_policy(safe_max_dimension);
     let preview_image_path = if preview_policy.should_transform(
-        persisted_image_bytes.len(),
+        persisted_size,
         width,
         height,
     ) {
@@ -1675,7 +1675,7 @@ fn prepare_node_image_from_bytes(
 
     let reference_image_path = match create_reference_derivative_bytes(
         &image,
-        persisted_image_bytes.len(),
+        persisted_size,
     )? {
         Some((reference_bytes, reference_extension)) => {
             persist_image_bytes(app, &reference_bytes, reference_extension, project_id)?
@@ -1685,10 +1685,9 @@ fn prepare_node_image_from_bytes(
     let resize_elapsed = resize_started.elapsed().as_millis();
 
     info!(
-        "prepare_node_image done [{}]: bytes={}, ext={}, size={}x{}, max_preview={}, probe={}ms, persist_original={}ms, derivatives={}ms, preview_derived={}, reference_derived={}, total={}ms",
+        "prepare_node_image done [{}]: bytes={}, size={}x{}, max_preview={}, probe={}ms, persist_original={}ms, derivatives={}ms, preview_derived={}, reference_derived={}, total={}ms",
         trace_tag,
         bytes.len(),
-        extension,
         width,
         height,
         safe_max_dimension,
@@ -1710,6 +1709,7 @@ fn prepare_node_image_from_bytes(
 
 #[tauri::command]
 pub async fn prepare_node_image_source(
+    queue: tauri::State<'_, CanvasImageQueue>,
     app: AppHandle,
     source: String,
     max_preview_dimension: Option<u32>,
@@ -1725,14 +1725,15 @@ pub async fn prepare_node_image_source(
         .unwrap_or(DEFAULT_NODE_PREVIEW_MAX_DIMENSION)
         .clamp(64, 4096);
     let resolve_started = Instant::now();
-    let (bytes, extension) = resolve_source_bytes(trimmed).await?;
+    let permit = queue.acquire().await?;
+    let (bytes, extension) = resolve_canvas_bytes(trimmed).await?;
     let resolve_elapsed = resolve_started.elapsed().as_millis();
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
         let result = prepare_node_image_from_bytes(
             &app,
             &bytes,
-            &extension,
             safe_max_dimension,
             "source",
             project_id.as_deref(),
@@ -1752,39 +1753,34 @@ pub async fn prepare_node_image_source(
 
 #[tauri::command]
 pub async fn prepare_node_image_binary(
+    queue: tauri::State<'_, CanvasImageQueue>,
     app: AppHandle,
-    bytes: Vec<u8>,
-    extension: Option<String>,
-    max_preview_dimension: Option<u32>,
-    project_id: Option<String>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<PrepareNodeImageResult, String> {
     let started = Instant::now();
-    if bytes.is_empty() {
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err("Expected binary image data".to_string());
+    };
+    if body.is_empty() {
         return Err("Image bytes are empty".to_string());
     }
-
-    let safe_max_dimension = max_preview_dimension
-        .unwrap_or(DEFAULT_NODE_PREVIEW_MAX_DIMENSION)
-        .clamp(64, 4096);
-    let resolved_extension = extension
-        .as_deref()
-        .map(normalize_extension)
-        .unwrap_or_else(|| "jpg".to_string());
-
+    check_input_size(body.len())?;
+    let (safe_max_dimension, project_id) = source::upload_headers(request.headers())?;
+    let permit = queue.acquire().await?;
+    let bytes = body.clone();
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
         let result = prepare_node_image_from_bytes(
             &app,
             &bytes,
-            &resolved_extension,
             safe_max_dimension,
             "binary",
             project_id.as_deref(),
         )?;
         info!(
-            "prepare_node_image_binary resolved: bytes={}, ext={}, total={}ms",
+            "prepare_node_image_binary resolved: bytes={}, total={}ms",
             bytes.len(),
-            resolved_extension,
             started.elapsed().as_millis()
         );
         Ok(result)
@@ -1795,6 +1791,7 @@ pub async fn prepare_node_image_binary(
 
 #[tauri::command]
 pub async fn create_image_preview(
+    queue: tauri::State<'_, CanvasImageQueue>,
     app: AppHandle,
     source: String,
     max_preview_dimension: Option<u32>,
@@ -1808,9 +1805,11 @@ pub async fn create_image_preview(
     let safe_max_dimension = max_preview_dimension
         .unwrap_or(DEFAULT_NODE_PREVIEW_MAX_DIMENSION)
         .clamp(64, 4096);
-    let (bytes, _extension) = resolve_source_bytes(trimmed).await?;
+    let permit = queue.acquire().await?;
+    let (bytes, _extension) = resolve_canvas_bytes(trimmed).await?;
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
         let trimmed = source.trim();
         let decoder = preview_source_decoder(&bytes)?;
         let source_has_alpha = decoder.color_type().has_alpha();
@@ -1832,8 +1831,7 @@ pub async fn create_image_preview(
             });
         }
 
-        let image = DynamicImage::from_decoder(decoder)
-            .map_err(|e| format!("Failed to decode image: {e}"))?;
+        let image = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
         let preview_image_path = if needs_preview {
             let (preview_bytes, extension) = encode_preview_derivative(
                 &image,
@@ -2417,99 +2415,6 @@ fn encode_png_with_storyboard_metadata(
     Ok(output)
 }
 
-pub(crate) async fn resolve_source_bytes(source: &str) -> Result<(Vec<u8>, String), String> {
-    if source.starts_with("http://") || source.starts_with("https://") {
-        let response = reqwest::get(source)
-            .await
-            .map_err(|_| "Failed to download remote image".to_string())?;
-
-        if !response.status().is_success() {
-            return Err(format!(
-                "Remote image request failed with status {}",
-                response.status()
-            ));
-        }
-
-        let mime_ext = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .map(extension_from_mime);
-
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|_| "Failed to read remote image body".to_string())?
-            .to_vec();
-
-        let ext = mime_ext
-            .or_else(|| extension_from_path_like(source))
-            .unwrap_or_else(|| "png".to_string());
-
-        return Ok((bytes, ext));
-    }
-
-    let source = source.to_string();
-    tauri::async_runtime::spawn_blocking(move || {
-        if source.starts_with("data:") {
-            return parse_data_url(&source);
-        }
-
-        if source.starts_with("file://") {
-            let file_path = decode_file_url_path(&source);
-            let local_path = PathBuf::from(file_path);
-            let bytes = std::fs::read(&local_path)
-                .map_err(|e| format!("Failed to read file:// image source: {}", e))?;
-            let ext = local_path
-                .extension()
-                .and_then(|item| item.to_str())
-                .map(normalize_extension)
-                .unwrap_or_else(|| "png".to_string());
-            return Ok((bytes, ext));
-        }
-
-        // Handle asset:// protocol (used by Tauri for app resources)
-        if source.starts_with("asset://") {
-            let path_part = source
-                .strip_prefix("asset://localhost/")
-                .or_else(|| source.strip_prefix("asset:///"))
-                .ok_or_else(|| format!("Invalid asset URL format: {}", source))?;
-            let decoded = urlencoding::decode(path_part)
-                .map_err(|e| format!("URL decode failed: {}", e))?;
-            let file_path = decoded.trim_start_matches('/');
-            let local_path = PathBuf::from(&file_path);
-            let bytes = std::fs::read(&local_path)
-                .or_else(|_| {
-                    std::fs::canonicalize(&file_path).and_then(|c| {
-                        let canonical_str = c.to_string_lossy();
-                        let clean = canonical_str.strip_prefix("\\\\?\\").unwrap_or(&canonical_str);
-                        std::fs::read(clean)
-                    })
-                })
-                .map_err(|e| format!("Failed to read asset source {}: {}", file_path, e))?;
-            let ext = local_path
-                .extension()
-                .and_then(|item| item.to_str())
-                .map(normalize_extension)
-                .unwrap_or_else(|| "png".to_string());
-            return Ok((bytes, ext));
-        }
-
-        let local_path = PathBuf::from(source);
-        let bytes = std::fs::read(&local_path)
-            .map_err(|e| format!("Failed to read local image source: {}", e))?;
-        let ext = local_path
-            .extension()
-            .and_then(|item| item.to_str())
-            .map(normalize_extension)
-            .unwrap_or_else(|| "png".to_string());
-
-        Ok((bytes, ext))
-    })
-    .await
-    .map_err(|error| format!("Image source task failed: {error}"))?
-}
-
 #[tauri::command]
 pub async fn read_storyboard_image_metadata(
     source: String,
@@ -2558,6 +2463,7 @@ pub async fn embed_storyboard_image_metadata(
 
 #[tauri::command]
 pub async fn persist_image_source(
+    queue: tauri::State<'_, CanvasImageQueue>,
     app: AppHandle,
     source: String,
     project_id: Option<String>,
@@ -2567,13 +2473,15 @@ pub async fn persist_image_source(
         return Err("Image source is empty".to_string());
     }
 
-    let (bytes, _extension) = resolve_source_bytes(trimmed).await?;
+    let permit = queue.acquire().await?;
+    let (bytes, _extension) = resolve_canvas_bytes(trimmed).await?;
 
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
         // Decode and re-encode as JPEG for uniform format
-        let image = image::load_from_memory(&bytes)
-            .map_err(|e| format!("Failed to decode image for JPEG conversion: {}", e))?;
+        let image = DynamicImage::from_decoder(preview_source_decoder(&bytes)?)
+            .map_err(decode_error)?;
         let mut jpeg_buffer = Cursor::new(Vec::new());
         let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_buffer, 90);
         image
@@ -2833,31 +2741,12 @@ pub async fn copy_image_source_to_clipboard(source: String) -> Result<(), String
 }
 
 #[tauri::command]
-pub async fn load_image(file_path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        info!("Loading image from: {}", file_path);
-
-        let image_data =
-            std::fs::read(&file_path).map_err(|e| format!("Failed to read file: {}", e))?;
-
-        let base64_data = STANDARD.encode(&image_data);
-
-        let mime = if file_path.ends_with(".png") {
-            "image/png"
-        } else if file_path.ends_with(".jpg") || file_path.ends_with(".jpeg") {
-            "image/jpeg"
-        } else if file_path.ends_with(".gif") {
-            "image/gif"
-        } else if file_path.ends_with(".webp") {
-            "image/webp"
-        } else {
-            "image/png"
-        };
-
-        Ok(format!("data:{};base64,{}", mime, base64_data))
-    })
-    .await
-    .map_err(|error| format!("load_image task failed: {error}"))?
+pub async fn load_image(
+    queue: tauri::State<'_, CanvasImageQueue>,
+    file_path: String,
+) -> Result<String, String> {
+    info!("Loading image from: local file");
+    queue.load_data_url(file_path).await
 }
 
 #[tauri::command]
@@ -3088,22 +2977,24 @@ pub async fn auto_save_image_to_project(
 /// Convert local image to data URL for text polishing APIs
 /// Text APIs accept inline base64 images, so we don't need external hosting
 #[tauri::command]
-pub async fn convert_image_to_data_url(source: String) -> Result<String, String> {
+pub async fn convert_image_to_data_url(
+    queue: tauri::State<'_, CanvasImageQueue>,
+    source: String,
+) -> Result<String, String> {
     info!("[convert_data_url] starting, source length: {}", source.len());
 
-    // Use resolve_source_bytes to get image bytes from any source type
-    let (image_bytes, extension) = resolve_source_bytes(&source).await
-        .map_err(|e| format!("[convert_data_url] Failed to read image: {}", e))?;
+    let permit = queue.acquire().await?;
+    let (image_bytes, extension) = resolve_canvas_bytes(&source).await?;
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
         if image_bytes.is_empty() {
             return Err("[convert_data_url] Image data is empty".to_string());
         }
 
         info!("[convert_data_url] image bytes: {} KB", image_bytes.len() / 1024);
 
-        // Encode to base64
-        let base64_data = STANDARD.encode(&image_bytes);
+        preview_source_decoder(&image_bytes)?;
 
         // Determine MIME type from extension
         let mime_type = match extension.to_lowercase().as_str() {
@@ -3115,7 +3006,7 @@ pub async fn convert_image_to_data_url(source: String) -> Result<String, String>
             _ => "image/png",
         };
 
-        let data_url = format!("data:{};base64,{}", mime_type, base64_data);
+        let data_url = source::encode_data_url(mime_type, &image_bytes);
         info!("[convert_data_url] converted to data URL, length: {}", data_url.len());
 
         Ok(data_url)

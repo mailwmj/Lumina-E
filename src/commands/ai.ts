@@ -1,3 +1,4 @@
+import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { ManagedError } from '@/commands/managed';
 import { logger } from '@/lib/logger';
@@ -100,6 +101,7 @@ export async function submitGenerateImageJob(input: ImageJobInput): Promise<stri
     throw new Error('当前不是 Tauri 容器环境，请使用 `npm run tauri dev` 启动');
   }
 
+  recordRuntimeAction('image-generate');
   const jobId = await invoke<string>('submit_generate_image_job', { input: sanitized });
   if (typeof jobId !== 'string' || !jobId.trim()) {
     throw new Error('submit_generate_image_job returned invalid job id');

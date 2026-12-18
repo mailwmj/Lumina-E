@@ -50,7 +50,7 @@ function needsDisplayTiers(
   data: Record<string, unknown>
 ): data is Record<string, unknown> & { imageUrl: string } {
   const imageUrl = nonEmptyString(data.imageUrl);
-  if (!imageUrl || data.isGenerating === true) {
+  if (!imageUrl || data.imagePreviewBlockedFor === imageUrl || data.isGenerating === true) {
     return false;
   }
   if (needsDerivatives(data.imageUrl, data.previewImageUrl, data.referenceImageUrl)) {
@@ -89,7 +89,7 @@ export function collectCanvasImagePreviewJobs(
 
   for (const node of nodes) {
     const data = node.data as Record<string, unknown>;
-    if (needsDerivatives(data.imageUrl, data.previewImageUrl, data.referenceImageUrl)) {
+    if (data.imagePreviewBlockedFor !== data.imageUrl && needsDerivatives(data.imageUrl, data.previewImageUrl, data.referenceImageUrl)) {
       jobs.push({
         kind: 'node',
         nodeId: node.id,
@@ -98,7 +98,7 @@ export function collectCanvasImagePreviewJobs(
     }
 
     for (const frame of getStoryboardFrames(node.data)) {
-      if (needsDerivatives(frame.imageUrl, frame.previewImageUrl, frame.referenceImageUrl)) {
+      if (frame.imagePreviewBlockedFor !== frame.imageUrl && needsDerivatives(frame.imageUrl, frame.previewImageUrl, frame.referenceImageUrl)) {
         jobs.push({
           kind: 'storyboardFrame',
           nodeId: node.id,
@@ -189,4 +189,20 @@ export function createCanvasImagePreviewPatch(
     item.id === job.frameId ? { ...item, ...derivatives } : item
   ));
   return { frames: nextFrames } as Partial<CanvasNodeData>;
+}
+
+export function createBlockedPreviewPatch(
+  node: CanvasNode,
+  job: CanvasImageBackfillJob
+): Partial<CanvasNodeData> | null {
+  if (job.kind === 'storyboardFrame') {
+    const frames = getStoryboardFrames(node.data);
+    const frame = frames.find((item) => item.id === job.frameId);
+    if (frame?.imageUrl !== job.imageUrl) return null;
+    return {
+      frames: frames.map((item) => item === frame ? { ...item, imagePreviewBlockedFor: job.imageUrl } : item),
+    };
+  }
+  if (node.data.imageUrl !== job.imageUrl) return null;
+  return { imagePreviewBlockedFor: job.imageUrl };
 }

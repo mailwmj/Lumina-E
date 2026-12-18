@@ -10,6 +10,7 @@ import { LogPanel } from '@/lib/logger/LogPanel';
 import { useLogPanelHotkey } from '@/lib/logger/useLogPanelHotkey';
 import { SettingsDialog } from './components/SettingsDialog';
 import { GlobalErrorDialog } from './components/GlobalErrorDialog';
+import { ProjectRecovery } from './features/project/ProjectRecovery';
 import { ProjectManager } from './features/project/ProjectManager';
 import { BatchImageCropWorkbench } from './features/batch-image-crop/BatchImageCropWorkbench';
 import { listenManagedSessionChanged } from './commands/managed';
@@ -70,6 +71,7 @@ function AppShell({ appUpdate }: { appUpdate?: UpdateSettings }) {
   const isHydrated = useProjectStore((state) => state.isHydrated);
   const hydrate = useProjectStore((state) => state.hydrate);
   const currentProjectId = useProjectStore((state) => state.currentProjectId);
+  const safeMode = useProjectStore(state => state.safeMode);
   const closeProject = useProjectStore((state) => state.closeProject);
   const managedSession = useManagedSessionStore((state) => state.session);
   const managedStatus = useManagedSessionStore((state) => state.status);
@@ -252,7 +254,7 @@ function AppShell({ appUpdate }: { appUpdate?: UpdateSettings }) {
 
         <main className="relative min-h-0 flex-1 overflow-hidden">
           {currentProjectId ? (
-            <AgentWorkspace projectId={currentProjectId} />
+            safeMode ? <ProjectRecovery key={currentProjectId} /> : <AgentWorkspace projectId={currentProjectId} />
           ) : activeHomeTool === 'batch-crop' ? (
             <BatchImageCropWorkbench
               beforeWindowCloseRef={beforeWindowCloseRef}

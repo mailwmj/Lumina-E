@@ -185,7 +185,18 @@ pub(crate) async fn check_app_update(
 ) -> Result<Option<AppUpdateInfo>, AppUpdateError> {
     state
         .check(
-            async { app.updater_builder().timeout(CHECK_TIMEOUT).build()?.check().await },
+            async {
+                let builder = app.updater_builder().timeout(CHECK_TIMEOUT);
+                #[cfg(windows)]
+                let builder = builder.on_before_exit(move || {
+                    // Windows exits inside the installer, bypassing Tauri's RunEvent::Exit.
+                    if let Some(run) = app.try_state::<crate::crash::RunLog>() {
+                        run.finish();
+                    }
+                    app.cleanup_before_exit();
+                });
+                builder.build()?.check().await
+            },
             |update| update.into(),
         )
         .await
@@ -234,6 +245,10 @@ pub(crate) async fn install_app_update_and_restart(app: AppHandle) -> Result<(),
             |update, bytes| {
                 let result = update.install(bytes);
                 if result.is_err() {
+                    #[cfg(windows)]
+                    if let Some(run) = app.try_state::<crate::crash::RunLog>() {
+                        run.install_failed();
+                    }
                     manager.resume_after_failed_update();
                 }
                 result

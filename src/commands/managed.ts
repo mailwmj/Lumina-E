@@ -1,3 +1,4 @@
+import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
@@ -180,6 +181,7 @@ export async function agentChatStream(
   bodyJson: string,
   onEvent: Channel<AgentStreamEvent>
 ): Promise<void> {
+  recordRuntimeAction('agent');
   await invoke<void>('agent_chat_stream', {
     requestId,
     publicModelId,

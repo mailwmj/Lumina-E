@@ -7,6 +7,11 @@ const image = (url: string, data = {}) => canvasNodeFactory.createNode(CANVAS_NO
 const upload = (url: string) => canvasNodeFactory.createNode(CANVAS_NODE_TYPES.upload, { x: 0, y: 0 }, { imageUrl: url });
 
 describe('selectProjectThumbnail', () => {
+  it('does not decode a blocked result through the project home screen', () => {
+    const blocked = image('/large.png', { imagePreviewBlockedFor: '/large.png', previewImageUrl: '/preview.jpg' });
+    expect(selectProjectThumbnail([upload('/normal.jpg'), blocked])).toBe('/normal.jpg');
+  });
+
   it('prefers the last completed result over uploads and uses its preview', () => {
     expect(selectProjectThumbnail([image('/first.png'), image('/latest.png', { previewImageUrl: '/preview.jpg' }), upload('/upload.png')])).toBe('/preview.jpg');
   });

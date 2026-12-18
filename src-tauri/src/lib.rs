@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod canvas_agent;
 pub mod commands;
+mod crash;
 pub mod managed;
 pub mod session;
 
@@ -68,6 +69,34 @@ pub(crate) fn upstream_transport_log_filter() -> tracing_subscriber::filter::Tar
         ])
 }
 
+struct LogWorker(std::sync::Mutex<Option<tracing_appender::non_blocking::WorkerGuard>>);
+
+impl LogWorker {
+    fn finish(&self) {
+        // Tauri may terminate the process without dropping managed state.
+        let guard = self.0.lock().unwrap().take();
+        drop(guard);
+    }
+}
+
+fn start_file_logging(
+    directory: &std::path::Path,
+    env_filter: tracing_subscriber::EnvFilter,
+) -> LogWorker {
+    let file_appender = tracing_appender::rolling::daily(directory, LOG_FILE_NAME);
+    let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+
+    tracing_subscriber::registry()
+        .with(env_filter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(non_blocking)
+                .with_filter(upstream_transport_log_filter()),
+        )
+        .init();
+    LogWorker(std::sync::Mutex::new(Some(guard)))
+}
+
 fn setup_logging(app: &tauri::AppHandle) {
     let rust_log_env = std::env::var("RUST_LOG").ok();
     let filter_spec = resolve_log_filter(rust_log_env.as_deref());
@@ -76,16 +105,7 @@ fn setup_logging(app: &tauri::AppHandle) {
 
     let log_dir = resolve_log_dir(app);
     if let Some(ref directory) = log_dir {
-        let file_appender = tracing_appender::rolling::daily(directory, LOG_FILE_NAME);
-        let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
-        std::mem::forget(_guard);
-
-        tracing_subscriber::registry()
-            .with(env_filter)
-            .with(tracing_subscriber::fmt::layer()
-                .with_writer(non_blocking)
-                .with_filter(upstream_transport_log_filter()))
-            .init();
+        app.manage(start_file_logging(directory, env_filter));
     } else {
         tracing_subscriber::registry()
             .with(env_filter)
@@ -97,6 +117,12 @@ fn setup_logging(app: &tauri::AppHandle) {
 
     if let Some(directory) = log_dir {
         commands::cleanup::cleanup_old_logs(&directory);
+        match crash::RunLog::install(&directory) {
+            Ok(run) => {
+                app.manage(run);
+            }
+            Err(error) => warn!("failed to initialize crash diagnostics: {error}"),
+        }
     }
 }
 
@@ -132,6 +158,8 @@ pub fn run() {
         })
         .setup(|app| {
             setup_logging(app.handle());
+            crash::trail::monitor(app.handle());
+            feedback::automatic::on_start(app.handle());
 
             let window_config = app
                 .config()
@@ -144,6 +172,9 @@ pub fn run() {
 
             #[cfg(not(target_os = "macos"))]
             let main_window = tauri::WebviewWindowBuilder::from_config(app, &window_config)?.build()?;
+
+            #[cfg(windows)]
+            crash::watch(&main_window);
 
             #[cfg(not(target_os = "macos"))]
             {
@@ -219,6 +250,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updater::AppUpdateState::default())
+        .manage(image::CanvasImageQueue::new())
         .invoke_handler(tauri::generate_handler![
             frontend_ready,
             updater::check_app_update,
@@ -288,6 +320,9 @@ pub fn run() {
             feedback::feedback_diagnostics,
             feedback::archive::download_feedback_logs,
             feedback::submit_feedback,
+            feedback::automatic::crash_reporting,
+            feedback::automatic::set_crash_reporting,
+            crash::trail::record_runtime_event,
             logging::append_frontend_log,
             logging::open_log_dir,
             managed::commands::managed_login,
@@ -299,8 +334,18 @@ pub fn run() {
             managed::commands::agent_chat_stream,
             managed::commands::agent_chat_cancel,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(run) = app.try_state::<crash::RunLog>() {
+                    run.finish();
+                }
+                if let Some(worker) = app.try_state::<LogWorker>() {
+                    worker.finish();
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -308,6 +353,43 @@ mod logging_tests {
     use super::*;
     use tracing_subscriber::filter::LevelFilter;
     use uuid::Uuid;
+
+    #[test]
+    fn normal_exit_flushes_the_last_record_without_logging_transport_details() {
+        const CHILD_DIR: &str = "LUMINA_LOG_SHUTDOWN_TEST_DIR";
+        if let Some(directory) = std::env::var_os(CHILD_DIR) {
+            let worker = start_file_logging(
+                std::path::Path::new(&directory),
+                tracing_subscriber::EnvFilter::new("trace"),
+            );
+            tracing::warn!(target: "reqwest", "hidden-transport-detail");
+            // Leave the background writer busy when the last record is queued.
+            tracing::info!("{}", "x".repeat(4 * 1024 * 1024));
+            tracing::warn!("final-record-before-exit");
+            worker.finish();
+            std::process::exit(0);
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging_tests::normal_exit_flushes_the_last_record_without_logging_transport_details",
+            ])
+            .env(CHILD_DIR, directory.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mut logs = String::new();
+        for file in std::fs::read_dir(directory.path()).unwrap() {
+            logs.push_str(&std::fs::read_to_string(file.unwrap().path()).unwrap());
+        }
+        assert!(
+            logs.contains("final-record-before-exit"),
+            "last record missing"
+        );
+        assert!(!logs.contains("hidden-transport-detail"));
+    }
 
     #[test]
     fn resolves_log_dir_exclusively_from_app_log_dir() {

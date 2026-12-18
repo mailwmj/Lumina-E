@@ -1,3 +1,4 @@
+import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import { logger } from '@/lib/logger';
 
@@ -9,6 +10,7 @@ import {
   persistImageSource,
   prepareNodeImageSource,
 } from '@/commands/image';
+import { resolveImageCommandSource } from './imageCommandSource';
 import type { CanvasImageDisplayTiers } from '@/features/canvas/domain/canvasNodes';
 
 export function parseAspectRatio(value: string): number {
@@ -322,22 +324,30 @@ export async function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-function resolveFileExtension(file: File): string {
-  const mime = file.type.toLowerCase();
-  if (mime === 'image/png') return 'png';
-  if (mime === 'image/jpeg' || mime === 'image/jpg') return 'jpg';
-  if (mime === 'image/webp') return 'webp';
-  if (mime === 'image/gif') return 'gif';
-  if (mime === 'image/bmp') return 'bmp';
-  if (mime === 'image/tiff') return 'tiff';
-  if (mime === 'image/avif') return 'avif';
+const IMAGE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 
-  const name = file.name.trim();
-  const dot = name.lastIndexOf('.');
-  if (dot >= 0 && dot < name.length - 1) {
-    return name.slice(dot + 1).toLowerCase();
+export function isImageResourceLimit(error: unknown): boolean {
+  return (error instanceof Error ? error.message : error) === 'image_resource_limit';
+}
+
+export function isPermanentImageFailure(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : error;
+  return isImageResourceLimit(error)
+    || (typeof message === 'string' && message.startsWith('image_decode_failed:'));
+}
+
+function validateImageSize(bytes: number): void {
+  if (bytes > IMAGE_FILE_MAX_BYTES) {
+    logger.warn('[imageData] resource limit exceeded');
+    throw new Error('image_resource_limit');
   }
-  return 'png';
+}
+
+function nativeImageSource(source: string): string {
+  if (source.startsWith('data:')) validateImageSize(estimateDataUrlBytes(source));
+  const path = resolveImageCommandSource(source);
+  if (!path) throw new Error('Invalid image source');
+  return path;
 }
 
 export async function prepareNodeImageFromFile(
@@ -346,6 +356,8 @@ export async function prepareNodeImageFromFile(
   projectId?: string
 ): Promise<PreparedNodeImage> {
   const started = performance.now();
+  recordRuntimeAction('image-import');
+  validateImageSize(file.size);
   const tauriFilePath = (file as File & { path?: string }).path;
   const normalizedPath = typeof tauriFilePath === 'string' ? tauriFilePath.trim() : '';
   const canUseLocalPath =
@@ -371,16 +383,8 @@ export async function prepareNodeImageFromFile(
     const readStarted = performance.now();
     const bytes = new Uint8Array(await file.arrayBuffer());
     const readElapsed = Math.round(performance.now() - readStarted);
-    const extension = resolveFileExtension(file);
-
-    // Debug logging
-    logger.debug(
-      `prepareNodeImageFromFile binary-mode: name=${file.name}, type=${file.type}, size=${file.size}, extension=${extension}, bytes.length=${bytes.length}`,
-      { context: 'imageData.prepareNodeImageFromFile' }
-    );
-
     const tauriStarted = performance.now();
-    const prepared = await prepareNodeImageBinary(bytes, extension, safeMaxDimension, projectId);
+    const prepared = await prepareNodeImageBinary(bytes, safeMaxDimension, projectId);
     const tauriElapsed = Math.round(performance.now() - tauriStarted);
 
     // Debug logging
@@ -478,7 +482,7 @@ function renderPreviewDataUrl(
 
   const context = canvas.getContext('2d');
   if (!context) {
-    return sourceDataUrl;
+    throw new Error('Image preview canvas is unavailable');
   }
 
   context.imageSmoothingEnabled = true;
@@ -575,20 +579,14 @@ export async function createNodeImagePreview(
 
   const safeMaxDimension = Math.max(64, Math.floor(maxPreviewDimension));
   if (isTauri()) {
-    try {
-      const prepared = await createImagePreview(trimmedImageUrl, safeMaxDimension, projectId);
-      return {
-        previewImageUrl: prepared.previewImagePath,
-        referenceImageUrl: prepared.referenceImagePath || trimmedImageUrl,
-        aspectRatio: prepared.aspectRatio,
-        sourceHasAlpha: prepared.sourceHasAlpha,
-      };
-    } catch (error) {
-      logger.warn('[imageData] createNodeImagePreview tauri-source failed, fallback to browser path', {
-        source: trimmedImageUrl,
-        error,
-      });
-    }
+    // Retrying a rejected image through Base64 bypasses native decode limits.
+    const prepared = await createImagePreview(nativeImageSource(trimmedImageUrl), safeMaxDimension, projectId);
+    return {
+      previewImageUrl: prepared.previewImagePath,
+      referenceImageUrl: prepared.referenceImagePath || trimmedImageUrl,
+      aspectRatio: prepared.aspectRatio,
+      sourceHasAlpha: prepared.sourceHasAlpha,
+    };
   }
 
   const normalizedDataUrl = await imageUrlToDataUrl(trimmedImageUrl);
@@ -627,8 +625,8 @@ export async function createNodeImageDisplayTiers(
   const previewImageUrl = source.previewImageUrl?.trim();
   const referenceImageUrl = source.referenceImageUrl?.trim();
   const prepared = await createImageDisplayTiers(
-    trimmedImageUrl,
-    previewImageUrl && previewImageUrl !== trimmedImageUrl ? previewImageUrl : undefined,
+    nativeImageSource(trimmedImageUrl),
+    previewImageUrl && previewImageUrl !== trimmedImageUrl ? nativeImageSource(previewImageUrl) : undefined,
     projectId
   );
 
@@ -661,28 +659,20 @@ export async function prepareNodeImage(
     throw createImagePipelineError('未获取到可用图片结果', 'imageUrl is empty');
   }
 
+  recordRuntimeAction('image-import');
   const started = performance.now();
   if (isTauri()) {
     const safeMaxDimension = Math.max(64, Math.floor(maxPreviewDimension));
-    try {
-      const tauriStarted = performance.now();
-      const prepared = await prepareNodeImageSource(trimmedImageUrl, safeMaxDimension, projectId);
-      logger.info(
-        `[upload-perf][imageData] prepareNodeImage tauri-source elapsed=${Math.round(performance.now() - tauriStarted)}ms total=${Math.round(performance.now() - started)}ms`
-      );
-      return {
-        imageUrl: prepared.imagePath,
-        previewImageUrl: prepared.previewImagePath,
-        referenceImageUrl: prepared.referenceImagePath || prepared.imagePath,
-        aspectRatio: prepared.aspectRatio,
-      };
-    } catch (error) {
-      logger.warn('[imageData] prepareNodeImage tauri-source failed, fallback to browser path', {
-        source: trimmedImageUrl,
-        error,
-      });
-      // fallback to browser path for compatibility
-    }
+    const prepared = await prepareNodeImageSource(nativeImageSource(trimmedImageUrl), safeMaxDimension, projectId);
+    logger.info(
+      `[upload-perf][imageData] prepareNodeImage tauri-source total=${Math.round(performance.now() - started)}ms`
+    );
+    return {
+      imageUrl: prepared.imagePath,
+      previewImageUrl: prepared.previewImagePath,
+      referenceImageUrl: prepared.referenceImagePath || prepared.imagePath,
+      aspectRatio: prepared.aspectRatio,
+    };
   }
 
   try {

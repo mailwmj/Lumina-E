@@ -1,14 +1,13 @@
-use std::io::Cursor;
 use std::time::Instant;
 
-use image::{DynamicImage, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageFormat};
 use serde::Serialize;
 use tauri::AppHandle;
 use tracing::info;
 
 use super::image::{
-    encode_image_at_dimensions, persist_image_bytes, reference_derivative_policy,
-    resize_image_fast, resolve_source_bytes,
+    decode_error, encode_image_at_dimensions, persist_image_bytes, preview_source_decoder,
+    reference_derivative_policy, resize_image_fast, resolve_canvas_bytes, CanvasImageQueue,
 };
 
 const IMAGE_DISPLAY_TIER_EDGES: [u32; 3] = [512, 1_024, 2_048];
@@ -32,15 +31,6 @@ pub struct CreateImageDisplayTiersResult {
     pub tiers: Vec<ImageDisplayTier>,
     pub top_width: u32,
     pub top_height: u32,
-}
-
-fn image_dimensions_from_bytes(bytes: &[u8]) -> Result<(u32, u32), String> {
-    let (width, height) = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| format!("Failed to guess image format: {}", error))?
-        .into_dimensions()
-        .map_err(|error| format!("Failed to parse image dimensions: {}", error))?;
-    Ok((width.max(1), height.max(1)))
 }
 
 fn image_display_tier_dimensions(width: u32, height: u32, edge: u32) -> (u32, u32) {
@@ -89,7 +79,8 @@ fn resolve_reused_image_display_tier(
     if !plan.iter().any(|(edge, _)| *edge == IMAGE_DISPLAY_TIER_REUSE_EDGE) {
         return None;
     }
-    let (width, height) = image_dimensions_from_bytes(bytes).ok()?;
+    let decoder = preview_source_decoder(bytes).ok()?;
+    let (width, height) = decoder.dimensions();
     let long_edge = width.max(height);
     if long_edge <= IMAGE_DISPLAY_TIER_REUSE_MIN_LONG_EDGE
         || long_edge > IMAGE_DISPLAY_TIER_REUSE_EDGE
@@ -100,7 +91,7 @@ fn resolve_reused_image_display_tier(
         edge: IMAGE_DISPLAY_TIER_REUSE_EDGE,
         path: path.clone(),
         dimensions: (width, height),
-        image: image::load_from_memory(bytes).ok()?,
+        image: DynamicImage::from_decoder(decoder).ok()?,
     })
 }
 
@@ -171,6 +162,7 @@ fn encode_image_display_tiers(
 
 #[tauri::command]
 pub async fn create_image_display_tiers(
+    queue: tauri::State<'_, CanvasImageQueue>,
     app: AppHandle,
     source: String,
     reuse_preview: Option<String>,
@@ -182,23 +174,23 @@ pub async fn create_image_display_tiers(
         return Err("Image source is empty".to_string());
     }
 
+    let permit = queue.acquire().await?;
     let reuse_preview = match reuse_preview.map(|value| value.trim().to_string()) {
         Some(preview) if !preview.is_empty() && preview != trimmed => {
-            match resolve_source_bytes(&preview).await {
+            match resolve_canvas_bytes(&preview).await {
                 Ok((bytes, _extension)) => Some((preview, bytes)),
                 Err(_) => None,
             }
         }
         _ => None,
     };
-    let (bytes, _extension) = resolve_source_bytes(trimmed).await?;
+    let (bytes, _extension) = resolve_canvas_bytes(trimmed).await?;
     let app = app.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        let image = image::load_from_memory(&bytes)
-            .map_err(|error| format!("Failed to decode image: {}", error))?;
-        let width = image.width().max(1);
-        let height = image.height().max(1);
+        let _permit = permit;
+        let decoder = preview_source_decoder(&bytes)?;
+        let (width, height) = decoder.dimensions();
         let plan = plan_image_display_tiers(width, height);
 
         let reference_policy = reference_derivative_policy();
@@ -212,6 +204,7 @@ pub async fn create_image_display_tiers(
             (width, height)
         };
 
+        let image = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
         let reused = resolve_reused_image_display_tier(
             &plan,
             reuse_preview.as_ref(),
