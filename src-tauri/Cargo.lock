@@ -2768,7 +2768,7 @@ dependencies = [
 
 [[package]]
 name = "lumina"
-version = "0.2.78"
+version = "0.2.79"
 dependencies = [
  "ab_glyph",
  "aes-gcm",
