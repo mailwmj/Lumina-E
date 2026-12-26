@@ -43,7 +43,27 @@ export interface ManagedError {
   retryable: boolean;
 }
 
-export type ModelCapability = 'image' | 'text' | 'model3d' | 'model3d_split' | 'image_matting';
+export type ModelCapability = 'image' | 'text' | 'model3d' | 'model3d_split' | 'image_matting' | 'video';
+
+export type VideoInputMode = 'text' | 'reference' | 'frames';
+
+export interface PublicVideoOptions {
+  modes: VideoInputMode[];
+  aspect_ratios: string[];
+  resolutions: string[];
+  durations: number[];
+  default_aspect_ratio: string;
+  default_resolution: string;
+  default_duration: number;
+  max_images: number;
+  max_videos: number;
+  max_audios: number;
+  max_total: number;
+  min_images: number;
+  reference_landscape_only: boolean;
+  billing_unit: 'second' | 'video';
+  sale_prices: Record<string, number>;
+}
 
 export interface PublicImageModelOptions {
   aspect_ratios: string[];
@@ -79,6 +99,7 @@ export interface PublicModel3dOptions {
 type NoImageOptions = Partial<Record<keyof PublicImageModelOptions, never>>;
 
 export type PublicModelOptions =
+  | (PublicVideoOptions & Partial<Record<'supports_transparent_background', never>>)
   | PublicImageModelOptions
   | (PublicModel3dOptions & NoImageOptions)
   | (Record<string, never> & NoImageOptions);

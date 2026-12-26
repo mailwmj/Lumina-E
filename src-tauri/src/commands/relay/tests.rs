@@ -141,7 +141,7 @@ async fn catalog_preserves_legacy_route_and_all_relay_options() {
         "tex_resolutions":["2k","4k","8k"],"tex_formats":["png","jpeg","webp"],
         "model_formats":["glb","obj","fbx","stl","usdz"],"max_outputs":3});
     let image_opts = json!({"aspect_ratios":["1:1"],"resolutions":["2K"],"default_aspect_ratio":null,"default_resolution":"2K"});
-    let cfg = f.server.mock("GET", "/api/v1/client/runtime-config?adapters=openai_image,openai_image_async,gemini_image,openai_chat,relay")
+    let cfg = f.server.mock("GET", "/api/v1/client/runtime-config?adapters=openai_image,openai_image_async,gemini_image,openai_chat,relay,relay_video")
         .with_body(json!({"models":[
             {"public_model_id":"image","display_name":"Image","capability":"image","options":image_opts,
              "route":{"revision":"r1","adapter_type":"openai_image","base_url":format!("https://{MOCK_HOST}/v1"),

@@ -40,6 +40,7 @@ interface PatternMatch {
 }
 
 const REFERENCE_PATTERNS: PatternMatch[] = [
+  { prefix: '@图片', type: 'image', prefixLength: 3 },
   { prefix: '@图', type: 'image', prefixLength: 2 },
   { prefix: '@视频', type: 'video', prefixLength: 3 },
   { prefix: '@音频', type: 'audio', prefixLength: 3 },

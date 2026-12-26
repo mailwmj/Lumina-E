@@ -12,12 +12,12 @@ import {
   VIDEO_RESULT_NODE_MIN_HEIGHT,
   VIDEO_RESULT_NODE_MIN_WIDTH,
   type ExportVideoNodeData,
+  isVideoGenNode,
 } from '@/features/canvas/domain/canvasNodes';
 import {
   resolveResizeMinConstraintsByAspect,
 } from '@/features/canvas/application/imageNodeSizing';
 import {
-  createVideoOutputNode,
   resolveVideoResultNodeSize,
 } from '@/features/canvas/application/videoOutput';
 import { NodeResizeHandle } from '@/features/canvas/ui/NodeResizeHandle';
@@ -27,9 +27,13 @@ import {
 } from '@/features/canvas/ui/nodeSurfaceStyles';
 import { NodeProgressOverlay } from '@/features/canvas/ui/NodeProgressOverlay';
 import { useCanvasStore } from '@/stores/canvasStore';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { createNodeInputGraphSelector } from '../application/canvasNodeSelectors';
+import { isVideoModel, resolveVideoPlan } from '../application/videoGenerationPlan';
+import { generateVideo } from '../application/videoGenerationRun';
+import { resolveSeedanceVideoGraphInputs } from '../application/seedanceVideoGraphInputs';
+import { showErrorDialog } from '../application/errorDialog';
 import { resolveVideoDisplayUrl } from '@/features/canvas/application/imageData';
-import { resolveVideoApiConfig } from '@/features/canvas/application/videoApiSelection';
 import { logger } from '@/lib/logger';
 import { UiButton, UiTooltip } from '@/components/ui';
 
@@ -39,16 +43,55 @@ type VideoResultNodeProps = NodeProps & {
   selected?: boolean;
 };
 
+function RegenerateVideo({ id, data }: Pick<VideoResultNodeProps, 'id' | 'data'>) {
+  const { t } = useTranslation();
+  const [submitting, setSubmitting] = useState(false);
+  const inputSelector = useMemo(() => createNodeInputGraphSelector(id), [id]);
+  const { workflowNodes, edges } = useCanvasStore(inputSelector);
+  const models = useManagedCatalogStore(state => state.models);
+  const model = models.filter(isVideoModel).find(m => m.public_model_id === data.model);
+  const parentId = edges.find(edge => edge.target === id)?.source;
+  const source = workflowNodes.find(node => node.id === parentId);
+  if (!isVideoGenNode(source) || !model || !data.prompt) return null;
+  const media = data.videoMode === 'text' ? [] : resolveSeedanceVideoGraphInputs(source.id, workflowNodes, edges);
+  const plan = resolveVideoPlan(model, { ...source.data, duration: data.duration, resolution: data.resolution,
+    aspectRatio: data.aspectRatio }, data.prompt, media, data.videoMode === 'frames', t);
+  const { params } = plan.request;
+  const changed = params.mode !== data.videoMode || params.seconds !== data.duration
+    || params.resolution !== data.resolution || params.aspect_ratio !== data.aspectRatio;
+  const error = plan.error || (changed ? t('node.videoGen.missingSource') : null);
+  return (
+    <button
+      type="button"
+      className="nodrag absolute left-2 top-2 z-20 flex items-center gap-1 rounded bg-black/60 px-2 py-1 text-xs text-white/90 hover:bg-black/80 disabled:opacity-60"
+      disabled={submitting || !!error}
+      title={error || t('node.videoGen.useCurrentReferences')}
+      onClick={async event => {
+        event.stopPropagation();
+        setSubmitting(true);
+        try {
+          await generateVideo(source.id, plan.request, model.display_name, t);
+        } catch (failure) {
+          void showErrorDialog(failure instanceof Error ? failure.message : t('managed.error.unknown'), t('common.error'));
+        } finally {
+          setSubmitting(false);
+        }
+      }}
+    >
+      <RefreshCw className="h-3 w-3" />
+      {t('node.videoGen.regenerate')}
+      <span>{plan.estimatedSale == null ? t('node.videoGen.noPrice') : t('node.videoGen.estimate', { amount: plan.estimatedSale })}</span>
+    </button>
+  );
+}
+
 export const VideoResultNode = memo(({ id, data, selected, width, height }: VideoResultNodeProps) => {
   const { t } = useTranslation();
   const updateNodeInternals = useUpdateNodeInternals();
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
-  const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const updateNodeDataWithoutHistory = useCanvasStore(
     (state) => state.updateNodeDataWithoutHistory
   );
-  const addNodeBatch = useCanvasStore((state) => state.addNodeBatch);
-  const addEdge = useCanvasStore((state) => state.addEdge);
   const [now, setNow] = useState(() => Date.now());
   const [isCopySuccess, setIsCopySuccess] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
@@ -102,111 +145,6 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
     }
     setTimeout(() => setIsCopySuccess(false), 1100);
   }, [data.prompt]);
-
-  // Handle "Generate Final" button for draft videos
-  const handleGenerateFinal = useCallback(async () => {
-    const log = (msg: string) => {
-      logger.info('[VideoResult] ' + msg);
-    };
-
-    log('handleGenerateFinal called. draftTaskId=' + data.draftTaskId + ', model=' + data.model);
-
-    if (!data.draftTaskId || !data.model) {
-      log('ERROR: missing draftTaskId or model. draftTaskId=' + data.draftTaskId + ', model=' + data.model);
-      return;
-    }
-
-    // Find API key for volcvideo
-    const videoApis = useSettingsStore.getState().videoApis;
-    log('videoApis.length=' + videoApis.length + ', resolving configuration for model=' + data.model);
-    const apiConfig = resolveVideoApiConfig(videoApis, data.videoApiId, data.model);
-    log('apiConfig found: ' + (apiConfig ? 'modelId=' + apiConfig.modelId + ', hasKey=' + !!apiConfig.apiKey : 'null'));
-    if (!apiConfig) {
-      log('ERROR: Selected video API configuration is unavailable');
-      updateNodeData(id, { generationError: t('node.videoGen.apiRequired') });
-      return;
-    }
-    if (!apiConfig.enabled) {
-      log('ERROR: Selected video API configuration is disabled');
-      updateNodeData(id, { generationError: t('node.videoGen.apiDisabled') });
-      return;
-    }
-    const apiKey = apiConfig.apiKey.trim();
-    if (!apiKey || !apiConfig.baseUrl.trim()) {
-      log('ERROR: No API key found for final generation');
-      updateNodeData(id, { generationError: t('node.videoGen.apiKeyRequired') });
-      return;
-    }
-
-    const currentCanvas = useCanvasStore.getState();
-    const newNodeId = createVideoOutputNode({
-      sourceNodeId: id,
-      existingNodes: currentCanvas.nodes,
-      existingEdges: currentCanvas.edges,
-      addNodeBatch,
-      addEdge,
-      data: {
-        isGenerating: true,
-        generationStartedAt: Date.now(),
-        generationDurationMs: 120000,
-        generationJobId: '',
-        generationProviderId: 'volcvideo',
-        videoApiId: apiConfig.id,
-        displayName: t('node.videoGen.title'),
-        aspectRatio: data.aspectRatio || '16:9',
-        model: data.model,
-        resolution: '720p',
-        duration: data.duration || 5,
-        hasAudio: data.hasAudio ?? true,
-        seed: -1,
-        prompt: '',
-      },
-    });
-    if (!newNodeId) {
-      log('ERROR: unable to create export video node');
-      return;
-    }
-    log('Created exportVideo node, newNodeId=' + newNodeId);
-
-    // Step 2: Submit API (video generation deferred to phase 2)
-    try {
-      log('Submitting job with draftTaskId=' + data.draftTaskId);
-      throw new Error(t('managed.error.model_unavailable'));
-    } catch (err) {
-      log('ERROR: Failed to submit final generation: ' + (err instanceof Error ? err.message : String(err)));
-      const msg = err instanceof Error ? err.message : String(err);
-      // 解析 API 错误信息，提取用户友好的消息
-      let userMsg = msg;
-      try {
-        // 尝试从 "Provider error: VolcVideo submit failed [400 Bad Request]: {...}" 中提取 JSON
-        const jsonMatch = msg.match(/\{[^{}]*"message"[^}]*\}/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]);
-          if (parsed.message) {
-            // 将英文错误消息转换为中文
-            const engMsg = parsed.message;
-            if (engMsg.includes('ratio') && engMsg.includes('draft_task')) {
-              userMsg = 'Draft 视频不支持自定义比例，请留空';
-            } else if (engMsg.includes('resolution') && engMsg.includes('draft_task')) {
-              userMsg = 'Draft 视频不支持自定义分辨率，请留空';
-            } else if (engMsg.includes('text content must contain a prompt')) {
-              userMsg = '请输入视频描述文字';
-            } else {
-              userMsg = engMsg;
-            }
-          }
-        }
-      } catch (e) {
-        // 解析失败，使用原始消息
-      }
-      // Show error on the new node that was created
-      updateNodeData(newNodeId, {
-        isGenerating: false,
-        generationError: userMsg,
-        generationJobId: null,
-      });
-    }
-  }, [id, data.draftTaskId, data.model, data.aspectRatio, data.resolution, data.duration, data.hasAudio, addNodeBatch, addEdge, updateNodeData, t]);
 
   const generationStartedAt =
     typeof data.generationStartedAt === 'number' ? data.generationStartedAt : null;
@@ -292,6 +230,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
       aria-busy={isGenerating}
       onClick={() => setSelectedNode(id)}
     >
+      {data.videoMode && !isGenerating && selected && <RegenerateVideo id={id} data={data} />}
       {/* Details toggle button - positioned at top right of video area */}
       {hasGenerationInfo && data.videoUrl && !isGenerating && (
         <button
@@ -318,13 +257,13 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
 
       <div
         className={`group relative w-full overflow-hidden rounded-[var(--node-radius)] ${hasGenerationError ? 'bg-transparent' : 'bg-bg-dark'}`}
-        style={{ height: data.draftTaskId && data.videoUrl && !isGenerating ? 'calc(100% - 36px)' : '100%' }}
+        style={{ height: '100%' }}
       >
         {data.videoUrl ? (
           <video
             src={resolveVideoDisplayUrl(data.videoUrl)}
             controls
-            className="h-full w-full object-contain"
+            className="nodrag h-full w-full object-contain"
             playsInline
           />
         ) : hasGenerationError ? (
@@ -389,7 +328,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-text-muted/85">
             <Video className="h-7 w-7 opacity-60" />
             <span className="px-4 text-center text-[12px] leading-6">
-              {waitingResultText}
+              {isGenerating ? waitingResultText : t('node.videoGen.noVideo')}
             </span>
           </div>
         )}
@@ -399,21 +338,6 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
         )}
 
         </div>
-
-      {/* Generate Final button for draft videos - positioned at bottom right of node, outside video area */}
-      {data.draftTaskId && data.videoUrl && !isGenerating && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            handleGenerateFinal();
-          }}
-          className="pointer-events-auto absolute right-2 bottom-2 z-30 flex items-center gap-1 rounded bg-accent px-2.5 py-1 text-xs font-medium text-[var(--accent-foreground)] shadow hover:bg-accent/90"
-        >
-          <Video className="h-3 w-3" />
-          <span>{t('node.videoGen.generateFinalVideo')}</span>
-        </button>
-      )}
 
       {/* Generation details panel - positioned below the node, outside video area */}
       {showDetails && hasGenerationInfo && data.videoUrl && !isGenerating && (
@@ -440,7 +364,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
             {data.model && (
               <div className="flex items-center gap-2">
                 <span className="text-text-muted/60">{t('node.videoGen.detailsModel')}:</span>
-                <span className="font-mono text-text-dark">{data.model}</span>
+                <span className="font-mono text-text-dark">{data.generationModelName || data.model}</span>
               </div>
             )}
 
@@ -451,7 +375,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
                   {data.resolution}
                 </span>
               )}
-              {data.duration && (
+              {!!data.duration && (
                 <span className="rounded bg-[var(--ui-hover)] px-1.5 py-0.5 font-mono text-text-dark">
                   {data.duration}s
                 </span>

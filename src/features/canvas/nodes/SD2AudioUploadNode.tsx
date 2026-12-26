@@ -23,7 +23,8 @@ import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceSt
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useProjectStore } from '@/stores/projectStore';
 import { useSettingsStore } from '@/stores/settingsStore';
-import { convertAudioToMp3, persistMediaBytesToProject } from '@/commands/media';
+import { prepareCanvasMediaImportBatch, formatCanvasMediaImportFailures } from '../application/canvasMediaImport';
+import { showErrorDialog } from '../application/errorDialog';
 
 type AudioUploadNodeProps = NodeProps & {
   id: string;
@@ -72,25 +73,17 @@ export const AudioUploadNode = memo(({ id, data, selected, width, height }: Audi
   const processFile = useCallback(
     async (file: File) => {
       const projectId = getCurrentProject()?.id;
-      const filePath = (file as File & { path?: string }).path;
-      const sourcePath = typeof filePath === 'string' && filePath.trim().length > 0
-        ? filePath
-        : URL.createObjectURL(file);
-      const audioUrl = projectId && filePath
-        ? await convertAudioToMp3(sourcePath, projectId)
-        : projectId
-          ? await persistMediaBytesToProject(new Uint8Array(await file.arrayBuffer()), file.name, projectId, 'audios')
-          : sourcePath;
-      const nextData: Partial<AudioUploadRefNodeData> = {
-        audioUrl,
-        sourceFileName: file.name,
-      };
-      if (useUploadFilenameAsNodeTitle) {
-        nextData.displayName = file.name;
+      const { items, failures } = await prepareCanvasMediaImportBatch(
+        [file], projectId, useUploadFilenameAsNodeTitle,
+      );
+      if (projectId !== getCurrentProject()?.id) return;
+      if (failures.length) {
+        void showErrorDialog(formatCanvasMediaImportFailures(t, failures), t('common.error'));
+        return;
       }
-      updateNodeData(id, nextData);
+      updateNodeData(id, items[0].data);
     },
-    [getCurrentProject, id, updateNodeData, useUploadFilenameAsNodeTitle]
+    [getCurrentProject, id, t, updateNodeData, useUploadFilenameAsNodeTitle]
   );
 
   const handleDrop = useCallback(
@@ -249,10 +242,6 @@ export const AudioUploadNode = memo(({ id, data, selected, width, height }: Audi
           </div>
           <span className="max-w-full truncate text-xs text-text-muted" title={data.sourceFileName}>
             {data.sourceFileName}
-          </span>
-          {/* 音频编号标签 */}
-          <span className="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent/90 px-1.5 text-xs font-medium text-[var(--accent-foreground)] shadow-sm">
-            {t('node.audioUploadRef.audioIndex', { index: 1 })}
           </span>
         </div>
       ) : (

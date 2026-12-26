@@ -549,7 +549,7 @@ const autoVideoNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
   type: CANVAS_NODE_TYPES.autoVideo,
   menuLabelKey: 'node.menu.autoVideo',
   menuIcon: 'video',
-  visibleInMenu: false,
+  visibleInMenu: true,
   capabilities: {
     toolbar: false,
     promptInput: false,
@@ -565,21 +565,19 @@ const autoVideoNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
     sourceDataTypes: ['video'],
     targetDataTypes: ['text', 'image', 'audio', 'video'],
     targetInputLimits: {
-      image: 9,
-      video: 3,
-      audio: 3,
+      image: 50,
+      video: 10,
+      audio: 10,
     },
-    connectMenu: { fromSource: false, fromTarget: false },
+    connectMenu: { fromSource: true, fromTarget: false },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.autoVideo],
     videoUrl: null,
     previewImageUrl: null,
-    aspectRatio: '16:9',
+    aspectRatio: '',
     prompt: '',
     model: '',
-    resolution: '720p',
-    duration: 5,
     inputMode: 'automatic',
     referenceImagePrompt: false,
     referenceImages: [],
@@ -594,7 +592,7 @@ const audioUploadNodeDefinition: CanvasNodeDefinition<AudioUploadRefNodeData> = 
   type: CANVAS_NODE_TYPES.audioUpload,
   menuLabelKey: 'node.menu.audioUploadRef',
   menuIcon: 'upload',
-  visibleInMenu: false,
+  visibleInMenu: true,
   capabilities: {
     toolbar: false,
     promptInput: false,
@@ -609,7 +607,7 @@ const audioUploadNodeDefinition: CanvasNodeDefinition<AudioUploadRefNodeData> = 
     targetHandle: false,
     sourceDataTypes: ['audio'],
     targetDataTypes: [],
-    connectMenu: { fromSource: false, fromTarget: false },
+    connectMenu: { fromSource: false, fromTarget: true },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.audioUpload],
@@ -622,7 +620,7 @@ const videoUploadNodeDefinition: CanvasNodeDefinition<VideoUploadRefNodeData> = 
   type: CANVAS_NODE_TYPES.videoUpload,
   menuLabelKey: 'node.menu.videoUploadRef',
   menuIcon: 'upload',
-  visibleInMenu: false,
+  visibleInMenu: true,
   capabilities: {
     toolbar: false,
     promptInput: false,
@@ -637,7 +635,7 @@ const videoUploadNodeDefinition: CanvasNodeDefinition<VideoUploadRefNodeData> = 
     targetHandle: false,
     sourceDataTypes: ['video'],
     targetDataTypes: [],
-    connectMenu: { fromSource: false, fromTarget: false },
+    connectMenu: { fromSource: false, fromTarget: true },
   },
   createDefaultData: () => ({
     displayName: DEFAULT_NODE_DISPLAY_NAME[CANVAS_NODE_TYPES.videoUpload],
@@ -649,12 +647,20 @@ const videoUploadNodeDefinition: CanvasNodeDefinition<VideoUploadRefNodeData> = 
 
 const audioUploadRefNodeDefinition: CanvasNodeDefinition<AudioUploadRefNodeData> = {
   ...audioUploadNodeDefinition,
+  connectivity: {
+    ...audioUploadNodeDefinition.connectivity,
+    connectMenu: { fromSource: false, fromTarget: false },
+  },
   type: CANVAS_NODE_TYPES.audioUploadRef,
   visibleInMenu: false,
 };
 
 const videoUploadRefNodeDefinition: CanvasNodeDefinition<VideoUploadRefNodeData> = {
   ...videoUploadNodeDefinition,
+  connectivity: {
+    ...videoUploadNodeDefinition.connectivity,
+    connectMenu: { fromSource: false, fromTarget: false },
+  },
   type: CANVAS_NODE_TYPES.videoUploadRef,
   visibleInMenu: false,
 };

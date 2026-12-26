@@ -270,7 +270,7 @@ export interface VideoGenNodeData extends NodeDisplayData {
   aspectRatio: string;
   prompt: string;
   model: string;
-  resolution?: VideoResolution;
+  resolution?: string;
   duration?: number;
   /** Determines whether connected media is passed as general references or as strict first/last frames. */
   inputMode?: AutoVideoInputMode;
@@ -308,11 +308,15 @@ export interface VideoGenNodeData extends NodeDisplayData {
 }
 
 export interface ExportVideoNodeData extends NodeDisplayData {
+  relayJobId?: string | null;
+  generationModelName?: string;
+  videoRequestId?: string | null;
+  videoMode?: 'text' | 'reference' | 'frames';
   videoUrl: string | null;
   previewImageUrl?: string | null;
   aspectRatio: string;
   model: string;
-  resolution?: VideoResolution;
+  resolution?: string;
   duration?: number;
   hasAudio?: boolean;
   returnLastFrame?: boolean;

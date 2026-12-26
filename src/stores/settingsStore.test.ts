@@ -13,7 +13,7 @@ import {
 } from './settingsStore';
 
 describe('prompt polishing settings', () => {
-  it('ships no preset video APIs while video is hidden in phase 1', () => {
+  it('ships no local video APIs for centrally managed video generation', () => {
     expect(PRESET_VIDEO_APIS).toEqual([]);
   });
 

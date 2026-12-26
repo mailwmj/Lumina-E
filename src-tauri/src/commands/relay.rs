@@ -1,4 +1,5 @@
 mod files;
+pub mod video;
 
 use self::files::{export, prepare_image, write_parts_zip};
 use super::ai::{is_job_still_running, job_poll_lock, now_ms, open_db_at, validate_project_id, JobRuntimeEnv, PublicJobRecovery};
@@ -82,6 +83,7 @@ pub enum RelayTask {
     Model3dGenerate,
     Model3dSplit,
     ImageMatting,
+    VideoGenerate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -100,6 +102,7 @@ pub enum RelayFileRole {
     Preview,
     Part,
     Image,
+    Video,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -111,6 +114,7 @@ pub enum RelayFileFormat {
     Stl,
     Usdz,
     Png,
+    Mp4,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -233,6 +237,7 @@ impl RelayTask {
             Self::Model3dGenerate => "model3d_generate",
             Self::Model3dSplit => "model3d_split",
             Self::ImageMatting => "image_matting",
+            Self::VideoGenerate => "video_generate",
         }
     }
 }
@@ -272,16 +277,35 @@ async fn submit(
     }
 
     state.with_relay_session(epoch, &owner, || {
-        let conn = open_db_at(&env.db_path)?;
-        conn.execute(
-            "INSERT INTO ai_generation_jobs
-                (job_id, job_kind, owner_user_id, provider_id, usage_action, output_scope, status, resumable, created_at, updated_at)
-             VALUES (?1, 'relay', ?2, 'managed', ?3, ?4, 'running', 1, ?5, ?5)
-             ON CONFLICT(job_id) DO NOTHING",
-            params![submitted.job_id, owner, task.as_str(), project_id, now_ms()],
-        ).map_err(local_error)?;
-        Ok(load_record(&conn, submitted.job_id, &owner)?.job)
+        record_job(
+            &open_db_at(&env.db_path)?,
+            &owner,
+            &project_id,
+            task,
+            submitted.job_id,
+        )
     })
+}
+
+fn record_job(
+    conn: &Connection,
+    owner: &str,
+    project_id: &str,
+    task: RelayTask,
+    job_id: String,
+) -> Result<PublicRelayJob, ManagedError> {
+    conn.execute(
+        "INSERT INTO ai_generation_jobs
+            (job_id, job_kind, owner_user_id, provider_id, usage_action, output_scope, status, resumable, created_at, updated_at)
+         VALUES (?1, 'relay', ?2, 'managed', ?3, ?4, 'running', 1, ?5, ?5)
+         ON CONFLICT(job_id) DO NOTHING",
+        params![job_id, owner, task.as_str(), project_id, now_ms()],
+    ).map_err(local_error)?;
+    let record = load_record(conn, job_id, owner)?;
+    if record.job.task != task || record.project_id != project_id {
+        return Err(not_found());
+    }
+    Ok(record.job)
 }
 
 async fn submit_model(
@@ -450,7 +474,19 @@ where
         RemoteStatus::Succeeded => {
             validate_project_id(&project_id)?;
             let project = env.app_data_dir.join("projects").join(project_id);
-            match stage_files(&project, uuid, remote.files, RELAY_FILE_DOWNLOAD_TIMEOUT, download).await {
+            let staged = if job.task == RelayTask::VideoGenerate {
+                video::stage_video(state, &project, uuid, remote.files).await
+            } else {
+                stage_files(
+                    &project,
+                    uuid,
+                    remote.files,
+                    RELAY_FILE_DOWNLOAD_TIMEOUT,
+                    download,
+                )
+                .await
+            };
+            match staged {
                 Ok(staged) => {
                     job.status = RelayStatus::Succeeded;
                     job.result = Some(PublicRelayResult { files: staged.files.clone() });
@@ -528,10 +564,24 @@ impl Drop for StagedBatch {
 }
 
 impl StagedBatch {
+    async fn new(project: &Path) -> Result<Self, ManagedError> {
+        let batch_name = Uuid::new_v4().simple().to_string();
+        let stage = project.join(format!(".relay-{batch_name}"));
+        tokio::fs::create_dir_all(&stage)
+            .await
+            .map_err(download_failed)?;
+        Ok(Self {
+            stage,
+            outputs: project.join("outputs"),
+            batch_name,
+            files: Vec::new(),
+        })
+    }
+
     fn publish(self, commit: impl FnOnce() -> Result<(), ManagedError>) -> Result<(), ManagedError> {
         let mut published = Vec::new();
         let result = (|| {
-            for kind in ["models", "images"] {
+            for kind in ["models", "images", "videos"] {
                 let from = self.stage.join(kind);
                 if from.is_dir() {
                     let parent = self.outputs.join(kind);
@@ -568,22 +618,21 @@ where
     if files.is_empty() {
         return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
     }
-    let batch_name = Uuid::new_v4().simple().to_string();
-    let stage = project.join(format!(".relay-{batch_name}"));
-    tokio::fs::create_dir_all(&stage).await.map_err(download_failed)?;
-    let mut batch = StagedBatch { stage, outputs: project.join("outputs"), batch_name, files: Vec::new() };
+    let mut batch = StagedBatch::new(project).await?;
     let id = job_id.simple().to_string();
     let prefix = format!("model-{}", &id[..12]);
     for file in files {
         let (kind, name) = match (file.role, file.format, file.index) {
-            (RelayFileRole::Model, format, None) if format != RelayFileFormat::Png => {
+            (RelayFileRole::Model, format, None) => {
                 let ext = match format {
                     RelayFileFormat::Glb => "glb",
                     RelayFileFormat::ObjZip => "zip",
                     RelayFileFormat::Fbx => "fbx",
                     RelayFileFormat::Stl => "stl",
                     RelayFileFormat::Usdz => "usdz",
-                    RelayFileFormat::Png => unreachable!(),
+                    RelayFileFormat::Png | RelayFileFormat::Mp4 => {
+                        return Err(ManagedError::retryable(ManagedErrorCode::DownloadFailed));
+                    }
                 };
                 ("models", format!("{prefix}.{ext}"))
             }

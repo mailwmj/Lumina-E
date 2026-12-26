@@ -11,22 +11,22 @@ import {
 const HIDDEN_AUDIO_VIDEO_NODE_TYPES: readonly CanvasNodeType[] = [
   CANVAS_NODE_TYPES.videoSingle,
   CANVAS_NODE_TYPES.videoFrame,
-  CANVAS_NODE_TYPES.autoVideo,
   CANVAS_NODE_TYPES.sd2VideoGen,
   CANVAS_NODE_TYPES.exportVideo,
-  CANVAS_NODE_TYPES.audioUpload,
-  CANVAS_NODE_TYPES.videoUpload,
   CANVAS_NODE_TYPES.audioUploadRef,
   CANVAS_NODE_TYPES.videoUploadRef,
 ];
 
 describe('nodeRegistry menu, connect menu, and agent visibility', () => {
-  it('keeps the canvas creation menu free of audio and video nodes', () => {
+  it('shows one video generator and both media uploads', () => {
     const menuTypes = getMenuNodeDefinitions().map((definition) => definition.type);
     expect(menuTypes).toEqual([
       CANVAS_NODE_TYPES.upload,
       CANVAS_NODE_TYPES.imageEdit,
       CANVAS_NODE_TYPES.textGeneration,
+      CANVAS_NODE_TYPES.autoVideo,
+      CANVAS_NODE_TYPES.videoUpload,
+      CANVAS_NODE_TYPES.audioUpload,
       CANVAS_NODE_TYPES.storyboardGen,
       CANVAS_NODE_TYPES.model3dGen,
       CANVAS_NODE_TYPES.model3dSplit,
@@ -55,10 +55,17 @@ describe('nodeRegistry menu, connect menu, and agent visibility', () => {
     }
   });
 
-  it('hides all audio and video nodes from both connect menu directions and agent creatable list', () => {
+  it('hides legacy and output nodes from both connect menu directions and agent creatable list', () => {
     const fromSource = getConnectMenuNodeTypes('source');
     const fromTarget = getConnectMenuNodeTypes('target');
     const agentCreatable = getAgentCreatableNodeTypes();
+
+    expect(fromSource).toContain(CANVAS_NODE_TYPES.autoVideo);
+    for (const type of [CANVAS_NODE_TYPES.videoUpload, CANVAS_NODE_TYPES.audioUpload]) {
+      expect(fromTarget).toContain(type);
+      expect(agentCreatable).not.toContain(type);
+    }
+    expect(agentCreatable).not.toContain(CANVAS_NODE_TYPES.autoVideo);
 
     for (const hiddenType of HIDDEN_AUDIO_VIDEO_NODE_TYPES) {
       const def = canvasNodeDefinitions[hiddenType];

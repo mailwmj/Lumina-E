@@ -1,0 +1,159 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { ReactFlowProvider } from '@xyflow/react';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import i18n from '@/i18n';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { useCanvasStore } from '@/stores/canvasStore';
+import { sanitizeProjectNodesForPersistence } from '@/stores/projectStore';
+import { CANVAS_NODE_TYPES as types, type VideoGenNodeData } from '../domain/canvasNodes';
+import { resolveVideoPlan, type VideoModel } from '../application/videoGenerationPlan';
+import { resolveSeedanceVideoGraphInputs } from '../application/seedanceVideoGraphInputs';
+import { videoResultData } from '../application/videoGenerationRun';
+import { createVideoOutputNode } from '../application/videoOutput';
+import { VideoGenNode } from './VideoGenNode';
+
+const model: VideoModel = {
+  public_model_id: 'studio-video', display_name: '专业视频', capability: 'video', sort_order: 1,
+  options: {
+    modes: ['text', 'frames', 'reference'], aspect_ratios: ['16:9', '9:16'], resolutions: ['720p', '1080p'],
+    durations: [5, 10], default_aspect_ratio: '9:16', default_resolution: '1080p', default_duration: 10,
+    max_images: 2, min_images: 0, max_videos: 1, max_audios: 1, max_total: 3, reference_landscape_only: true,
+    billing_unit: 'second', sale_prices: { '1080p': 2500 },
+  },
+};
+
+const origin = { x: 0, y: 0 };
+const canvas = useCanvasStore.getState;
+let container: HTMLDivElement;
+let root: Root;
+let source: string;
+
+function data() {
+  return canvas().nodes.find(node => node.id === source)!.data as VideoGenNodeData;
+}
+
+function Harness() {
+  const node = useCanvasStore(state => state.nodes.find(n => n.id === source)!);
+  return (
+    <ReactFlowProvider>
+      <VideoGenNode id={source} type={types.autoVideo} data={node.data as VideoGenNodeData}
+        selected={false} dragging={false} draggable selectable deletable isConnectable
+        zIndex={0} positionAbsoluteX={0} positionAbsoluteY={0} />
+    </ReactFlowProvider>
+  );
+}
+
+beforeEach(async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  await i18n.changeLanguage('zh');
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  useManagedCatalogStore.getState().setModels([model]);
+  source = canvas().addNode(types.autoVideo, origin);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  useManagedCatalogStore.getState().clear();
+  canvas().setCanvasData([], []);
+  Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+});
+
+describe('managed video canvas', () => {
+  it('uses the white-label catalog and stops submission when a model goes offline', async () => {
+    canvas().updateNodeData(source, { prompt: '风吹过树林' });
+    await act(async () => root.render(<Harness />));
+    expect(container.textContent).toContain('专业视频');
+    expect(container.textContent).toContain('预计 ¥2.5');
+    expect(data()).toMatchObject({ model: 'studio-video', resolution: '1080p', duration: 10, aspectRatio: '9:16' });
+    const generate = () => Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('生成视频'));
+    expect(generate()?.disabled).toBe(false);
+    await act(async () => useManagedCatalogStore.getState().clear());
+    expect(generate()?.disabled).toBe(true);
+    expect(container.textContent).toContain('受支持的视频模型');
+  });
+
+  it('inserts numbered references from image, video result and audio inputs', async () => {
+    const image = canvas().addNode(types.upload, origin, { imageUrl: '/photo.png' });
+    const video = canvas().addNode(types.exportVideo, origin, { videoUrl: '/result.mp4' });
+    const audio = canvas().addNode(types.audioUpload, origin, { audioUrl: '/voice.mp3' });
+    for (const id of [image, video, audio]) expect(canvas().addEdge(id, source)).toBeTruthy();
+    await act(async () => root.render(<Harness />));
+    const editor = container.querySelector('textarea')!;
+    editor.focus();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, '@');
+      editor.setSelectionRange(1, 1);
+      editor.dispatchEvent(new InputEvent('input', { data: '@', inputType: 'insertText', bubbles: true }));
+    });
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const labels = buttons.map(b => b.textContent?.trim());
+    expect(labels).toEqual(expect.arrayContaining(['图片1', '视频1', '音频1']));
+    await act(async () => buttons[labels.indexOf('图片1')].click());
+    expect(data().prompt.trim()).toBe('@图片1');
+    const media = resolveSeedanceVideoGraphInputs(source, canvas().nodes, canvas().edges);
+    const prompt = '拍摄 @图1，参考 @视频1 和 @音频1';
+    const plan = resolveVideoPlan(model, data(), prompt, media, false, i18n.t);
+    expect(plan.error).toBeNull();
+    expect(plan.request).toEqual({
+      public_model_id: 'studio-video', prompt: '拍摄 @图片1，参考 @视频1 和 @音频1',
+      images: ['/photo.png'], videos: ['/result.mp4'], audios: ['/voice.mp3'],
+      params: { mode: 'reference', resolution: '1080p', aspect_ratio: '16:9', seconds: 10 },
+    });
+    expect(resolveVideoPlan(model, data(), prompt, media, true, i18n.t).error).toBeTruthy();
+    expect(resolveVideoPlan(model, data(), '@图片2', media, false, i18n.t).error).toContain('素材编号');
+  });
+
+  it('retains frame order, fixed duration and per-video prices, including a missing price', () => {
+    const fixed: VideoModel = { ...model, options: { ...model.options, billing_unit: 'video', durations: [0],
+      default_duration: 0, modes: ['frames'], min_images: 1, reference_landscape_only: false } };
+    const media = ['start', 'end'].map(name => ({ type: 'image' as const, url: '/' + name + '.png', sourceNodeId: name }));
+    const frames = resolveVideoPlan(fixed, data(), '过渡', media, true, i18n.t);
+    expect(frames.error).toBeNull();
+    expect(frames.request.images).toEqual(['/start.png', '/end.png']);
+    expect(frames.request.params).toMatchObject({ mode: 'frames', seconds: 0 });
+    expect(frames.estimatedSale).toBe(0.25);
+    expect(resolveVideoPlan(fixed, { ...data(), resolution: '720p' }, '过渡', media, true, i18n.t).estimatedSale).toBeNull();
+    expect(resolveVideoPlan(fixed, data(), '过渡', [], true, i18n.t).error).toBeTruthy();
+    expect(resolveVideoPlan(model, data(), '过渡', [...media, media[0]], false, i18n.t).error).toContain('最多 2 图');
+  });
+
+  it('uses canvas order after swapping the start and end images', () => {
+    canvas().updateNodeData(source, { inputMode: 'first-last' });
+    const start = canvas().addNode(types.upload, origin, { imageUrl: '/start.png' });
+    const end = canvas().addNode(types.upload, origin, { imageUrl: '/end.png' });
+    canvas().addEdge(start, source);
+    canvas().addEdge(end, source);
+    expect(canvas().reorderNodeInput(source, 'image', end, start)).toBe(true);
+    const media = resolveSeedanceVideoGraphInputs(source, canvas().nodes, canvas().edges);
+    expect(resolveVideoPlan(model, data(), '过渡', media, true, i18n.t).request.images).toEqual(['/end.png', '/start.png']);
+  });
+
+  it('recovers a request saved before the relay returned a job ID', () => {
+    const videoRequestId = 'beaffe50-4572-4781-a1d7-a70955a43852';
+    const id = canvas().addNode(types.exportVideo, origin, { isGenerating: true, videoRequestId });
+    canvas().setCanvasData(JSON.parse(JSON.stringify(sanitizeProjectNodesForPersistence(canvas().nodes))), []);
+    expect(canvas().nodes.find(node => node.id === id)?.data).toMatchObject({
+      isGenerating: true, videoRequestId, generationRecoveryState: 'retry_requested',
+    });
+  });
+
+  it('preserves pending relay IDs on reload, distinguishes MP4 success from missing video files', () => {
+    const pending = { task: 'video_generate', job_id: 'video-task', status: 'running', error: null, result: null, recovery: null } as const;
+    const id = createVideoOutputNode({
+      sourceNodeId: source, existingNodes: canvas().nodes, existingEdges: canvas().edges,
+      addNodeBatch: canvas().addNodeBatch, addEdge: canvas().addEdge, data: videoResultData(pending, i18n.t),
+    });
+    expect(canvas().edges.some(edge => edge.source === source && edge.target === id)).toBe(true);
+    canvas().setCanvasData(JSON.parse(JSON.stringify(sanitizeProjectNodesForPersistence(canvas().nodes))), canvas().edges);
+    expect(canvas().nodes.find(n => n.id === id)?.data).toMatchObject({ isGenerating: true, relayJobId: 'video-task' });
+    const completed = { ...pending, status: 'succeeded' } as const;
+    expect(videoResultData(completed, i18n.t).generationError).toBeTruthy();
+    expect(videoResultData({ ...completed, result: { files: [{ role: 'video', format: 'mp4', path: '/p/out.mp4', index: null }] } }, i18n.t))
+      .toMatchObject({ videoUrl: '/p/out.mp4', isGenerating: false, generationError: null });
+  });
+});

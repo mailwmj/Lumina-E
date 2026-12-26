@@ -47,6 +47,7 @@ import {
   isCanvasProgrammaticConnectionValid,
   isCanvasStoredConnectionValid,
 } from '@/features/canvas/application/canvasConnection';
+import { isVideoModel, videoModelDefaults } from '@/features/canvas/application/videoGenerationPlan';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
 import { resolveConfiguredImageModel } from '@/features/canvas/models';
 import {
@@ -109,18 +110,14 @@ function applyNodeModelDefaults(
     if (typeof selectionData.textModelId === 'string') {
       return data;
     }
-    const settings = useSettingsStore.getState();
-    const lastSelection = settings.lastTextGenerationModelSelection;
-    if (lastSelection) {
-      return {
-        ...data,
-        textModelId: lastSelection,
-      };
-    }
-    const resolved = resolveTextModelSelection(useManagedCatalogStore.getState().models);
-    return resolved
-      ? { ...data, textModelId: resolved.publicModelId }
-      : data;
+    const textModelId = useSettingsStore.getState().lastTextGenerationModelSelection
+      || resolveTextModelSelection(useManagedCatalogStore.getState().models)?.publicModelId;
+    return textModelId ? { ...data, textModelId } : data;
+  }
+
+  if (type === CANVAS_NODE_TYPES.autoVideo && !data.model) {
+    const model = useManagedCatalogStore.getState().models.find(isVideoModel);
+    return model ? { ...videoModelDefaults(model), ...data } : data;
   }
 
   if (type === CANVAS_NODE_TYPES.model3dGen) {
@@ -557,15 +554,12 @@ function normalizeNodes(rawNodes: CanvasNode[]): CanvasNode[] {
 
       // Keep generation state only when there is a recoverable job id.
       if ('isGenerating' in mergedData && mergedData.isGenerating) {
-        const generationJobId =
-          typeof (mergedData as { generationJobId?: unknown }).generationJobId === 'string'
-            ? (mergedData as { generationJobId?: string }).generationJobId?.trim() ?? ''
-            : '';
-        const relayJobId =
-          typeof (mergedData as { relayJobId?: unknown }).relayJobId === 'string'
-            ? (mergedData as { relayJobId?: string }).relayJobId?.trim() ?? ''
-            : '';
-        if (!generationJobId && !relayJobId) {
+        const hasJob = [mergedData.generationJobId, mergedData.relayJobId].some(id => typeof id === 'string' && id.trim());
+        const pendingVideo = node.type === CANVAS_NODE_TYPES.exportVideo
+          && typeof mergedData.videoRequestId === 'string' && mergedData.videoRequestId.trim();
+        if (pendingVideo && !hasJob) {
+          mergedData.generationRecoveryState = 'retry_requested';
+        } else if (!hasJob) {
           mergedData.isGenerating = false;
           if ('generationStartedAt' in mergedData) {
             mergedData.generationStartedAt = null;

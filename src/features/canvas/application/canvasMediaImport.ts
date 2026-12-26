@@ -1,3 +1,4 @@
+import { importVideoReference } from '@/commands/media';
 import type { TFunction } from 'i18next';
 import {
   CANVAS_NODE_TYPES,
@@ -12,12 +13,13 @@ import {
   CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
   isImageResourceLimit,
   prepareNodeImage,
+  prepareNodeImageFromFile,
 } from '@/features/canvas/application/imageData';
 import { resolveFittedImageNodeSize, type ImageNodeSize } from '@/features/canvas/application/imageNodeSizing';
 
 const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'avif'];
-const VIDEO_EXTENSIONS = ['mp4', 'mov', 'm4v', 'avi', 'mkv', 'webm', 'mpeg', 'mpg'];
-const AUDIO_EXTENSIONS = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac'];
+const VIDEO_EXTENSIONS = ['mp4', 'mov', 'webm'];
+const AUDIO_EXTENSIONS = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'];
 
 const imageExtensionSet = new Set<string>(IMAGE_EXTENSIONS);
 const videoExtensionSet = new Set<string>(VIDEO_EXTENSIONS);
@@ -40,9 +42,13 @@ export type CanvasMediaType = 'image' | 'video' | 'audio';
 
 export function createCanvasMediaImportDialogFilters(labels: {
   images: string;
+  videos: string;
+  audio: string;
 }): Array<{ name: string; extensions: string[] }> {
   return [
     { name: labels.images, extensions: IMAGE_EXTENSIONS },
+    { name: labels.videos, extensions: VIDEO_EXTENSIONS },
+    { name: labels.audio, extensions: AUDIO_EXTENSIONS },
   ];
 }
 
@@ -73,31 +79,6 @@ export function formatCanvasMediaImportFailures(
 export interface CanvasMediaImportBatchResult {
   items: PreparedCanvasMediaImport[];
   failures: CanvasMediaImportFailure[];
-  unsupportedAudioVideoPaths: string[];
-}
-
-export function partitionDroppedCanvasFiles(files: ArrayLike<File>): {
-  imageFiles: File[];
-  unsupportedAudioVideoFiles: File[];
-} {
-  const imageFiles: File[] = [];
-  const unsupportedAudioVideoFiles: File[] = [];
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i];
-    if (!file) continue;
-    const classified = classifyCanvasMediaPath(file.name);
-    if (file.type.startsWith('image/') || (!file.type && classified === 'image')) {
-      imageFiles.push(file);
-    } else if (
-      file.type.startsWith('audio/')
-      || file.type.startsWith('video/')
-      || classified === 'audio'
-      || classified === 'video'
-    ) {
-      unsupportedAudioVideoFiles.push(file);
-    }
-  }
-  return { imageFiles, unsupportedAudioVideoFiles };
 }
 
 export interface CanvasMediaImportNodeInput {
@@ -130,11 +111,12 @@ export function classifyCanvasMediaPath(path: string): CanvasMediaType | null {
 }
 
 async function prepareCanvasMediaImport(
-  path: string,
+  source: string | File,
   projectId: string | undefined,
   useFileNameAsNodeTitle: boolean,
 ): Promise<PreparedCanvasMediaImport> {
-  const mediaType = classifyCanvasMediaPath(path);
+  const path = typeof source === 'string' ? source : source.name;
+  const mediaType = typeof source !== 'string' && source.type.startsWith('image/') ? 'image' : classifyCanvasMediaPath(path);
   const fileName = getCanvasMediaFileName(path);
   if (!mediaType) {
     throw new Error(`Unsupported media file: ${fileName}`);
@@ -142,11 +124,9 @@ async function prepareCanvasMediaImport(
 
   const displayName = useFileNameAsNodeTitle ? { displayName: fileName } : {};
   if (mediaType === 'image') {
-    const prepared = await prepareNodeImage(
-      path,
-      CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
-      projectId
-    );
+    const prepared = typeof source === 'string'
+      ? await prepareNodeImage(source, CANVAS_IMAGE_PREVIEW_MAX_DIMENSION, projectId)
+      : await prepareNodeImageFromFile(source, CANVAS_IMAGE_PREVIEW_MAX_DIMENSION, projectId);
     return {
       path,
       fileName,
@@ -167,43 +147,36 @@ async function prepareCanvasMediaImport(
     };
   }
 
-  if (mediaType === 'video' || mediaType === 'audio') {
-    throw new Error(`Audio/video import is not supported: ${fileName}`);
-  }
-
-  throw new Error(`Unsupported media file: ${fileName}`);
+  if (!projectId && typeof source !== 'string') throw new Error('Project required for media import');
+  const video = mediaType === 'video';
+  const url = projectId ? await importVideoReference(source, projectId, video ? 'videos' : 'audios') : path;
+  return {
+    path, fileName,
+    type: video ? CANVAS_NODE_TYPES.videoUpload : CANVAS_NODE_TYPES.audioUpload,
+    data: { sourceFileName: fileName, ...displayName, ...(video ? { videoUrl: url } : { audioUrl: url }) },
+    size: video ? { width: 220, height: 160 } : { width: 200, height: 120 },
+  };
 }
 
 export async function prepareCanvasMediaImportBatch(
-  paths: readonly string[],
+  sources: readonly (string | File)[],
   projectId: string | undefined,
   useFileNameAsNodeTitle: boolean,
   concurrency = DEFAULT_IMPORT_CONCURRENCY,
 ): Promise<CanvasMediaImportBatchResult> {
-  const unsupportedAudioVideoPaths: string[] = [];
-  const imagePaths: string[] = [];
-  for (const path of paths) {
-    const mediaType = classifyCanvasMediaPath(path);
-    if (mediaType === 'audio' || mediaType === 'video') {
-      unsupportedAudioVideoPaths.push(path);
-    } else {
-      imagePaths.push(path);
-    }
-  }
-
-  const results: Array<PreparedCanvasMediaImport | CanvasMediaImportFailure | undefined> = new Array(imagePaths.length);
+  const results: Array<PreparedCanvasMediaImport | CanvasMediaImportFailure | undefined> = new Array(sources.length);
   let nextIndex = 0;
-  const workerCount = Math.min(Math.max(1, Math.floor(concurrency)), imagePaths.length);
+  const workerCount = Math.min(Math.max(1, Math.floor(concurrency)), sources.length);
 
   const worker = async () => {
-    while (nextIndex < imagePaths.length) {
+    while (nextIndex < sources.length) {
       const index = nextIndex;
       nextIndex += 1;
-      const path = imagePaths[index];
+      const source = sources[index];
       try {
-        results[index] = await prepareCanvasMediaImport(path, projectId, useFileNameAsNodeTitle);
+        results[index] = await prepareCanvasMediaImport(source, projectId, useFileNameAsNodeTitle);
       } catch (error) {
-        results[index] = { path, error };
+        results[index] = { path: typeof source === 'string' ? source : source.name, error };
       }
     }
   };
@@ -222,7 +195,7 @@ export async function prepareCanvasMediaImportBatch(
       failures.push(result);
     }
   }
-  return { items, failures, unsupportedAudioVideoPaths };
+  return { items, failures };
 }
 
 export function layoutCanvasMediaImportNodes(

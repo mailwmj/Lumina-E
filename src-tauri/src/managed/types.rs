@@ -134,7 +134,7 @@ impl Adapter {
     }
 
     pub const fn query_value() -> &'static str {
-        "openai_image,openai_image_async,gemini_image,openai_chat,relay"
+        "openai_image,openai_image_async,gemini_image,openai_chat,relay,relay_video"
     }
 }
 
@@ -231,6 +231,7 @@ pub enum ModelCapability {
     Model3d,
     Model3dSplit,
     ImageMatting,
+    Video,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -272,6 +273,54 @@ pub struct FaceCountOptions {
     pub choices: Option<Vec<u32>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoMode {
+    Text,
+    Reference,
+    Frames,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoBillingUnit {
+    Second,
+    Video,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicVideoOptions {
+    pub modes: Vec<VideoMode>,
+    pub aspect_ratios: Vec<String>,
+    pub resolutions: Vec<String>,
+    pub durations: Vec<u32>,
+    pub default_aspect_ratio: String,
+    pub default_resolution: String,
+    pub default_duration: u32,
+    pub max_images: u32,
+    pub max_videos: u32,
+    pub max_audios: u32,
+    pub max_total: u32,
+    pub min_images: u32,
+    pub reference_landscape_only: bool,
+    pub billing_unit: VideoBillingUnit,
+    pub sale_prices: BTreeMap<String, u64>,
+}
+
+impl PublicVideoOptions {
+    fn is_valid(&self) -> bool {
+        !self.modes.is_empty()
+            && self.aspect_ratios.contains(&self.default_aspect_ratio)
+            && self.resolutions.contains(&self.default_resolution)
+            && self.durations.contains(&self.default_duration)
+            && self.min_images <= self.max_images.min(self.max_total)
+            && self
+                .sale_prices
+                .keys()
+                .all(|key| self.resolutions.contains(key))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmptyModelOptions {}
 
@@ -279,6 +328,7 @@ pub struct EmptyModelOptions {}
 #[serde(untagged)]
 pub enum PublicModelOptions {
     Model3d(PublicModel3dOptions),
+    Video(PublicVideoOptions),
     #[serde(deserialize_with = "deserialize_empty_model_options")]
     Empty(EmptyModelOptions),
     Image(PublicImageModelOptions),
@@ -440,6 +490,20 @@ pub(crate) enum RuntimeConfigModelError {
     InvalidRoute,
 }
 
+impl RuntimeConfigModelError {
+    pub(crate) fn skip_model(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidOptions(
+                ModelCapability::Model3d
+                    | ModelCapability::Model3dSplit
+                    | ModelCapability::ImageMatting
+                    | ModelCapability::Video
+            )
+        )
+    }
+}
+
 impl RuntimeConfigModelWire {
     pub(crate) fn into_public_and_route(
         self,
@@ -447,6 +511,9 @@ impl RuntimeConfigModelWire {
         let options = self
             .options
             .map(|value| match self.capability {
+                ModelCapability::Video => {
+                    serde_json::from_value(value).map(PublicModelOptions::Video)
+                }
                 ModelCapability::Model3d => {
                     serde_json::from_value(value).map(PublicModelOptions::Model3d)
                 }
@@ -459,6 +526,16 @@ impl RuntimeConfigModelWire {
             })
             .transpose()
             .map_err(|_| RuntimeConfigModelError::InvalidOptions(self.capability))?;
+
+        if self.capability == ModelCapability::Video
+            && (self.delivery.as_deref() != Some("relay")
+                || self.route.is_some()
+                || !matches!(&options, Some(PublicModelOptions::Video(video)) if video.is_valid()))
+        {
+            return Err(RuntimeConfigModelError::InvalidOptions(
+                ModelCapability::Video,
+            ));
+        }
 
         let public_model = PublicModel {
             public_model_id: self.public_model_id,
@@ -529,6 +606,47 @@ pub(crate) fn parse_expires_at(value: Option<&serde_json::Value>) -> Option<Date
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_is_opt_in_and_only_publishes_valid_relay_options() {
+        assert!(Adapter::query_value()
+            .split(',')
+            .any(|name| name == "relay_video"));
+        let options = serde_json::json!({
+            "modes": ["text", "frames", "reference"],
+            "aspect_ratios": ["16:9", "9:16"], "default_aspect_ratio": "16:9",
+            "resolutions": ["720p", "1080p"], "default_resolution": "720p",
+            "durations": [5,10,15], "default_duration": 10, "reference_landscape_only": false,
+            "min_images": 0, "max_images": 9, "max_videos": 3, "max_audios": 3, "max_total": 12,
+            "billing_unit": "second", "sale_prices": {"720p": 2500}
+        });
+        let mut video = serde_json::json!({
+            "public_model_id": "movie", "display_name": "Movie", "capability": "video",
+            "delivery": "relay", "options": options
+        });
+        video["options"]["private"] = serde_json::json!("test-key-SENTINEL-redacted");
+        let parse = |data: serde_json::Value| {
+            serde_json::from_value::<RuntimeConfigModelWire>(data)
+                .unwrap()
+                .into_public_and_route()
+        };
+        let (model, route) = parse(video.clone()).unwrap();
+        assert_eq!(model.capability, ModelCapability::Video);
+        assert_eq!(serde_json::to_value(model.options).unwrap(), options);
+        assert!(route.is_none());
+
+        let mut direct = video.clone();
+        direct["delivery"] = serde_json::json!("direct");
+        video["options"]["default_duration"] = serde_json::json!(30);
+        for invalid in [video, direct] {
+            assert!(matches!(
+                parse(invalid),
+                Err(RuntimeConfigModelError::InvalidOptions(
+                    ModelCapability::Video
+                ))
+            ));
+        }
+    }
 
     #[test]
     fn public_image_options_transparency_defaults_false() {

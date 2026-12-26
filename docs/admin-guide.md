@@ -22,7 +22,7 @@
 |---|---|---|
 | **编码** | 唯一英文/数字/`-`/`_` 标识（如 `img-main`、`chat-main`） | 仅后台内部区分用，不会下发给员工 |
 | **名称** | 便于管理员识别的名称（如 `主生图通道`、`主文本通道`） | 仅后台展示与下拉选择用 |
-| **适配器** | `openai_image_async` / `openai_image` / `gemini_image` / `openai_chat` | 见下方说明 |
+| **适配器** | `openai_image_async` / `openai_image` / `gemini_image` / `openai_chat` / `znt_video_relay` | 见下方说明 |
 | **鉴权方式** | `bearer` / `x-api-key` / `x-goog-api-key` | OpenAI 兼容接口通常选 **`bearer`**；原生 Gemini 选 `x-goog-api-key` |
 | **Base URL** | 按适配器填写根路径（见下方规则） | 不要写到具体子路径（如 `/chat/completions`） |
 | **状态** | `正常` | 停用后该供应商下所有模型停止下发 |
@@ -109,6 +109,12 @@
   - 标准 OpenAI 思考参数（透传 `reasoning_effort`）：填 `{}`；
   - 需转换为 `thinking: {"type": "enabled"}` 的模型：填 `{"reasoning_param": "thinking"}`；
   - 不支持思考参数（避免多余字段报 400）：填 `{"reasoning_param": "none"}`。
+
+### C. 视频生成（`capability = video`）
+
+- 新建独立的 `znt_video_relay` 供应商，Base URL 填 `https://zntcode.net/v1`，鉴权选择 `bearer`，为企业或员工绑定视频分组 Key。
+- 在白标模型中选择视频预设，核对上游 ID、时长、画幅和素材上限。设置员工可见的公开 ID、名称和排序。价目表按分辨率录入视频生成的每秒或每条成本、售价。
+- 新版客户端通过 `relay_video` 声明支持。旧版继续使用原目录。画布在「视频生成」中连接素材，首尾帧按顺序选择。参考素材合计最多 35 MiB，成片最多 256 MiB，下载到本地项目。连接中断后优先查询原任务。
 
 ---
 

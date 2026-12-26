@@ -4,8 +4,8 @@ use crate::managed::control_plane::{
 use crate::managed::secret::Secret;
 use crate::managed::session_file::{LoadOutcome, PersistedSession, SessionFileStore};
 use crate::managed::types::{
-    parse_expires_at, ManagedError, ManagedErrorCode, ModelCapability, PublicAccount, PublicModel,
-    PublicSession, Route, RouteSnapshot, RuntimeConfigModelError, RuntimeConfigResponse,
+    parse_expires_at, ManagedError, ManagedErrorCode, PublicAccount, PublicModel,
+    PublicSession, Route, RouteSnapshot, RuntimeConfigResponse,
     SessionChangedEvent, SessionChangedReason, TokensResponse, UsageReportItem, UsageReportResponse,
 };
 use chrono::{DateTime, Utc};
@@ -406,6 +406,14 @@ impl ManagedState {
             return Err(relay_auth_expired());
         }
         commit()
+    }
+
+    pub(crate) async fn relay_file(
+        &self,
+        url: url::Url,
+        timeout: Duration,
+    ) -> Result<reqwest::Response, ManagedError> {
+        self.client.relay_file(url, timeout).await
     }
 
     pub(crate) async fn relay_call(
@@ -869,24 +877,14 @@ impl ManagedState {
         start_epoch: u64,
         config: RuntimeConfigResponse,
     ) -> Result<(), ManagedError> {
-        let ttl = Duration::from_secs(
-            config
-                .ttl_seconds
-                .unwrap_or(DEFAULT_ROUTE_TTL.as_secs()),
-        );
+        let ttl = Duration::from_secs(config.ttl_seconds.unwrap_or(DEFAULT_ROUTE_TTL.as_secs()));
         let mut models = Vec::with_capacity(config.models.len());
         let mut routes = HashMap::with_capacity(config.models.len());
         for wire in config.models {
             let (public_model, route) = match wire.into_public_and_route() {
                 Ok(model_and_route) => model_and_route,
-                Err(RuntimeConfigModelError::InvalidOptions(
-                    ModelCapability::Model3d
-                    | ModelCapability::Model3dSplit
-                    | ModelCapability::ImageMatting,
-                )) => continue,
-                Err(
-                    RuntimeConfigModelError::InvalidOptions(_) | RuntimeConfigModelError::InvalidRoute,
-                ) => {
+                Err(error) if error.skip_model() => continue,
+                Err(_) => {
                     return Err(ManagedError::retryable(ManagedErrorCode::ControlPlaneUnavailable));
                 }
             };
@@ -1140,6 +1138,7 @@ mod tests {
             relay_model_json("model3d", incomplete_model3d_options),
             relay_model_json("model3d_split", serde_json::json!(1)),
             relay_model_json("image_matting", serde_json::json!(1)),
+            relay_model_json("video", serde_json::Value::Null),
         ] {
             let state = state_with_session();
             let bad_model_id = bad_model["public_model_id"].as_str().unwrap();

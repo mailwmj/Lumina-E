@@ -92,7 +92,7 @@ describe('batch canvas connections', () => {
     expect(plan.invalidSourceIds).toEqual(['source-9']);
   });
 
-  it('does not offer video targets when connecting from image sources', () => {
+  it('offers unified video when connecting from image sources', () => {
     const sourceA = createNode(CANVAS_NODE_TYPES.upload, 'source-a');
     const sourceB = createNode(CANVAS_NODE_TYPES.upload, 'source-b');
 
@@ -102,7 +102,7 @@ describe('batch canvas connections', () => {
     );
 
     expect(targetTypes).toContain(CANVAS_NODE_TYPES.imageEdit);
-    expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.autoVideo);
+    expect(targetTypes).toContain(CANVAS_NODE_TYPES.autoVideo);
     expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.videoFrame);
   });
 
@@ -135,17 +135,17 @@ describe('batch canvas connections', () => {
     ]);
   });
 
-  it('does not offer any video node as a new batch-connect target', () => {
+  it('offers only the unified video generator as a new batch-connect target', () => {
     const source = createNode(CANVAS_NODE_TYPES.upload, 'source');
 
     const targetTypes = getBatchConnectMenuNodeTypes([source.id], [source]);
 
-    expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.autoVideo);
+    expect(targetTypes).toContain(CANVAS_NODE_TYPES.autoVideo);
     expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.videoSingle);
     expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.sd2VideoGen);
   });
 
-  it('omits a new SD2 target when the whole selection exceeds its input capacity', () => {
+  it('allows over nine images for high-capacity video models', () => {
     const sources = Array.from({ length: 10 }, (_, index) =>
       createNode(CANVAS_NODE_TYPES.upload, `source-${index}`)
     );
@@ -156,7 +156,7 @@ describe('batch canvas connections', () => {
     );
 
     expect(targetTypes).toContain(CANVAS_NODE_TYPES.imageEdit);
-    expect(targetTypes).not.toContain(CANVAS_NODE_TYPES.autoVideo);
+    expect(targetTypes).toContain(CANVAS_NODE_TYPES.autoVideo);
   });
 });
 
@@ -176,11 +176,11 @@ describe('typed canvas connections', () => {
   });
 
   it('uses registry input limits for automatic video media references', () => {
-    const images = Array.from({ length: 10 }, (_, index) =>
+    const images = Array.from({ length: 51 }, (_, index) =>
       createNode(CANVAS_NODE_TYPES.upload, `image-${index}`)
     );
     const automatic = createNode(CANVAS_NODE_TYPES.autoVideo, 'automatic');
-    const edges: CanvasEdge[] = images.slice(0, 9).map((image, index) => ({
+    const edges: CanvasEdge[] = images.slice(0, 50).map((image, index) => ({
       id: `edge-${index}`,
       source: image.id,
       target: automatic.id,
@@ -190,7 +190,7 @@ describe('typed canvas connections', () => {
     }));
 
     expect(isCanvasConnectionValid(
-      { source: images[9].id, target: automatic.id, targetHandle: 'target' },
+      { source: images[50].id, target: automatic.id, targetHandle: 'target' },
       [...images, automatic],
       edges
     )).toBe(false);

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { PublicJobRecovery } from './ai';
-import type { ManagedError } from './managed';
+import type { ManagedError, VideoInputMode } from './managed';
 
 export type View3d = 'front' | 'back' | 'left' | 'right' | 'left_front' | 'right_front' | 'top' | 'bottom';
 
@@ -23,6 +23,23 @@ interface RelaySubmission {
   client_request_id: string;
 }
 
+export interface SubmitVideoJobRequest extends RelaySubmission {
+  prompt: string;
+  images: string[];
+  videos: string[];
+  audios: string[];
+  params: {
+    mode: VideoInputMode;
+    aspect_ratio: string;
+    resolution: string;
+    seconds: number;
+  };
+}
+
+export function submitVideoJob(req: SubmitVideoJobRequest): Promise<PublicRelayJob> {
+  return invoke('submit_video_job', { req });
+}
+
 export interface SubmitModel3dJobRequest extends RelaySubmission {
   prompt?: string;
   style?: string;
@@ -39,15 +56,15 @@ export interface SubmitImageMattingJobRequest extends RelaySubmission {
 }
 
 export interface PublicRelayFile {
-  role: 'model' | 'preview' | 'part' | 'image';
-  format: 'glb' | 'obj_zip' | 'fbx' | 'stl' | 'usdz' | 'png';
+  role: 'model' | 'preview' | 'part' | 'image' | 'video';
+  format: 'glb' | 'obj_zip' | 'fbx' | 'stl' | 'usdz' | 'png' | 'mp4';
   index: number | null;
   path: string;
 }
 
 export interface PublicRelayJob {
   job_id: string;
-  task: 'model3d_generate' | 'model3d_split' | 'image_matting';
+  task: 'model3d_generate' | 'model3d_split' | 'image_matting' | 'video_generate';
   status: 'running' | 'succeeded' | 'failed' | 'cancelled';
   error: ManagedError | null;
   recovery: PublicJobRecovery | null;
@@ -78,6 +95,10 @@ export function submitModel3dSplitJob(req: SubmitModel3dSplitJobRequest): Promis
 
 export function submitImageMattingJob(req: SubmitImageMattingJobRequest): Promise<PublicRelayJob> {
   return invoke('submit_image_matting_job', { req });
+}
+
+export function recoverVideoJob(projectId: string, clientRequestId: string): Promise<PublicRelayJob> {
+  return invoke('recover_video_job', { projectId, clientRequestId });
 }
 
 export function getRelayJob(jobId: string): Promise<PublicRelayJob> {

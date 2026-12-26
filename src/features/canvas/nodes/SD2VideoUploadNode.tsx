@@ -7,7 +7,6 @@ import {
   useState,
   type ChangeEvent,
   type DragEvent,
-  type SyntheticEvent,
 } from 'react';
 import {
   Position,
@@ -24,7 +23,8 @@ import { useCanvasStore } from '@/stores/canvasStore';
 import { useProjectStore } from '@/stores/projectStore';
 import { resolveVideoDisplayUrl } from '@/features/canvas/application/imageData';
 import { useSettingsStore } from '@/stores/settingsStore';
-import { convertVideoToMp4, persistMediaBytesToProject } from '@/commands/media';
+import { prepareCanvasMediaImportBatch, formatCanvasMediaImportFailures } from '../application/canvasMediaImport';
+import { showErrorDialog } from '../application/errorDialog';
 
 type VideoUploadNodeProps = NodeProps & {
   id: string;
@@ -61,9 +61,7 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
   const getCurrentProject = useProjectStore((state) => state.getCurrentProject);
   const useUploadFilenameAsNodeTitle = useSettingsStore((state) => state.useUploadFilenameAsNodeTitle);
   const inputRef = useRef<HTMLInputElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
 
   const resolvedWidth = Math.max(MIN_WIDTH, Math.round(width ?? DEFAULT_WIDTH));
   const resolvedHeight = Math.max(MIN_HEIGHT, Math.round(height ?? DEFAULT_HEIGHT));
@@ -71,39 +69,18 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
   const processFile = useCallback(
     async (file: File) => {
       const projectId = getCurrentProject()?.id;
-      const filePath = (file as File & { path?: string }).path;
-      const sourcePath = typeof filePath === 'string' && filePath.trim().length > 0
-        ? filePath
-        : URL.createObjectURL(file);
-      const videoUrl = projectId && filePath
-        ? await convertVideoToMp4(sourcePath, projectId)
-        : projectId
-          ? await persistMediaBytesToProject(new Uint8Array(await file.arrayBuffer()), file.name, projectId, 'videos')
-          : sourcePath;
-      const nextData: Partial<VideoUploadRefNodeData> = {
-        videoUrl,
-        sourceFileName: file.name,
-      };
-      if (useUploadFilenameAsNodeTitle) {
-        nextData.displayName = file.name;
+      const { items, failures } = await prepareCanvasMediaImportBatch(
+        [file], projectId, useUploadFilenameAsNodeTitle,
+      );
+      if (projectId !== getCurrentProject()?.id) return;
+      if (failures.length) {
+        void showErrorDialog(formatCanvasMediaImportFailures(t, failures), t('common.error'));
+        return;
       }
-      updateNodeData(id, nextData);
+      updateNodeData(id, items[0].data);
     },
-    [getCurrentProject, id, updateNodeData, useUploadFilenameAsNodeTitle]
+    [getCurrentProject, id, t, updateNodeData, useUploadFilenameAsNodeTitle]
   );
-
-  const handleVideoLoaded = useCallback((event: SyntheticEvent<HTMLVideoElement>) => {
-    const video = event.currentTarget;
-    // Generate thumbnail at first frame
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      setThumbnailUrl(canvas.toDataURL('image/jpeg', 0.8));
-    }
-  }, []);
 
   const handleDrop = useCallback(
     async (event: DragEvent<HTMLElement>) => {
@@ -157,26 +134,6 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
     }
   }, [data.videoUrl, id, setSelectedNode]);
 
-  // Generate thumbnail when video URL changes
-  useEffect(() => {
-    if (data.videoUrl && !thumbnailUrl) {
-      const video = document.createElement('video');
-      video.crossOrigin = 'anonymous';
-      video.src = resolveVideoDisplayUrl(data.videoUrl);
-      video.muted = true;
-      video.onloadeddata = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          setThumbnailUrl(canvas.toDataURL('image/jpeg', 0.8));
-        }
-      };
-    }
-  }, [data.videoUrl, thumbnailUrl]);
-
   return (
     <div
       className={`
@@ -196,15 +153,9 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
             <video
               src={resolveVideoDisplayUrl(data.videoUrl)}
               controls
-              className="h-full w-full object-contain"
+              className="nodrag h-full w-full object-contain"
               playsInline
             />
-            {/* 视频编号标签 */}
-            <div className="absolute bottom-1 left-1 flex items-center justify-center">
-              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded bg-accent/90 px-1.5 text-xs font-medium text-[var(--accent-foreground)] shadow-sm">
-                {t('node.videoUploadRef.videoIndex', { index: 1 })}
-              </span>
-            </div>
           </div>
         </div>
       ) : (
@@ -224,14 +175,6 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
         className="hidden"
         onChange={handleFileChange}
       />
-      <video
-        ref={videoRef}
-        src={resolveVideoDisplayUrl(data.videoUrl || '')}
-        className="hidden"
-        onLoadedData={handleVideoLoaded}
-        crossOrigin="anonymous"
-      />
-
       <Handle
         type="source"
         id="source"

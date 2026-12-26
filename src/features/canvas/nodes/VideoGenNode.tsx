@@ -8,7 +8,7 @@ import {
   useState,
   type DragEvent,
 } from 'react';
-import { Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
+import { Position, useStoreApi, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
 import { Loader2, Music, Video, Wand2 } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
@@ -16,7 +16,6 @@ import {
   CANVAS_NODE_TYPES,
   type AutoVideoInputMode,
   type VideoGenNodeData,
-  type VideoResolution,
 } from '@/features/canvas/domain/canvasNodes';
 import { NodeResizeHandle } from '@/features/canvas/ui/NodeResizeHandle';
 import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
@@ -28,17 +27,13 @@ import {
 import { showErrorDialog } from '@/features/canvas/application/errorDialog';
 import { polishText } from '@/features/canvas/infrastructure/textPolishService';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
-import { resolveVideoApiConfig } from '@/features/canvas/application/videoApiSelection';
 import { createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
-import {
-  buildSeedanceVideoRequestPlan,
-  getSeedanceFirstLastModeAvailability,
-  getSeedance20ModelCapabilities,
-  isSeedance20Model,
-  type SeedanceMediaType,
-  type SeedanceVideoContent,
-  type SeedanceVideoValidationCode,
-} from '@/features/canvas/application/seedanceVideoRequestPlan';
+import type { SeedanceMediaType } from '../application/seedanceVideoRequestPlan';
+import { isVideoModel, resolveVideoPlan, videoModelDefaults, VIDEO_REFERENCE_LABEL } from '../application/videoGenerationPlan';
+import { generateVideo } from '../application/videoGenerationRun';
+import { shouldSuppressKeyboardCommand } from '../application/compositionInputState';
+import { resolveTextareaPickerAnchor, useReferencePicker, type ReferenceItem } from '../hooks/useReferencePicker';
+import { VideoReferencePicker, renderPromptWithHighlights } from '../ui/VideoReferencePicker';
 import { resolveSeedanceVideoGraphInputs } from '@/features/canvas/application/seedanceVideoGraphInputs';
 import { resolveEffectivePromptForNode } from '@/features/canvas/application/textGenerationInputs';
 import {
@@ -60,47 +55,15 @@ import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useSettingsStore } from '@/stores/settingsStore';
-import { logger } from '@/lib/logger';
 import { usePreserveNodeCenterOnAutoResize } from '@/features/canvas/ui/usePreserveNodeCenterOnAutoResize';
-import { getVideoApiControlLabel } from '@/features/canvas/ui/videoApiLabel';
-import { createVideoOutputNode } from '@/features/canvas/application/videoOutput';
-
 type VideoGenNodeProps = NodeProps & {
   id: string;
   data: VideoGenNodeData;
   selected?: boolean;
 };
 
-const DEFAULT_SEEDANCE_2_RESOLUTIONS: VideoResolution[] = ['480p', '720p', '1080p', '4k'];
-const DEFAULT_SEEDANCE_2_DURATIONS = Array.from({ length: 12 }, (_, index) => index + 4);
 const VIDEO_GENERATION_DEFAULT_WIDTH = 680;
 const VIDEO_GENERATION_MIN_WIDTH = 640;
-const SEEDANCE_2_ASPECT_RATIOS = ['16:9', '9:16', '4:3', '3:4', '1:1', '21:9'] as const;
-
-function getVideoControlOptions(modelId: string): {
-  resolutions: VideoResolution[];
-  durations: number[];
-} {
-  const capabilities = getSeedance20ModelCapabilities(modelId);
-  if (!capabilities) {
-    return {
-      resolutions: DEFAULT_SEEDANCE_2_RESOLUTIONS,
-      durations: DEFAULT_SEEDANCE_2_DURATIONS,
-    };
-  }
-
-  return {
-    resolutions: [...capabilities.resolutions],
-    durations: Array.from(
-      { length: capabilities.maxDuration - capabilities.minDuration + 1 },
-      (_, index) => capabilities.minDuration + index
-    ),
-  };
-}
-
-function getPlanValidationMessageKey(code: SeedanceVideoValidationCode): string {
-  return `node.videoGen.validation.${code}`;
-}
 
 interface ReferencePreview {
   type: SeedanceMediaType;
@@ -119,9 +82,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const updateNodeDataCoalesced = useCanvasStore((state) => state.updateNodeDataCoalesced);
   const reorderNodeInput = useCanvasStore((state) => state.reorderNodeInput);
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
-  const addNodeBatch = useCanvasStore((state) => state.addNodeBatch);
-  const addEdge = useCanvasStore((state) => state.addEdge);
-  const videoApis = useSettingsStore((state) => state.videoApis);
+  const flowStore = useStoreApi();
   const managedModels = useManagedCatalogStore((state) => state.models);
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
   const selectedPolishModel = useMemo(
@@ -130,129 +91,44 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   );
   const nodeType = workflowNodes.find((node) => node.id === id)?.type;
   const isLegacyVideoFrame = nodeType === CANVAS_NODE_TYPES.videoFrame;
-  const inputMode = isLegacyVideoFrame ? 'first-last' : data.inputMode ?? 'automatic';
-  const isFirstLastMode = inputMode === 'first-last';
-  const videoApiOptions = useMemo(() => {
-    return videoApis.filter((api) => (
-      api.modelId.trim().length > 0 && isSeedance20Model(api.modelId)
-    ));
-  }, [videoApis]);
-  const selectedVideoApi = useMemo(
-    () => resolveVideoApiConfig(videoApis, data.videoApiId, data.model),
-    [data.model, data.videoApiId, videoApis]
-  );
-  const isSelectedVideoApiSelectable = Boolean(
-    selectedVideoApi && videoApiOptions.some((api) => api.id === selectedVideoApi.id)
-  );
-  const selectedModel = selectedVideoApi?.modelId ?? data.model;
+  const videoModels = useMemo(() => managedModels.filter(isVideoModel).filter(model =>
+    !isLegacyVideoFrame || model.options.modes.includes('frames')
+  ), [isLegacyVideoFrame, managedModels]);
+  const model = data.model ? videoModels.find(m => m.public_model_id === data.model) : videoModels[0];
+  const options = model?.options;
+  const canUseFrames = options?.modes.includes('frames');
+  const canUseAutomatic = !isLegacyVideoFrame && options?.modes.some(mode => mode !== 'frames');
+  const isFirstLastMode = isLegacyVideoFrame || !!canUseFrames && (!canUseAutomatic || data.inputMode === 'first-last');
+  const inputMode = isFirstLastMode ? 'first-last' : 'automatic';
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   const [promptDraft, setPromptDraft] = useState(data.prompt || '');
   const [isPolishing, setIsPolishing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [polishError, setPolishError] = useState<string | null>(null);
-  const promptDraftRef = useRef(promptDraft);
+  const promptContainerRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const promptHighlightRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const draggedReferenceSourceIdRef = useRef<string | null>(null);
 
-  const seedanceGraphInputs = useMemo(
-    () => resolveSeedanceVideoGraphInputs(id, workflowNodes, edges),
-    [id, workflowNodes, edges]
-  );
+  const media = useMemo(() => {
+    const inputs = resolveSeedanceVideoGraphInputs(id, workflowNodes, edges);
+    if (isLegacyVideoFrame) {
+      inputs.sort((a, b) => Number(a.targetHandle === 'target-last') - Number(b.targetHandle === 'target-last'));
+    }
+    return inputs;
+  }, [id, workflowNodes, edges, isLegacyVideoFrame]);
   const effectivePrompt = useMemo(
     () => resolveEffectivePromptForNode(id, promptDraft, workflowNodes, edges),
     [edges, id, promptDraft, workflowNodes]
   );
-  const videoControlOptions = useMemo(
-    () => getVideoControlOptions(selectedModel),
-    [selectedModel]
-  );
-  const selectedResolution = videoControlOptions.resolutions.includes(data.resolution ?? '720p')
-    ? data.resolution ?? '720p'
-    : videoControlOptions.resolutions[0];
-  const selectedDuration = videoControlOptions.durations.includes(data.duration ?? 5)
-    ? data.duration ?? 5
-    : videoControlOptions.durations[0];
-  const firstLastModeAvailability = useMemo(
-    () => getSeedanceFirstLastModeAvailability(seedanceGraphInputs),
-    [seedanceGraphInputs]
-  );
-  const firstLastModeDisabledReason = useMemo(() => {
-    if (firstLastModeAvailability.isAvailable) {
-      return undefined;
-    }
-    const reasons: string[] = [];
-    if (firstLastModeAvailability.imageCount < 1 || firstLastModeAvailability.imageCount > 2) {
-      reasons.push(t('node.videoGen.firstLastImageCount', {
-        count: firstLastModeAvailability.imageCount,
-      }));
-    }
-    if (firstLastModeAvailability.videoCount > 0) {
-      reasons.push(t('node.videoGen.firstLastVideoUnsupported', {
-        count: firstLastModeAvailability.videoCount,
-      }));
-    }
-    if (firstLastModeAvailability.audioCount > 0) {
-      reasons.push(t('node.videoGen.firstLastAudioUnsupported', {
-        count: firstLastModeAvailability.audioCount,
-      }));
-    }
-    return reasons.join('；');
-  }, [firstLastModeAvailability, t]);
-  const seedanceRequestPlan = useMemo(() => {
-    return buildSeedanceVideoRequestPlan({
-      kind: isFirstLastMode ? 'strict-frame' : 'automatic',
-      model: selectedModel,
-      prompt: effectivePrompt,
-      resolution: selectedResolution,
-      duration: selectedDuration,
-      media: seedanceGraphInputs,
-    });
-  }, [
-    effectivePrompt,
-    isFirstLastMode,
-    seedanceGraphInputs,
-    selectedDuration,
-    selectedModel,
-    selectedResolution,
-  ]);
-
-  const canGenerate = seedanceRequestPlan.ok;
-
-  // Validate model and API key for generating
-  const hasSelectedApiKey = Boolean(selectedVideoApi?.apiKey.trim());
-  const hasSelectedApiBaseUrl = Boolean(selectedVideoApi?.baseUrl.trim());
-
-  // Compute why generation is disabled (for button tooltip)
-  const getGenerationDisabledReason = (): string | undefined => {
-    if (!selectedVideoApi) {
-      return t('node.videoGen.apiRequired');
-    }
-    if (!isSelectedVideoApiSelectable) {
-      return t(getPlanValidationMessageKey('video_model_required'));
-    }
-    if (!selectedVideoApi.enabled) {
-      return t('node.videoGen.apiDisabled');
-    }
-    if (!hasSelectedApiKey) {
-      return t('node.videoGen.apiKeyRequired');
-    }
-    if (!hasSelectedApiBaseUrl) {
-      return t('node.videoGen.apiBaseUrlRequired');
-    }
-    if (!seedanceRequestPlan.ok) {
-      return t(getPlanValidationMessageKey(seedanceRequestPlan.error.code));
-    }
-    return undefined;
-  };
-  const generationDisabledReason = getGenerationDisabledReason();
-  const isGenerationDisabled = !canGenerate
-    || !selectedVideoApi
-    || !isSelectedVideoApiSelectable
-    || !selectedVideoApi.enabled
-    || !hasSelectedApiKey
-    || !hasSelectedApiBaseUrl;
+  const plan = model ? resolveVideoPlan(model, data, effectivePrompt, media, isFirstLastMode, t) : null;
+  const selectedResolution = plan?.request.params.resolution;
+  const selectedDuration = plan?.request.params.seconds;
+  const aspectRatio = plan?.request.params.aspect_ratio;
+  const generationDisabledReason = plan ? plan.error : t('node.videoGen.validation.video_model_required');
+  const estimate = plan?.estimatedSale;
 
   const referencePreviews = useMemo<ReferencePreview[]>(() => {
     const nextIndexes: Record<SeedanceMediaType, number> = {
@@ -260,7 +136,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
       video: 0,
       audio: 0,
     };
-    return seedanceGraphInputs.flatMap((input) => {
+    return media.flatMap((input) => {
       const url = input.url?.trim();
       if (!url) {
         return [];
@@ -284,7 +160,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
         referenceIndex,
       }];
     });
-  }, [isFirstLastMode, seedanceGraphInputs, t]);
+  }, [isFirstLastMode, media, t]);
 
   const layout = resolveTextGenerationLayout({
     width,
@@ -296,6 +172,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const resolvedWidth = data.isSizeManuallyAdjusted
     ? Math.max(layout.width, VIDEO_GENERATION_MIN_WIDTH)
     : VIDEO_GENERATION_DEFAULT_WIDTH;
+  const notice = polishError || (effectivePrompt.trim() || !model || media.length ? generationDisabledReason : null);
   const resolvedHeight = layout.height;
 
   usePreserveNodeCenterOnAutoResize({
@@ -313,12 +190,8 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
     setPromptDraft(data.prompt || '');
   }, [data.prompt]);
 
-  useEffect(() => {
-    promptDraftRef.current = promptDraft;
-  }, [promptDraft]);
-
   const commitPromptDraft = useCallback((nextPrompt: string) => {
-    promptDraftRef.current = nextPrompt;
+    setPromptDraft(nextPrompt);
     updateNodeDataCoalesced(id, { prompt: nextPrompt }, 'video-gen-prompt');
   }, [id, updateNodeDataCoalesced]);
 
@@ -332,7 +205,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
 
   useEffect(() => {
     setPolishError(null);
-  }, [promptDraft, seedanceGraphInputs]);
+  }, [promptDraft, media]);
 
   const handlePolish = useCallback(async () => {
     if (!selectedPolishModel) {
@@ -340,7 +213,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
       return;
     }
 
-    const connectedImages = seedanceGraphInputs.flatMap(
+    const connectedImages = media.flatMap(
       (input) => input.type === 'image' && input.url ? [input.url] : []
     );
     if (isFirstLastMode && connectedImages.length === 0) {
@@ -351,8 +224,8 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
     const prompt = promptDraft.trim();
     const referenceKinds = [
       connectedImages.length > 0 ? '参考图片' : null,
-      seedanceGraphInputs.some((input) => input.type === 'video' && input.url) ? '参考视频' : null,
-      seedanceGraphInputs.some((input) => input.type === 'audio' && input.url) ? '参考音频' : null,
+      media.some((input) => input.type === 'video' && input.url) ? '参考视频' : null,
+      media.some((input) => input.type === 'audio' && input.url) ? '参考音频' : null,
     ].filter((value): value is string => Boolean(value));
     const referenceText = isFirstLastMode
       ? connectedImages.length > 1
@@ -376,17 +249,13 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
     setPolishError(null);
     setIsPolishing(true);
     try {
-      const effectivePolishPrompt = selectedVideoApi?.polishPrompt
-        || selectedVideoApi?.defaultPolishPrompt;
-
       const result = await polishText({
         text: textToPolish,
         referenceImages: connectedImages,
-        videoDuration: selectedDuration.toString(),
+        videoDuration: selectedDuration ? String(selectedDuration) : undefined,
         videoResolution: selectedResolution,
-        videoAspectRatio: data.aspectRatio,
+        videoAspectRatio: aspectRatio,
         isVideoFrame: isFirstLastMode,
-        customPrompt: effectivePolishPrompt,
         promptType: 'video',
         reasoningEffort: imagePolishConfig.reasoningEffort ?? undefined,
       }, selectedPolishModel.publicModelId);
@@ -402,182 +271,48 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
       setIsPolishing(false);
     }
   }, [
-    data,
+    aspectRatio,
     id,
     imagePolishConfig.reasoningEffort,
     isFirstLastMode,
     promptDraft,
-    seedanceGraphInputs,
+    media,
     selectedDuration,
     selectedPolishModel,
     selectedResolution,
-    selectedVideoApi,
     t,
     updateNodeData,
   ]);
 
-  const handleGenerate = useCallback(async () => {
-    if (!selectedVideoApi) {
-      const msg = t('node.videoGen.apiRequired');
-      setError(msg);
-      void showErrorDialog(msg, t('common.error'));
-      return;
-    }
-
-    if (!isSelectedVideoApiSelectable) {
-      const msg = t(getPlanValidationMessageKey('video_model_required'));
-      setError(msg);
-      return;
-    }
-
-    if (!seedanceRequestPlan.ok) {
-      const msg = t(getPlanValidationMessageKey(seedanceRequestPlan.error.code));
-      setError(msg);
-      return;
-    }
-    const textContent = seedanceRequestPlan.plan.content.find(
-      (content): content is Extract<SeedanceVideoContent, { type: 'text' }> => content.type === 'text'
-    );
-    const prompt = textContent?.text ?? '';
-
-    if (!prompt) {
-      void showErrorDialog(t('node.imageEdit.promptRequired'), t('common.error'));
-      return;
-    }
-
-    if (!selectedVideoApi.enabled) {
-      const errorMsg = t('node.videoGen.apiDisabled');
-      setError(errorMsg);
-      return;
-    }
-
-    const providerApiKey = selectedVideoApi.apiKey.trim();
-
-    if (!providerApiKey) {
-      const errorMsg = t('node.videoGen.apiKeyRequired');
-      setError(errorMsg);
-      return;
-    }
-    if (!selectedVideoApi.baseUrl.trim()) {
-      const errorMsg = t('node.videoGen.apiBaseUrlRequired');
-      setError(errorMsg);
-      return;
-    }
-
-    if (data.videoApiId !== selectedVideoApi.id || data.model !== selectedModel) {
-      updateNodeData(id, {
-        videoApiId: selectedVideoApi.id,
-        model: selectedModel,
-      });
-    }
-
-    const generationStartedAt = Date.now();
-    const generationDurationMs = 120000;
-    setError(null);
-
-    const currentCanvas = useCanvasStore.getState();
-    const newNodeId = createVideoOutputNode({
-      sourceNodeId: id,
-      existingNodes: currentCanvas.nodes,
-      existingEdges: currentCanvas.edges,
-      addNodeBatch,
-      addEdge,
-      data: {
-        isGenerating: true,
-        generationStartedAt,
-        generationDurationMs,
-        displayName: t('node.videoGen.title'),
-        aspectRatio: data.aspectRatio || '16:9',
-        model: selectedModel,
-        videoApiId: selectedVideoApi.id,
-        resolution: selectedResolution,
-        duration: selectedDuration,
-        hasAudio: true,
-        watermark: false,
-        prompt,
-      },
-    });
-    if (!newNodeId) {
-      return;
-    }
-
+  const handleGenerate = async () => {
+    if (!model || !plan || plan.error || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
     try {
-      throw new Error(t('managed.error.model_unavailable'));
-    } catch (err) {
-      logger.error('[VideoGen] Generation error caught:', err);
-      const errorDetail = err instanceof Error ? err.message : String(err);
-      let guidance = errorDetail;
-      if (errorDetail.includes('VolcVOD')) {
-        guidance = errorDetail;
-      } else if (errorDetail.includes('missing task_id')) {
-        guidance = errorDetail;
-      }
-      updateNodeData(newNodeId, {
-        isGenerating: false,
-        generationStartedAt: null,
-        generationJobId: null,
-        generationError: guidance,
-      });
-      setError(guidance);
+      if (!data.model) updateNodeData(id, { model: model.public_model_id });
+      await generateVideo(id, plan.request, model.display_name, t);
+    } catch (error) {
+      void showErrorDialog(error instanceof Error ? error.message : t('managed.error.unknown'), t('common.error'));
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-  }, [
-    addEdge,
-    addNodeBatch,
-    data,
-    id,
-    isSelectedVideoApiSelectable,
-    seedanceRequestPlan,
-    selectedDuration,
-    selectedModel,
-    selectedResolution,
-    selectedVideoApi,
-    t,
-    updateNodeData,
-  ]);
+  };
 
-  const handlePromptKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-      event.preventDefault();
-      void handleGenerate();
-    }
-  }, [handleGenerate]);
-
-  const handleResolutionChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
-    updateNodeData(id, { resolution: e.target.value as VideoResolution });
-  }, [id, updateNodeData]);
-
-  const handleVideoApiChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
-    const api = videoApiOptions.find((candidate) => candidate.id === e.target.value);
-    const newModel = api?.modelId ?? '';
-    const controlOptions = getVideoControlOptions(newModel);
-    const updates: Partial<VideoGenNodeData> = {
-      model: newModel,
-      videoApiId: api?.id ?? null,
-    };
-    if (!controlOptions.resolutions.includes(data.resolution ?? '720p')) {
-      updates.resolution = controlOptions.resolutions[0];
-    }
-    if (!controlOptions.durations.includes(data.duration ?? 5)) {
-      updates.duration = controlOptions.durations[0];
-    }
-    updateNodeData(id, updates);
-  }, [data.duration, data.resolution, id, updateNodeData, videoApiOptions]);
-
-  const handleDurationChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
-    updateNodeData(id, { duration: parseInt(e.target.value, 10) });
-  }, [id, updateNodeData]);
-
-  const handleInputModeChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
-    const nextMode = e.target.value as AutoVideoInputMode;
-    if (nextMode === 'first-last' && !firstLastModeAvailability.isAvailable) {
-      return;
-    }
-    updateNodeData(id, { inputMode: nextMode });
-  }, [firstLastModeAvailability.isAvailable, id, updateNodeData]);
-
-  const handleAspectRatioChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
-    updateNodeData(id, { aspectRatio: e.target.value });
-  }, [id, updateNodeData]);
+  const items = useMemo<ReferenceItem[]>(() => referencePreviews.map(({ type, referenceIndex, url }) => ({
+    type,
+    index: referenceIndex,
+    label: VIDEO_REFERENCE_LABEL[type] + referenceIndex,
+    previewUrl: type === 'image' ? resolveImageDisplayUrl(url) : type === 'video'
+      ? resolveVideoDisplayUrl(url) : resolveAudioDisplayUrl(url),
+  })), [referencePreviews]);
+  const picker = useReferencePicker({
+    rootRef, items, syncScroll: syncPromptHighlightScroll,
+    onSelect: (_field: null, value) => commitPromptDraft(value),
+  });
+  const promptBindings = picker.inputProps(null, Math.max(0, ...items.map(item => item.index)), (textarea, cursor) =>
+    resolveTextareaPickerAnchor(promptContainerRef.current, textarea, cursor, flowStore.getState().transform[2], 20));
+  const urls = (type: SeedanceMediaType) => items.flatMap(item => item.type === type && item.previewUrl ? [item.previewUrl] : []);
 
   const handleReferenceDragStart = useCallback((event: DragEvent<HTMLDivElement>, reference: ReferencePreview) => {
     if (!isFirstLastMode || reference.type !== 'image') {
@@ -692,11 +427,16 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
       {/* Prompt Input (labeled section, flex-1, only region that scrolls) */}
       <section className="min-w-0 flex-1">
         <div className="mb-1 text-[10px] font-medium text-text-muted">
-          {t('node.videoGen.promptLabel')}
+          <span>{t('node.videoGen.promptLabel')}</span>
+          <span className="ml-3">{isFirstLastMode ? t('node.videoGen.frameHint') : options && t('node.videoGen.mediaLimits', { ...options })}</span>
+          <span className="float-right font-mono text-text-dark">
+            {estimate == null ? t('node.videoGen.noPrice') : t('node.videoGen.estimate', { amount: estimate })}
+          </span>
         </div>
         <div
           className="nodrag nowheel relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
-          style={{ height: layout.promptHeight }}
+          ref={promptContainerRef}
+          style={{ height: layout.promptHeight - (notice ? 40 : 0) }}
         >
           <div className="relative h-full min-h-0">
             <div
@@ -706,50 +446,52 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
               style={{ scrollbarGutter: 'stable' }}
             >
               <div className="min-h-full whitespace-pre-wrap break-words px-1 py-0.5">
-                {promptDraft || ' '}
+                {renderPromptWithHighlights(promptDraft, urls('image'), urls('video'), urls('audio'))}
               </div>
             </div>
             <textarea
               ref={promptRef}
               value={promptDraft}
-              onChange={(e) => {
-                const nextValue = e.target.value;
-                setPromptDraft(nextValue);
-                commitPromptDraft(nextValue);
+              {...promptBindings}
+              onChange={(event) => commitPromptDraft(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                promptBindings.onKeyDown(event);
+                if (event.defaultPrevented || shouldSuppressKeyboardCommand(event.nativeEvent)) return;
+                if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+                  event.preventDefault();
+                  void handleGenerate();
+                }
               }}
-              onKeyDown={handlePromptKeyDown}
               onScroll={syncPromptHighlightScroll}
               onMouseDown={(e) => e.stopPropagation()}
               placeholder={t('node.videoGen.promptPlaceholder')}
-              className="ui-scrollbar nodrag nowheel relative z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden border-none bg-transparent px-1 py-0.5 text-sm leading-6 text-text-dark outline-none placeholder:text-text-muted/80 focus:border-transparent whitespace-pre-wrap break-words"
+              className="ui-scrollbar nodrag nowheel relative z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden border-none bg-transparent px-1 py-0.5 text-sm leading-6 text-transparent caret-text-dark outline-none selection:text-transparent placeholder:text-text-muted/80 focus:border-transparent whitespace-pre-wrap break-words"
               style={{ scrollbarGutter: 'stable' }}
             />
           </div>
+          <VideoReferencePicker picker={picker} />
         </div>
       </section>
 
-      {/* Error */}
-      {(polishError || error) && (
-        <NodeInlineError message={polishError || error || ''} />
-      )}
+      {notice && <NodeInlineError message={notice} />}
 
       {/* Footer (32px) */}
       <div className={`${NODE_CONTROL_FOOTER_CLASS} gap-1`}>
         <div className="w-[8.75rem] shrink-0">
           <UiSelect
             className={`nodrag nowheel ${NODE_CONTROL_CHIP_CLASS} !h-6 !w-full !min-w-0 !justify-between font-mono text-text-dark`}
-            value={isSelectedVideoApiSelectable ? selectedVideoApi?.id ?? '' : ''}
-            onChange={handleVideoApiChange}
+            value={model?.public_model_id ?? ''}
+            onChange={event => {
+              const next = videoModels.find(m => m.public_model_id === event.target.value);
+              if (next) updateNodeData(id, videoModelDefaults(next));
+            }}
             aria-label={t('node.videoGen.model')}
             menuMinWidth={272}
-            disabled={videoApiOptions.length === 0}
+            disabled={!videoModels.length}
             compact
           >
-            {videoApiOptions.map((api) => (
-              <option key={api.id} value={api.id}>
-                {getVideoApiControlLabel(api)}
-              </option>
-            ))}
+            {!model && <option value="" disabled>{t('node.videoGen.model')}</option>}
+            {videoModels.map(m => <option key={m.public_model_id} value={m.public_model_id}>{m.display_name}</option>)}
           </UiSelect>
         </div>
 
@@ -757,30 +499,26 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
           <UiSelect
             className={`nodrag nowheel ${NODE_CONTROL_CHIP_CLASS} !h-6 !w-full !min-w-0 !justify-between text-text-dark`}
             value={inputMode}
-            onChange={handleInputModeChange}
+            onChange={event => updateNodeData(id, { inputMode: event.target.value as AutoVideoInputMode })}
+            disabled={!canUseFrames || !canUseAutomatic}
             aria-label={t('node.videoGen.inputMode')}
             compact
           >
-            <option value="automatic">{t('node.videoGen.automaticMode')}</option>
-            <option
-              value="first-last"
-              disabled={!firstLastModeAvailability.isAvailable && !isFirstLastMode}
-              data-disabled-reason={firstLastModeDisabledReason}
-            >
-              {t('node.videoGen.firstLastMode')}
-            </option>
+            {canUseAutomatic && <option value="automatic">{t('node.videoGen.automaticMode')}</option>}
+            {canUseFrames && <option value="first-last">{t('node.videoGen.firstLastMode')}</option>}
           </UiSelect>
         </div>
 
         <div className="w-[4.5rem] shrink-0">
           <UiSelect
             className={`nodrag nowheel ${NODE_CONTROL_CHIP_CLASS} !h-6 !w-full !min-w-0 !justify-between font-mono text-text-dark`}
-            value={data.aspectRatio || '16:9'}
-            onChange={handleAspectRatioChange}
+            value={aspectRatio ?? ''}
+            onChange={event => updateNodeData(id, { aspectRatio: event.target.value })}
+            disabled={!plan || plan.aspectRatios.length < 2}
             aria-label={t('node.videoGen.size')}
             compact
           >
-            {SEEDANCE_2_ASPECT_RATIOS.map((ratio) => (
+            {plan?.aspectRatios.map((ratio) => (
               <option key={ratio} value={ratio}>{ratio}</option>
             ))}
           </UiSelect>
@@ -789,12 +527,13 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
         <div className="w-[4.75rem] shrink-0">
           <UiSelect
             className={`nodrag nowheel ${NODE_CONTROL_CHIP_CLASS} !h-6 !w-full !min-w-0 !justify-between font-mono text-text-dark`}
-            value={selectedResolution}
-            onChange={handleResolutionChange}
+            value={selectedResolution ?? ''}
+            onChange={event => updateNodeData(id, { resolution: event.target.value })}
+            disabled={!options || options.resolutions.length < 2}
             aria-label={t('node.videoGen.resolution')}
             compact
           >
-            {videoControlOptions.resolutions.map((resolution) => (
+            {options?.resolutions.map((resolution) => (
               <option key={resolution} value={resolution}>
                 {resolution}
               </option>
@@ -805,14 +544,15 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
         <div className="w-[4.25rem] shrink-0">
           <UiSelect
             className={`nodrag nowheel ${NODE_CONTROL_CHIP_CLASS} !h-6 !w-full !min-w-0 !justify-between font-mono text-text-dark`}
-            value={selectedDuration}
-            onChange={handleDurationChange}
+            value={selectedDuration ?? ''}
+            onChange={event => updateNodeData(id, { duration: Number(event.target.value) })}
+            disabled={!options || options.durations.length < 2}
             aria-label={t('node.videoGen.duration')}
             compact
           >
-            {videoControlOptions.durations.map((d) => (
+            {options?.durations.map((d) => (
               <option key={d} value={d}>
-                {d}{t('node.videoGen.durationUnit')}
+                {d ? d + t('node.videoGen.durationUnit') : t('node.videoGen.fixed')}
               </option>
             ))}
           </UiSelect>
@@ -828,7 +568,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
             variant="muted"
             size="sm"
             className={`nodrag nowheel shrink-0 ${NODE_CONTROL_ICON_BUTTON_CLASS}`}
-            disabled={isPolishing}
+            disabled={isPolishing || !model}
           >
             {isPolishing ? (
               <Loader2 className={`${NODE_CONTROL_ICON_CLASS} animate-spin`} strokeWidth={2.8} />
@@ -847,8 +587,8 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
           }}
           variant="primary"
           className={`nodrag nowheel shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
-          disabled={isGenerationDisabled}
-          title={generationDisabledReason}
+          disabled={submitting || !!generationDisabledReason}
+          title={generationDisabledReason ?? undefined}
         >
           <Video className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
           {t('node.videoGen.generateVideo')}

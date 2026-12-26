@@ -456,6 +456,29 @@ impl ControlPlaneClient {
         Err(AuthedCallError::Managed(err))
     }
 
+    pub(crate) async fn relay_file(
+        &self,
+        url: url::Url,
+        timeout: Duration,
+    ) -> Result<Response, ManagedError> {
+        let error = || ManagedError::retryable(ManagedErrorCode::DownloadFailed);
+        // Only consume tickets from this control plane, without forwarding session credentials.
+        if !url.as_str().starts_with(&self.endpoint("/relay-files/")) {
+            return Err(error());
+        }
+        let response = self
+            .http
+            .get(url)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|_| error())?;
+        if response.status() != StatusCode::OK {
+            return Err(error());
+        }
+        Ok(response)
+    }
+
     pub(crate) fn relay_request(
         &self,
         method: Method,
