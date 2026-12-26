@@ -184,6 +184,35 @@ describe('managed video canvas', () => {
     });
   });
 
+  it('shows the current flat rate and eligible durations only on hover for per-video models', async () => {
+    const fixed: VideoModel = { ...model, options: { ...model.options, billing_unit: 'video',
+      durations: [5, 10, 15], sale_prices: { '720p': 46000, '1080p': 70000 } } };
+    useManagedCatalogStore.getState().setModels([fixed]);
+    canvas().updateNodeData(source, { model: fixed.public_model_id, resolution: '720p' });
+    await act(async () => root.render(<Harness />));
+    const info = () => container.querySelector('[aria-label="按条计费说明"]');
+    const hint = () => document.querySelector('[role="tooltip"]')?.textContent;
+    expect(info()).toBeTruthy();
+    expect(hint()).toBeUndefined();
+    await act(async () => {
+      info()!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 500));
+    });
+    expect(hint()).toContain('46 积分/条');
+    expect(hint()).toContain('5、10、15 秒价格相同');
+    await act(async () => {
+      canvas().updateNodeData(source, { resolution: '1080p' });
+      useManagedCatalogStore.getState().setModels([{ ...fixed, options: { ...fixed.options,
+        durations: [5, 6, 7, 8, 10, 11, 12], rules: { short_seconds_max_images: 0 } } }]);
+      canvas().addEdge(canvas().addNode(types.upload, origin, { imageUrl: '/ref.png' }), source);
+    });
+    expect(hint()).toContain('70 积分/条');
+    expect(hint()).toContain('6–8、10–12 秒价格相同');
+    await act(async () => useManagedCatalogStore.getState().setModels([model]));
+    expect(info()).toBeNull();
+    expect(hint()).toBeUndefined();
+  });
+
   it('retains frame order, fixed duration and per-video prices, including a missing price', () => {
     const fixed: VideoModel = { ...model, options: { ...model.options, billing_unit: 'video', durations: [0],
       default_duration: 0, modes: ['frames'], min_images: 1, reference_landscape_only: false } };

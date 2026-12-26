@@ -11,7 +11,7 @@ import {
   type DragEvent,
 } from 'react';
 import { Position, useStoreApi, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
-import { Loader2, Music, Video, Wand2 } from '@/components/ui/icons';
+import { Info, Loader2, Music, Video, Wand2 } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -74,6 +74,33 @@ interface ReferencePreview {
   label: string;
   sourceNodeId: string;
   referenceIndex: number;
+}
+
+function durationRanges(durations: number[]) {
+  const sorted = [...durations].sort((a, b) => a - b);
+  const ranges: string[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const start = sorted[i];
+    while (sorted[i + 1] === sorted[i] + 1) i++;
+    ranges.push(start === sorted[i] ? String(start) : `${start}–${sorted[i]}`);
+  }
+  return ranges;
+}
+
+function PerVideoHint({ durations, amount }: { durations: number[]; amount: number }) {
+  const { t } = useTranslation();
+  const times = durationRanges(durations).join(t('node.videoGen.durationSeparator'));
+  const detail = durations.length > 1
+    ? t('node.videoGen.samePrice', { times })
+    : durations[0] ? t('node.videoGen.singleDuration', { times }) : t('node.videoGen.fixedDuration');
+  return (
+    <UiTooltip content={<span>{t('node.videoGen.perVideo', { amount })}<br />{detail}</span>}>
+      <button type="button" aria-label={t('node.videoGen.perVideoHelp')}
+        className="nodrag ml-1 inline-flex cursor-help items-center rounded-sm align-middle hover:text-text-dark">
+        <Info className="size-3" aria-hidden="true" />
+      </button>
+    </UiTooltip>
+  );
 }
 
 export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGenNodeProps) => {
@@ -469,6 +496,9 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
               {plan?.unitSale != null && (
                 <span className="mr-2 text-text-muted">
                   {t(options?.billing_unit === 'second' ? 'node.videoGen.perSecond' : 'node.videoGen.perVideo', { amount: credits(plan.unitSale) })}
+                  {options?.billing_unit === 'video' && plan.durations.length > 0 && (
+                    <PerVideoHint durations={plan.durations} amount={credits(plan.unitSale)} />
+                  )}
                 </span>
               )}
             </span>
