@@ -93,6 +93,8 @@ export interface RunImageGenerationNodeOptions {
   diagnostics?: ReturnType<typeof getRuntimeDiagnostics>;
   assertCurrent?: (ownedResultNodeIds?: readonly string[]) => void;
   onSubmissionStarting?: () => void;
+  /** A workflow must durably link placeholders to its request before any paid submission. */
+  reserveResultNodes?: (ids: readonly string[]) => Promise<void>;
   /** Fires once the batch's result nodes exist on the canvas, before the provider responds. */
   onResultNodesCreated?: (resultNodeIds: readonly string[]) => void;
 }
@@ -362,6 +364,7 @@ export async function runImageGenerationNode(
     };
     const prepareProviderSubmission = () => {
       ensureResultNodes();
+      if (options.reserveResultNodes) assertAuthorized(options.assertCurrent);
       options.onSubmissionStarting?.();
     };
     const markPendingSubmissionsFailed = (error: unknown) => {
@@ -379,9 +382,14 @@ export async function runImageGenerationNode(
       });
     };
 
+    const projectState = useProjectStore.getState();
+    const projectId = projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
     try {
-      const projectState = useProjectStore.getState();
-      const projectId = projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
+      if (options.reserveResultNodes) {
+        ensureResultNodes();
+        await options.reserveResultNodes(resultNodes.map(result => result.nodeId));
+        assertAuthorized(options.assertCurrent);
+      }
       await canvasAiGateway.submitGenerateImageJobs({
         publicModelId: configuredModel.id,
         prompt,
@@ -393,6 +401,7 @@ export async function runImageGenerationNode(
           && sourceNode.data.transparentBackground === true,
         extraParams: Object.keys(effectiveExtraParams).length > 0 ? effectiveExtraParams : undefined,
       }, outputCount, (submission, submissionIndex) => {
+        if (options.reserveResultNodes && projectId !== useProjectStore.getState().currentProjectId) return;
         const resultNode = resultNodes[submissionIndex];
         if (!resultNode) {
           return;
@@ -425,7 +434,9 @@ export async function runImageGenerationNode(
         ));
       }, prepareProviderSubmission);
     } catch (error) {
+      if (options.reserveResultNodes && projectId !== useProjectStore.getState().currentProjectId) throw error;
       if (error instanceof ImageGenerationAuthorizationError) {
+        if (options.reserveResultNodes) markPendingSubmissionsFailed(error);
         throw error;
       }
       ensureResultNodes();

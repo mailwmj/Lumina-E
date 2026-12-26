@@ -41,8 +41,12 @@ Include both stages to use the first successful batch's first candidate automati
 nothing is pinned. A failed candidate blocks that dependency. To pick manually, run only the
 image stage, inspect ready nodes with `canvas_get_node_images`, call
 `canvas_select_workflow_image`, refresh the revision, then run the video stage with a new ID.
-Use `canvas_workflow_status` with the same project and request ID after a reconnect.
-Keep the project open. Never create another request ID just to retry a lost response.
+After reconnecting or restarting Lumina, sign in to the same account and reopen the project.
+Call `canvas_workflow_status` with the original project and request ID. Native jobs with
+saved identifiers resume polling. No pending authorization survives restart. Inspect uncertain
+results in Lumina and never submit another request to retry a lost response. To continue a
+confirmed unsubmitted video step, select a ready candidate if needed, read the latest revision,
+and obtain explicit authorization to run only that video node with a fresh request ID.
 
 ## Development setup
 

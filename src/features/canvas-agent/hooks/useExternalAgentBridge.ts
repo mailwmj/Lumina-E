@@ -376,9 +376,11 @@ export function useExternalAgentBridge({
         } else if (request.type === 'build_workflow') {
           result = await buildWorkflow(request, createCanvasActionRevisionGuard(request.projectId, request.baseRevision, controller.signal));
         } else if (request.type === 'run_workflow') {
-          result = runs.start(request);
+          result = await runs.start(request, createCanvasActionRevisionGuard(
+            request.projectId, request.baseRevision, controller.signal
+          ));
         } else if (request.type === 'workflow_status') {
-          result = runs.status(request);
+          result = await runs.status(request);
         } else if (request.type === 'select_workflow_image') {
           result = selectWorkflowImage(request);
         } else if (action.request.type === 'import_images') {

@@ -14,6 +14,7 @@ pub mod relay;
 pub mod system;
 pub mod text;
 pub mod updater;
+pub mod workflow_receipts;
 
 pub use agent_threads::*;
 pub use ai::*;

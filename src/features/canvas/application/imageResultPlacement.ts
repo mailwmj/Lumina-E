@@ -96,12 +96,12 @@ export function resolveCanvasNodeRects(
   }]));
 }
 
-export function rectsCollide(left: CanvasRect, right: CanvasRect): boolean {
+export function rectsCollide(left: CanvasRect, right: CanvasRect, gap = IMAGE_RESULT_BATCH_GAP): boolean {
   return (
-    left.x < right.x + right.width + IMAGE_RESULT_BATCH_GAP
-    && left.x + left.width + IMAGE_RESULT_BATCH_GAP > right.x
-    && left.y < right.y + right.height + IMAGE_RESULT_BATCH_GAP
-    && left.y + left.height + IMAGE_RESULT_BATCH_GAP > right.y
+    left.x < right.x + right.width + gap
+    && left.x + left.width + gap > right.x
+    && left.y < right.y + right.height + gap
+    && left.y + left.height + gap > right.y
   );
 }
 
@@ -266,6 +266,9 @@ export function resolveImageResultBatchPositions({
   }));
 }
 
+export const WORKFLOW_HEADER = 68;
+export const WORKFLOW_PADDING = 36;
+
 export interface ResultPlacement {
   position: { x: number; y: number };
   parentId?: string;
@@ -294,8 +297,15 @@ export function resolveGenerationResultPlacements(input: ImageResultBatchPlaceme
   const slot = workflowSlot(source.type === CANVAS_NODE_TYPES.imageEdit
     ? group.data.workflowImageSlot : group.data.workflowVideoSlot);
   const { columns, block } = resolveImageResultGrid(resultCount, resultSize);
-  const obstacles = nodes.filter(n => n.id !== group.id).map(n => rects.get(n.id)!);
-  const place = (x: number, y: number, parentSize: ImageResultBatchSize) => Array.from(
+  const local = (rect: CanvasRect) => ({ ...rect, x: rect.x - parent.x, y: rect.y - parent.y });
+  const members = nodes.filter(n => n.parentId === group.id).map(n => local(rects.get(n.id)!));
+  const external = nodes.filter(n => n.id !== group.id && n.parentId !== group.id).map(n => local(rects.get(n.id)!));
+  // A rerun must not consume the other stage's reserved space before it finishes.
+  const reserved = workflowSlot(source.type === CANVAS_NODE_TYPES.imageEdit
+    ? group.data.workflowVideoSlot : group.data.workflowImageSlot);
+  if (reserved) members.push(reserved);
+  const obstacles = [...members, ...external];
+  const place = (x: number, y: number, parentSize?: ImageResultBatchSize) => Array.from(
     { length: resultCount },
     (_, i) => ({
       parentId: group.id, parentSize,
@@ -305,29 +315,81 @@ export function resolveGenerationResultPlacements(input: ImageResultBatchPlaceme
       },
     }),
   );
-  if (slot && block.width <= slot.width && block.height <= slot.height
-    && slot.x + slot.width <= parent.width && slot.y + slot.height <= parent.height) {
-    const x = Math.round(slot.x + (slot.width - block.width) / 2);
-    const y = Math.round(slot.y + (slot.height - block.height) / 2);
-    if (!obstacles.some(r => rectsCollide(r, { x: parent.x + x, y: parent.y + y, ...block }))) {
-      return place(x, y, { width: parent.width, height: parent.height });
+  const editor = local(rects.get(source.id)!);
+  const preferred = {
+    x: slot ? slot.x + (slot.width - block.width) / 2 : editor.x + editor.width + IMAGE_RESULT_SOURCE_GAP,
+    y: slot ? slot.y + (slot.height - block.height) / 2 : editor.y + (editor.height - block.height) / 2,
+  };
+  const distance = (p: { x: number; y: number }) => Math.hypot(p.x - preferred.x, p.y - preferred.y);
+  const free = (x: number, y: number) => !obstacles.some(r =>
+    rectsCollide(r, { x, y, ...block }, IMAGE_RESULT_ITEM_GAP));
+  const frame = { width: parent.width, height: parent.height };
+
+  if (slot && slot.x >= 0 && slot.y >= WORKFLOW_HEADER
+    && slot.width >= block.width && slot.height >= block.height
+    && slot.x + slot.width <= parent.width && slot.y + slot.height <= parent.height
+    && free(Math.round(preferred.x), Math.round(preferred.y))) {
+    return place(Math.round(preferred.x), Math.round(preferred.y), frame);
+  }
+
+  // Search the gaps between real, potentially hand-edited bounds. Keep the whole
+  // result grid together. A smaller margin lets a take fit in a tight frame.
+  const nearby = obstacles.filter(r => rectsCollide(r, { x: 0, y: 0, ...frame }));
+  for (const gap of [WORKFLOW_PADDING, IMAGE_RESULT_ITEM_GAP]) {
+    const xs = new Set([Math.round(preferred.x), gap, parent.width - gap - block.width]);
+    const ys = new Set([Math.round(preferred.y), WORKFLOW_HEADER, parent.height - gap - block.height]);
+    for (const r of nearby) {
+      xs.add(Math.ceil(r.x + r.width + gap)).add(Math.floor(r.x - block.width - gap));
+      ys.add(Math.ceil(r.y + r.height + gap)).add(Math.floor(r.y - block.height - gap));
+    }
+    let best: { x: number; y: number } | undefined;
+    for (const x of xs) {
+      if (x < gap || x + block.width + gap > parent.width) continue;
+      for (const y of ys) {
+        if (y < WORKFLOW_HEADER || y + block.height + gap > parent.height) continue;
+        if ((!best || distance({ x, y }) < distance(best)) && free(x, y)) best = { x, y };
+      }
+    }
+    if (best) return place(best.x, best.y, frame);
+  }
+
+  const right = { x: parent.width + IMAGE_RESULT_BATCH_GAP, y: Math.max(WORKFLOW_HEADER, Math.round(preferred.y)) };
+  const below = {
+    x: Math.max(WORKFLOW_PADDING, Math.min(Math.round(preferred.x), parent.width - WORKFLOW_PADDING - block.width)),
+    y: parent.height + IMAGE_RESULT_BATCH_GAP,
+  };
+  for (const { x, y } of [right, below]) {
+    const expanded = {
+      width: Math.max(parent.width, x + block.width + WORKFLOW_PADDING),
+      height: Math.max(parent.height, y + block.height + WORKFLOW_PADDING),
+    };
+    if (free(x, y) && !external.some(r => rectsCollide(r, { x: 0, y: 0, ...expanded }))) {
+      return place(x, y, expanded);
     }
   }
 
-  // Reruns extend just this shot. If the extension is blocked, preserve parent-relative
-  // movement outside the frame instead of covering another shot or clamping onto a sibling.
-  const x = parent.width + IMAGE_RESULT_BATCH_GAP;
-  const y = Math.max(68, Math.round((parent.height - block.height) / 2));
-  const expanded = {
-    width: x + block.width + IMAGE_RESULT_BATCH_GAP,
-    height: Math.max(parent.height, y + block.height + IMAGE_RESULT_BATCH_GAP),
-  };
-  const clear = nodes.every(n => n.id === group.id || n.parentId === group.id
-    || !rectsCollide(rects.get(n.id)!, { ...parent, ...expanded }));
-  if (clear && !obstacles.some(r => rectsCollide(r, { x: parent.x + x, y: parent.y + y, ...block }))) {
-    return place(x, y, expanded);
+  // A boxed-in shot cannot grow around another group. Keep the closest free
+  // adjacent take parent-relative, without clamping it onto an existing child.
+  const directions = [
+    { ...right, dx: 1, dy: 0 },
+    { ...below, dx: 0, dy: 1 },
+    { ...below, y: -block.height - IMAGE_RESULT_BATCH_GAP, dx: 0, dy: -1 },
+    { ...right, x: -block.width - IMAGE_RESULT_BATCH_GAP, dx: -1, dy: 0 },
+  ];
+  for (const point of directions) {
+    // Sweep in one direction. Each obstacle can advance the point at most once.
+    const axis = point.dx ? 'x' : 'y';
+    const span = point.dx ? 'width' : 'height';
+    const sign = point.dx || point.dy;
+    const ordered = [...obstacles].sort((a, b) => sign > 0
+      ? a[axis] - b[axis] : b[axis] + b[span] - a[axis] - a[span]);
+    for (const r of ordered) {
+      if (!rectsCollide(r, { ...point, ...block })) continue;
+      point[axis] = sign > 0
+        ? Math.ceil(r[axis] + r[span] + IMAGE_RESULT_BATCH_GAP)
+        : Math.floor(r[axis] - block[span] - IMAGE_RESULT_BATCH_GAP);
+    }
   }
-  return resolveImageResultBatchPositions(input).map(p => ({
-    position: { x: p.x - parent.x, y: p.y - parent.y }, parentId: group.id,
-  }));
+  const nearest = directions.sort((a, b) => distance(a) - distance(b))[0];
+  return place(nearest.x, nearest.y);
 }

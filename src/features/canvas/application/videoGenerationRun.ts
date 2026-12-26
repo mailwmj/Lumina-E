@@ -35,7 +35,7 @@ export function videoResultData(job: PublicRelayJob, t: TFunction): Partial<Expo
 
 export async function generateVideo(
   sourceNodeId: string, request: VideoRequest, modelName: string, t: TFunction,
-  guard?: { onResultCreated: (id: string) => void; assertCurrent: () => void },
+  guard?: { onResultCreated: (id: string) => Promise<void>; assertCurrent: () => void },
 ): Promise<void> {
   const projectId = useProjectStore.getState().currentProjectId;
   if (!projectId) throw new Error(t('node.videoGen.projectChanged'));
@@ -57,9 +57,12 @@ export async function generateVideo(
     isGenerating: false, videoRequestId: null, generationStartedAt: null, generationError: message,
   });
   try {
-    guard?.onResultCreated(resultId);
+    if (guard) {
+      await guard.onResultCreated(resultId);
+      guard.assertCurrent();
+    }
   } catch (error) {
-    failBeforeSubmit(t('project.saveFailed'));
+    if (projectId === useProjectStore.getState().currentProjectId) failBeforeSubmit(t('project.saveFailed'));
     throw error;
   }
 

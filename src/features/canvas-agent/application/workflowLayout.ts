@@ -2,7 +2,7 @@ import { resolveFittedImageNodeSize, type ImageNodeSize } from '@/features/canva
 import { resolveImageOutputSize } from '@/features/canvas/application/imageOutputBatch';
 import {
   IMAGE_RESULT_ITEM_GAP, IMAGE_RESULT_SOURCE_GAP, rectsCollide, resolveCanvasNodeRects,
-  resolveImageResultGrid, type CanvasRect,
+  resolveImageResultGrid, WORKFLOW_HEADER as HEADER, WORKFLOW_PADDING as PAD, type CanvasRect,
 } from '@/features/canvas/application/imageResultPlacement';
 import { resolveVideoResultNodeSize } from '@/features/canvas/application/videoOutput';
 import {
@@ -28,9 +28,6 @@ interface WorkflowLayoutInput {
   shared: readonly CanvasNode[];
   shots: readonly WorkflowShot[];
 }
-
-const HEADER = 68;
-const PAD = 36;
 
 function sizeAsset(node: CanvasNode) {
   if (node.width && node.height) return node;

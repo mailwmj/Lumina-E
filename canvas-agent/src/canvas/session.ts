@@ -382,7 +382,7 @@ export class CanvasSession {
     if (!proposal) {
       throw new CanvasAgentError('PROPOSAL_NOT_FOUND', 'The canvas change proposal was not found.');
     }
-    this.assertActiveProject(proposal.changeSet.projectId);
+    this.assertActiveCanvas(proposal.changeSet.projectId, proposal.clientId);
     return this.toProposalStatus(proposal);
   }
 
@@ -492,7 +492,7 @@ export class CanvasSession {
     if (!action) {
       throw new CanvasAgentError('ACTION_NOT_FOUND', 'The canvas action was not found.');
     }
-    this.assertActiveProject(action.request.projectId);
+    this.assertActiveCanvas(action.request.projectId, action.clientId);
     const status = this.toActionStatus(action);
     this.compactDeliveredActionResult(action);
     return status;
@@ -519,8 +519,12 @@ export class CanvasSession {
     action.result = omitDataUrls(action.result);
   }
 
-  private assertActiveProject(projectId: string): void {
-    if (this.requireActiveState().snapshot.projectId !== projectId) {
+  private assertActiveCanvas(projectId: string, clientId: string): void {
+    const active = this.requireActiveState();
+    if (active.clientId !== clientId) {
+      throw new CanvasAgentError('CANVAS_CHANGED', 'Canvas session changed. Query workflows by requestId.');
+    }
+    if (active.snapshot.projectId !== projectId) {
       throw new CanvasAgentError('PROJECT_CHANGED', 'This request belongs to another project.');
     }
   }

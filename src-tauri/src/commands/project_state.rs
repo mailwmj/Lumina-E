@@ -33,7 +33,7 @@ pub struct ProjectRecord {
     pub history_json: String,
 }
 
-fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, String> {
+pub(super) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, String> {
     let app_data_dir = app
         .path()
         .app_data_dir()
@@ -61,6 +61,14 @@ pub(crate) fn ensure_projects_table(conn: &Connection) -> Result<(), String> {
           thumbnail_url TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_projects_updated_at ON projects(updated_at DESC);
+        -- Keep reservations after project removal so recovery cannot replay a prior charge.
+        CREATE TABLE IF NOT EXISTS workflow_receipts (
+          owner_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          request_hash BLOB NOT NULL,
+          steps TEXT NOT NULL,
+          PRIMARY KEY(owner_id, project_id, request_hash)
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS project_image_refs (
           project_id TEXT NOT NULL,
           path TEXT NOT NULL,

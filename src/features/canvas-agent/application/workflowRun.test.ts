@@ -12,6 +12,8 @@ import { useManagedSessionStore } from '@/features/managed/managedSessionStore';
 import { selectWorkflowImage } from './workflowSelection';
 import { createImageOutputBatchNodes } from '@/features/canvas/application/imageOutputBatch';
 import { completeImageGenerationResult } from '@/features/canvas/application/completeImageGenerationResult';
+import { writeReceipt } from './workflowReceipts';
+import { buildCanvasAgentSnapshot } from './canvasAgentSnapshot';
 import { WorkflowRuns, pinWorkflowInputs, videoPlan, waitForWorkflowImages } from './workflowRun';
 
 const position = { x: 0, y: 0 };
@@ -26,7 +28,23 @@ const video = canvasNodeFactory.createNode(kind.autoVideo, position, {
 });
 const input = { projectId, requestId, baseRevision: 'v1', nodeIds: [video.id, image.id] };
 
+function revisionGuard() {
+  const revision = () => {
+    const { nodes, edges, currentViewport } = useCanvasStore.getState();
+    return buildCanvasAgentSnapshot({
+      projectId, projectName: 'Isolated', nodes, edges, viewport: currentViewport, selectedNodeIds: [],
+    }).revision;
+  };
+  const expected = revision();
+  return () => {
+    if (expected !== revision()) throw new Error('canvas_changed');
+  };
+}
+
 beforeEach(() => {
+  useManagedSessionStore.setState({ status: 'authenticated', session: { account: {
+    user_id: 'isolated-user', display_name: 'User', enterprise_name: '', username: 'user', must_change_password: false,
+  } } });
   useManagedCatalogStore.getState().setModels([{
     public_model_id: 'image', display_name: 'Image', capability: 'image', sort_order: 1,
     options: { aspect_ratios: ['1:1'], resolutions: ['1K'], default_aspect_ratio: '1:1', default_resolution: '1K' },
@@ -50,7 +68,8 @@ afterEach(() => {
   useCanvasStore.getState().setCanvasData([], []);
   useProjectStore.setState({ currentProjectId: null, currentProject: null });
   useManagedCatalogStore.getState().clear();
-  useManagedSessionStore.setState({ session: null });
+  useManagedSessionStore.setState({ session: null, status: 'idle' });
+  localStorage.clear();
   sessionStorage.clear();
 });
 
@@ -61,50 +80,120 @@ describe('active-project generation', () => {
     expect(useCanvasStore.getState().nodes).toHaveLength(2);
   });
 
-  it('preflights all stages and refuses a video without its dependency', () => {
+  it('preflights all stages and refuses a video without its dependency', async () => {
     const runs = new WorkflowRuns();
-    expect(() => runs.start({ ...input, nodeIds: [video.id] })).toThrow();
+    await expect(runs.start({ ...input, nodeIds: [video.id] }, revisionGuard())).rejects.toThrow();
     useCanvasStore.getState().updateNodeData(video.id, { model: 'gone' });
-    expect(() => runs.start(input)).toThrow();
-    expect(() => runs.status(input)).toThrow();
+    await expect(runs.start(input, revisionGuard())).rejects.toThrow();
+    await expect(runs.status(input)).rejects.toThrow();
     expect(useCanvasStore.getState().nodes).toHaveLength(2);
   });
 
   it('blocks video if native image submission fails and never resubmits on reconnect', async () => {
     // No Tauri runtime in this isolated browser. The real gateway fails locally, before any billing.
     const runs = new WorkflowRuns();
-    runs.start(input);
-    expect(() => runs.start({ ...input, requestId: 'duplicate' })).toThrow();
-    await expect.poll(() => runs.status(input).steps.map(s => s.status)).toEqual(['blocked', 'failed']);
-    const receipt = runs.status(input);
+    await runs.start(input, revisionGuard());
+    await expect(runs.start({ ...input, requestId: 'duplicate' }, revisionGuard())).rejects.toThrow();
+    await expect.poll(async () => (await runs.status(input)).steps.map(s => s.status)).toEqual(['blocked', 'failed']);
+    const receipt = await runs.status(input);
+    sessionStorage.clear();
     const restored = new WorkflowRuns();
-    expect(restored.start(input)).toEqual(receipt);
-    expect(() => restored.start({ ...input, nodeIds: [image.id] })).toThrow();
+    expect(await restored.start(input, revisionGuard())).toEqual(receipt);
+    await expect(restored.start({ ...input, nodeIds: [image.id] }, revisionGuard())).rejects.toThrow();
     expect(useCanvasStore.getState().nodes.some(n => n.type === kind.exportVideo)).toBe(false);
     expect(JSON.stringify(receipt)).not.toContain('cloud');
     runs.dispose();
     useManagedSessionStore.setState({ session: { account: {
       user_id: 'other', display_name: 'Other', enterprise_name: '', username: 'other', must_change_password: false,
     } } });
-    expect(() => restored.status(input)).toThrow();
+    await expect(restored.status(input)).rejects.toThrow();
+  });
+
+  it('rejects stale async reservation before creating results, including rapid project switches', async () => {
+    const runs = new WorkflowRuns();
+    const changed = runs.start(input, revisionGuard());
+    useCanvasStore.getState().updateNodeData(image.id, { prompt: 'unexpected' });
+    await expect(changed).rejects.toThrow();
+    const switched = runs.start(input, revisionGuard());
+    useProjectStore.setState({ currentProjectId: 'other' });
+    useProjectStore.setState({ currentProjectId: projectId });
+    await expect(switched).rejects.toThrow();
+    expect(useCanvasStore.getState().nodes).toHaveLength(2);
+    runs.dispose();
+  });
+
+  it('claims one durable receipt for concurrent requests and rejects cross-project recovery', async () => {
+    const first = new WorkflowRuns();
+    const second = new WorkflowRuns();
+    await Promise.all([first.start(input, revisionGuard()), second.start(input, revisionGuard())]);
+    await expect.poll(async () => (await first.status(input)).steps.map(s => s.status)).toEqual(['blocked', 'failed']);
+    const receipt = await first.status(input);
+    expect(receipt.steps[1].resultNodeIds).toHaveLength(1);
+    expect(useCanvasStore.getState().nodes).toHaveLength(3);
+    const current = useProjectStore.getState().getCurrentProject()!;
+    useProjectStore.setState({ currentProjectId: 'other', currentProject: { ...current, id: 'other' } });
+    await expect(second.status({ ...input, projectId: 'other' })).rejects.toThrow();
+    useManagedSessionStore.setState({ session: null });
+    await expect(second.start({ ...input, projectId: 'other' }, revisionGuard())).rejects.toThrow();
+    first.dispose();
+    second.dispose();
+  });
+
+  it('reopens native polling state but never charges for waiting stages or an uncertain result', async () => {
+    const canvas = useCanvasStore.getState();
+    const ids = canvas.addNodeBatch([{
+      type: kind.exportImage, position, data: { isGenerating: true, generationJobId: 'private-job' },
+    }, {
+      type: kind.exportImage, position, data: { isGenerating: true, generationJobId: null },
+    }]);
+    const scope = { userId: 'isolated-user', projectId, requestId };
+    await writeReceipt(scope, JSON.stringify([
+      { kind: 'video', nodeId: video.id, status: 'waiting', dependency: image.id, resultNodeIds: [] },
+      { kind: 'image', nodeId: image.id, status: 'submitted', resultNodeIds: ids },
+    ]), true);
+    const saved = JSON.stringify(sanitizeProjectNodesForPersistence(useCanvasStore.getState().nodes));
+    canvas.setCanvasData([], []);
+    sessionStorage.clear();
+    canvas.setCanvasData(JSON.parse(saved), []);
+    const restored = new WorkflowRuns();
+    const receipt = await restored.start(input, revisionGuard());
+    expect(receipt.steps.map(s => s.status)).toEqual(['interrupted', 'unknown']);
+    expect(receipt.steps[1].results[0].status).toBe('running');
+    expect(JSON.stringify(receipt)).not.toContain('private-job');
+    completeImageGenerationResult(ids[0], {
+      imageUrl: 'private.png', previewImageUrl: null, referenceImageUrl: null,
+    });
+    expect((await restored.status(input)).steps[1].results[0].status).toBe('succeeded');
+    expect(useCanvasStore.getState().nodes).toHaveLength(4);
+    expect(useCanvasStore.getState().edges).toHaveLength(0);
+  });
+
+  it('does not submit on corrupt receipts or leak stored fields', async () => {
+    const scope = { userId: 'isolated-user', projectId, requestId };
+    const corrupt = JSON.stringify([{ kind: 'image', nodeId: image.id, status: 'submitted', resultNodeIds: ['/private.png'] }]);
+    await writeReceipt(scope, corrupt, true);
+    const runs = new WorkflowRuns();
+    await expect(runs.start(input, revisionGuard())).rejects.toThrow('workflow_receipt_storage_failed');
+    await expect(runs.status(input)).rejects.toThrow('workflow_receipt_storage_failed');
+    expect(useCanvasStore.getState().nodes).toHaveLength(2);
   });
 
   it('invalidates authority on a switch away and back, even with identical nodes', async () => {
     const runs = new WorkflowRuns();
-    runs.start(input);
+    await runs.start(input, revisionGuard());
     useProjectStore.setState({ currentProjectId: 'other' });
-    expect(() => runs.status(input)).toThrow();
+    await expect(runs.status(input)).rejects.toThrow();
     useProjectStore.setState({ currentProjectId: projectId });
-    await expect.poll(() => runs.status(input).steps.map(s => s.status)).toEqual(['blocked', 'blocked']);
+    await expect.poll(async () => (await runs.status(input)).steps.map(s => s.status)).toEqual(['blocked', 'blocked']);
     expect(useCanvasStore.getState().nodes).toHaveLength(2);
     runs.dispose();
   });
 
   it('does not authorize a prompt edited between dispatch and submission', async () => {
     const runs = new WorkflowRuns();
-    runs.start(input);
+    await runs.start(input, revisionGuard());
     useCanvasStore.getState().updateNodeData(image.id, { prompt: 'unexpected' });
-    await expect.poll(() => runs.status(input).steps.map(s => s.status)).toEqual(['blocked', 'blocked']);
+    await expect.poll(async () => (await runs.status(input)).steps.map(s => s.status)).toEqual(['blocked', 'blocked']);
     expect(useCanvasStore.getState().nodes).toHaveLength(2);
     runs.dispose();
   });

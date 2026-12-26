@@ -306,6 +306,8 @@ pub fn run() {
             relay::export_model_parts_zip,
             text_commands::polish_text,
             text_commands::generate_text,
+            commands::workflow_receipts::workflow_read_receipt,
+            commands::workflow_receipts::workflow_write_receipt,
             project_state::list_project_summaries,
             project_state::get_project_record,
             project_state::upsert_project_record,

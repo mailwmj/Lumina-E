@@ -111,6 +111,73 @@ describe('shot layout', () => {
     verifyGeometry(nodes);
   });
 
+  it.each([0, 500])('finds space for a blocked rerun with %i px extra width, preserving hand edits', extra => {
+    const source = { ...shot(1), assets: [] };
+    const [group, editor] = layoutWorkflow({ viewport, shots: [source], shared: [], existingNodes: [], edges: [] });
+    group.width! += extra;
+    group.style = { ...group.style, width: group.width };
+    editor.position.y += 31;
+    const blocker = {
+      ...node(T.textAnnotation, 'right'), width: 1024, height: 1100,
+      position: { x: group.position.x + group.width! + 64, y: group.position.y },
+    };
+    const { getState } = useCanvasStore;
+    getState().setCanvasData([group, editor, blocker], []);
+    const generate = () => {
+      const state = getState();
+      return createVideoOutputNode({
+        sourceNodeId: editor.id, data: { aspectRatio: '9:16' },
+        existingNodes: state.nodes, existingEdges: state.edges,
+        addNodeBatch: state.addNodeBatch, addEdge: state.addEdge,
+      });
+    };
+    const first = generate()!;
+    getState().updateNodePosition(first, { x: 774, y: 72 });
+    const before = structuredClone(getState().nodes);
+    const second = generate()!;
+    const after = getState().nodes;
+    expect(after.slice(1, 4)).toEqual(before.slice(1, 4));
+    expect(after.find(n => n.id === second)).toMatchObject({ parentId: group.id, extent: 'parent' });
+    expect(after[0].width).toBe(group.width);
+    if (extra) expect(after[0].height).toBe(group.height);
+    else expect(after[0].height).toBeGreaterThan(group.height!);
+    verifyGeometry(after);
+    const start = resolveCanvasNodeRects(after, []).get(second)!;
+    const position = { x: group.position.x - 100, y: group.position.y + 40 };
+    for (const dragging of [true, false]) {
+      getState().onNodesChange([{ type: 'position', id: group.id, position, dragging }]);
+    }
+    expect(resolveCanvasNodeRects(getState().nodes, []).get(second)).toMatchObject({ x: start.x - 100, y: start.y + 40 });
+    getState().undo();
+    getState().undo();
+    expect(getState().nodes).toEqual(before);
+  });
+
+  it('keeps a boxed-in rerun attached above the frame instead of jumping over a wide obstacle', () => {
+    const source = { ...shot(1), assets: [] };
+    const [group, editor] = layoutWorkflow({ viewport, shots: [source], shared: [], existingNodes: [], edges: [] });
+    const { x, y } = group.position;
+    const right = { ...node(T.textAnnotation, 'right'), width: 5000, height: 700, position: { x: x + group.width! + 64, y } };
+    const bottom = { ...node(T.textAnnotation, 'bottom'), width: 5000, height: 5000, position: { x, y: y + 800 } };
+    const { getState } = useCanvasStore;
+    getState().setCanvasData([group, editor, right, bottom], []);
+    for (let run = 0; run < 2; run++) {
+      const state = getState();
+      createVideoOutputNode({
+        sourceNodeId: editor.id, data: { aspectRatio: '9:16' },
+        existingNodes: state.nodes, existingEdges: state.edges,
+        addNodeBatch: state.addNodeBatch, addEdge: state.addEdge,
+      });
+    }
+    const { nodes } = getState();
+    const rerun = nodes[nodes.length - 1];
+    expect(rerun.parentId).toBe(group.id);
+    expect(rerun.extent).toBeUndefined();
+    expect(rerun.position.y + rerun.height!).toBe(-48);
+    expect(rerun.position.x).toBeGreaterThan(0);
+    expect(rerun.position.x + rerun.width!).toBeLessThan(group.width!);
+  });
+
   it('fits five four-image runs and videos in reverse order, keeping a rerun in shot three', () => {
     const shots = [1, 2, 3, 4, 5].map(i => ({ ...shot(i), image: node(T.imageEdit, 'image-' + i) }));
     shots.forEach(s => {

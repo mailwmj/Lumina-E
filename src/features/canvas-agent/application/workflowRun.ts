@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import i18n from '@/i18n';
-import { useProjectStore } from '@/stores/projectStore';
+import { flushAllPendingPersists, useProjectStore } from '@/stores/projectStore';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useManagedSessionStore } from '@/features/managed/managedSessionStore';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
@@ -14,27 +14,31 @@ import { resolveSeedanceVideoGraphInputs } from '@/features/canvas/application/s
 import { isVideoModel, resolveVideoPlan } from '@/features/canvas/application/videoGenerationPlan';
 import { generateVideo } from '@/features/canvas/application/videoGenerationRun';
 import { assertWorkflowModel } from './workflowModels';
+import { logger } from '@/lib/logger';
+import { readReceipt, writeReceipt, type ReceiptScope } from './workflowReceipts';
 import { selectWorkflowImage } from './workflowSelection';
 
 interface RunKey { projectId: string; requestId: string }
 interface RunRequest extends RunKey { baseRevision: string; nodeIds: string[] }
 
 // Only receipts survive a bridge remount. Never restore permission to submit from storage.
-const stepsSchema = z.array(z.object({
-  nodeId: z.string(),
+const stepsSchema = z.array(z.strictObject({
+  nodeId: z.uuid(),
   kind: z.enum(['image', 'video']),
-  dependency: z.string().optional(),
-  resultNodeIds: z.array(z.string()),
+  dependency: z.uuid().optional(),
+  resultNodeIds: z.array(z.uuid()).max(4),
   status: z.enum(['waiting', 'submitting', 'submitted', 'blocked', 'failed']),
-}));
+})).min(1).max(48);
 type Step = z.infer<typeof stepsSchema>[number];
 
-function receiptKey(key: RunKey) {
+function receiptScope(key: RunKey): ReceiptScope {
   if (!key.requestId || !key.projectId || useProjectStore.getState().getCurrentProject()?.id !== key.projectId) {
     throw new Error('project_changed');
   }
-  const userId = useManagedSessionStore.getState().session?.account.user_id;
-  return 'lumina.workflow.v1.' + JSON.stringify([userId, key.projectId, key.requestId]);
+  const { session, status } = useManagedSessionStore.getState();
+  const userId = session?.account.user_id;
+  if (!userId || status !== 'authenticated') throw new Error('workflow_account_required');
+  return { userId, projectId: key.projectId, requestId: key.requestId };
 }
 
 function resultState(node: CanvasNode | undefined) {
@@ -48,6 +52,7 @@ function resultState(node: CanvasNode | undefined) {
 function stepState(step: Step, states: string[], active: boolean) {
   if (step.status === 'blocked' || step.status === 'failed') return step.status;
   if (!states.length) return active ? step.status : 'interrupted';
+  if (states.includes('missing') || states.includes('unknown')) return 'unknown';
   if (states.includes('attention_required')) return 'attention_required';
   if (states.includes('running')) return 'running';
   return states.every(state => state === 'succeeded') ? 'succeeded' : 'failed';
@@ -191,101 +196,185 @@ interface ActiveRun {
   steps: Step[];
 }
 
+function receiptView(scope: ReceiptScope, raw: string, active: boolean) {
+  if (receiptScope(scope).userId !== scope.userId) throw new Error('workflow_account_changed');
+  const nodes = new Map(useCanvasStore.getState().nodes.map(n => [n.id, n]));
+  let stored: Step[];
+  try {
+    stored = stepsSchema.parse(JSON.parse(raw));
+  } catch {
+    throw new Error('workflow_receipt_storage_failed');
+  }
+  const steps = stored.map(step => {
+    const results = step.resultNodeIds.map(nodeId => {
+      const node = nodes.get(nodeId);
+      const status = resultState(node);
+      // A crash between image submission and receiving the native job ID cannot be retried safely.
+      const uncertain = !active && step.status === 'submitted' && isExportImageNode(node)
+        && !node.data.imageUrl && !node.data.generationJobId && !node.data.generationError;
+      return { nodeId, status: uncertain ? 'unknown' : status };
+    });
+    return { ...step, results, status: stepState(step, results.map(result => result.status), active) };
+  });
+  const completed = steps.filter(step => step.status === 'succeeded').length;
+  return { projectId: scope.projectId, requestId: scope.requestId, completed, total: steps.length, steps };
+}
+
+function writeQueue(scope: ReceiptScope, controller: AbortController) {
+  let pending = Promise.resolve();
+  return (steps: Step[]) => {
+    // Capture each snapshot at enqueue time. Never let an older parallel write win.
+    const json = JSON.stringify(steps);
+    pending = pending.then(async () => {
+      if (!await writeReceipt(scope, json, false)) throw new Error('workflow_receipt_storage_failed');
+    }).catch(error => {
+      controller.abort();
+      throw error;
+    });
+    return pending;
+  };
+}
+
 export class WorkflowRuns {
   private readonly active = new Map<string, ActiveRun>();
+  private readonly pending = new Set<AbortController>();
 
   dispose() {
-    for (const run of this.active.values()) run.controller.abort();
+    for (const controller of this.pending) controller.abort();
   }
 
-  status(input: RunKey) {
-    const key = receiptKey(input);
-    const raw = sessionStorage.getItem(key);
-    if (!raw) throw new Error('workflow_request_not_found');
-    const nodes = new Map(useCanvasStore.getState().nodes.map(n => [n.id, n]));
-    const steps = stepsSchema.parse(JSON.parse(raw)).map(step => {
-      const results = step.resultNodeIds.map(nodeId => ({ nodeId, status: resultState(nodes.get(nodeId)) }));
-      return {
-        ...step, results,
-        status: stepState(step, results.map(result => result.status), this.active.has(key)),
-      };
+  async status(input: RunKey) {
+    const scope = receiptScope(input);
+    const raw = await readReceipt(scope);
+    if (raw === null) throw new Error('workflow_request_not_found');
+    return receiptView(scope, raw, this.active.has(JSON.stringify(scope)));
+  }
+
+  async start(input: RunRequest, assertRevision: () => void) {
+    const scope = receiptScope(input);
+    const key = JSON.stringify(scope);
+    const controller = new AbortController();
+    this.pending.add(controller);
+    const unsubscribe = useProjectStore.subscribe(state => {
+      if (state.getCurrentProject()?.id !== input.projectId) controller.abort();
     });
-    const completed = steps.filter(step => step.status === 'succeeded').length;
-    return { projectId: input.projectId, requestId: input.requestId, completed, total: steps.length, steps };
-  }
-
-  start(input: RunRequest) {
-    const key = receiptKey(input);
-    if (sessionStorage.getItem(key)) {
-      const receipt = this.status(input);
+    const unsubscribeSession = useManagedSessionStore.subscribe(state => {
+      if (state.session?.account.user_id !== scope.userId || state.status !== 'authenticated') controller.abort();
+    });
+    const timeout = setTimeout(() => controller.abort(), 30 * 60 * 1000);
+    const release = () => {
+      clearTimeout(timeout);
+      unsubscribe();
+      unsubscribeSession();
+      this.pending.delete(controller);
+      if (this.active.get(key)?.controller === controller) this.active.delete(key);
+    };
+    const replay = (raw: string | null) => {
+      if (raw === null) throw new Error('workflow_receipt_storage_failed');
+      const receipt = receiptView(scope, raw, this.active.has(key));
       if (JSON.stringify(receipt.steps.map(s => s.nodeId)) !== JSON.stringify(input.nodeIds)) {
         throw new Error('workflow_request_conflict');
       }
       return receipt;
+    };
+    const assertAuthorized = () => {
+      if (controller.signal.aborted || receiptScope(input).userId !== scope.userId) throw new Error('workflow_changed');
+      assertRevision();
+    };
+    let dispatched = false;
+    try {
+      const saved = await readReceipt(scope);
+      if (saved !== null) return replay(saved);
+      assertAuthorized();
+      if (this.active.has(key)) throw new Error('workflow_request_conflict');
+      const ids = new Set(input.nodeIds);
+      if (ids.size !== input.nodeIds.length || !ids.size) throw new Error('invalid_workflow_nodes');
+      for (const run of this.active.values()) {
+        if (run.steps.some(step => ids.has(step.nodeId))) throw new Error('workflow_already_running');
+      }
+      const steps = stepsSchema.parse(input.nodeIds.map(id => preflight(id, input.nodeIds)));
+      const guards = steps.map(step => pinWorkflowInputs(step.nodeId, controller.signal, step.dependency));
+      const run = { controller, steps };
+      this.active.set(key, run);
+      // Only the atomic insert winner may submit. A read, insert or update failure never becomes permission.
+      if (!await writeReceipt(scope, JSON.stringify(steps), true)) return replay(await readReceipt(scope));
+      assertAuthorized();
+      guards.forEach(guard => guard.assertCurrent());
+      const tasks = this.dispatch(scope, run, guards);
+      dispatched = true;
+      void Promise.allSettled(tasks).then(results => {
+        release();
+        if (results.some(result => result.status === 'rejected')) {
+          logger.error('[Workflow] Failed to persist execution state');
+        }
+      });
+      return receiptView(scope, JSON.stringify(steps), true);
+    } finally {
+      if (!dispatched) release();
     }
-    const ids = new Set(input.nodeIds);
-    if (ids.size !== input.nodeIds.length || !ids.size) throw new Error('invalid_workflow_nodes');
-    for (const run of this.active.values()) {
-      if (run.steps.some(step => ids.has(step.nodeId))) throw new Error('workflow_already_running');
-    }
+  }
 
-    const steps = input.nodeIds.map(id => preflight(id, input.nodeIds));
-    const persist = () => sessionStorage.setItem(key, JSON.stringify(steps));
-    persist(); // Reserve the idempotency key synchronously before any paid action.
-    const controller = new AbortController();
-    this.active.set(key, { controller, steps });
-    const unsubscribe = useProjectStore.subscribe(state => {
-      if (state.getCurrentProject()?.id !== input.projectId) controller.abort();
-    });
-    const unsubscribeSession = useManagedSessionStore.subscribe((next, previous) => {
-      if (next.session?.account.user_id !== previous.session?.account.user_id) controller.abort();
-    });
-    const timeout = setTimeout(() => controller.abort(), 30 * 60 * 1000);
-    const tasks = new Map<string, Promise<void>>();
+  private dispatch(scope: ReceiptScope, { controller, steps }: ActiveRun,
+    guards: ReturnType<typeof pinWorkflowInputs>[]) {
+    const persist = writeQueue(scope, controller);
+    const tasks = new Map<string, Promise<boolean>>();
     const batches = new Map<string, string>();
     const submit = async (step: Step) => {
-      const guard = pinWorkflowInputs(step.nodeId, controller.signal, step.dependency);
-      const { assertCurrent } = guard;
-      const created = (ids: readonly string[]) => {
+      const guard = guards[steps.indexOf(step)];
+      const assertCurrent = () => {
+        guard.assertCurrent();
+        const { nodes, edges } = useCanvasStore.getState();
+        if (step.resultNodeIds.some(id => !nodes.some(n => n.id === id)
+          || !edges.some(e => e.source === step.nodeId && e.target === id))) {
+          throw new Error('workflow_result_removed');
+        }
+      };
+      const created = async (ids: readonly string[]) => {
+        if (!ids.length) throw new Error('workflow_result_missing');
         const batch = useCanvasStore.getState().nodes.find(n => n.id === ids[0])?.data.generationBatchId;
         if (typeof batch === 'string') batches.set(step.nodeId, batch);
         step.resultNodeIds = [...ids];
         step.status = 'submitted';
-        persist();
+        await persist(steps);
+        assertCurrent();
       };
       try {
         if (step.dependency) {
-          await tasks.get(step.dependency);
+          const submitted = await tasks.get(step.dependency);
           const source = steps.find(s => s.nodeId === step.dependency);
           const batch = batches.get(step.dependency);
-          if (!source || source.status !== 'submitted' || !batch) throw new Error('workflow_dependency_blocked');
+          if (!submitted || !source || !batch) throw new Error('workflow_dependency_blocked');
           await guard.selectWhenReady(source.resultNodeIds, batch);
         }
         assertCurrent();
         step.status = 'submitting';
-        persist();
+        await persist(steps);
+        assertCurrent();
         if (step.kind === 'image') {
-          await runImageGenerationNode(step.nodeId, { assertCurrent, onResultNodesCreated: created });
-        } else {
-          const { request, modelName } = videoPlan(step.nodeId);
-          await generateVideo(step.nodeId, request, modelName, i18n.t, {
-            assertCurrent, onResultCreated: id => created([id]),
-          });
+          const result = await runImageGenerationNode(step.nodeId, { assertCurrent, reserveResultNodes: created });
+          if (result.submissions.some(item => item.status === 'submitted')) {
+            // Save the native job IDs so reopening the project resumes polling, never submission.
+            if (receiptScope(scope).userId !== scope.userId) return false;
+            const canvas = useCanvasStore.getState();
+            useProjectStore.getState().saveCurrentProject(canvas.nodes, canvas.edges, canvas.currentViewport, canvas.history);
+            if (!await flushAllPendingPersists()) return false;
+          }
+          return result.submissions.length > 0 && result.submissions.every(item => item.status === 'submitted');
         }
+        const { request, modelName } = videoPlan(step.nodeId);
+        await generateVideo(step.nodeId, request, modelName, i18n.t, {
+          assertCurrent, onResultCreated: id => created([id]),
+        });
+        return true;
       } catch {
         // Provider diagnostics stay on the native result node, never expose paths to the client.
         step.status = guard.isStale() || step.status === 'waiting' ? 'blocked' : 'failed';
-        persist();
+        await persist(steps);
+        return false;
       }
     };
     for (const step of steps) if (step.kind === 'image') tasks.set(step.nodeId, submit(step));
     for (const step of steps) if (step.kind === 'video') tasks.set(step.nodeId, submit(step));
-    void Promise.allSettled(tasks.values()).then(() => {
-      clearTimeout(timeout);
-      unsubscribe();
-      unsubscribeSession();
-      this.active.delete(key);
-    });
-    return this.status(input);
+    return tasks.values();
   }
 }

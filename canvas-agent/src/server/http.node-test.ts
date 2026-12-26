@@ -149,6 +149,20 @@ test('serves an authenticated live canvas and stale proposal lifecycle over loop
     const interrupted = await inFlight as { status: string; error: string };
     assert.equal(interrupted.status, 'stale');
     assert.equal(interrupted.error, 'project_changed');
+
+    // A fresh WebView session can open the same project under a different account.
+    const second = await fetch(baseUrl + '/events?clientId=client-2', {
+      headers: { Authorization: 'Bearer ' + TOKEN }, signal: eventsController.signal,
+    });
+    assert.equal(second.status, 200);
+    await post(baseUrl, '/canvas/state?clientId=client-2', snapshot('revision-1'));
+    const oldAction = await fetch(baseUrl + '/api/tools', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'canvas_get_action_status', input: { actionId: actionEvent.actionId } }),
+    });
+    assert.equal(oldAction.status, 400);
+    assert.equal((await oldAction.json() as { result?: unknown }).result, undefined);
   } finally {
     eventsController.abort();
     server.closeAllConnections();
