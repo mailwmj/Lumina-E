@@ -132,6 +132,43 @@ describe('managed video canvas', () => {
     expect(resolveVideoPlan(model, data(), '@图片2', media, false, i18n.t).error).toContain('素材编号');
   });
 
+  it('keeps mixed local references in order when two relay providers share the catalog', async () => {
+    const mixed: VideoModel = {
+      public_model_id: 'mixed-video', display_name: '多尺寸视频', capability: 'video', sort_order: 2,
+      options: {
+        modes: ['text', 'reference'], aspect_ratios: ['16:9'], default_aspect_ratio: '16:9',
+        resolutions: ['720p', '1080p', '2160p'], default_resolution: '720p',
+        durations: Array.from({ length: 26 }, (_, i) => i + 5), default_duration: 5,
+        max_images: 30, min_images: 0, max_videos: 10, max_audios: 10, max_total: 50,
+        reference_landscape_only: false, billing_unit: 'second', sale_prices: { '720p': 2700 },
+      },
+    };
+    useManagedCatalogStore.getState().setModels([model, mixed]);
+    const previous = source;
+    source = canvas().addNode(types.autoVideo, origin, { model: mixed.public_model_id, prompt: '@图片2 @视频1 @音频1' });
+    const inputs = [
+      canvas().addNode(types.upload, origin, { imageUrl: '/first.png' }),
+      canvas().addNode(types.videoUpload, origin, { videoUrl: 'asset://localhost/ref%20one.mp4' }),
+      canvas().addNode(types.audioUpload, origin, { audioUrl: '/tone.mp3' }),
+      canvas().addNode(types.upload, origin, { imageUrl: '/second.png' }),
+    ];
+    for (const id of inputs) expect(canvas().addEdge(id, source)).toBeTruthy();
+    await act(async () => root.render(<Harness />));
+    expect(container.textContent).toContain('多尺寸视频');
+    const media = resolveSeedanceVideoGraphInputs(source, canvas().nodes, canvas().edges);
+    const plan = resolveVideoPlan(mixed, data(), data().prompt, media, false, i18n.t);
+    expect(plan.error).toBeNull();
+    expect(plan.request).toEqual({
+      public_model_id: 'mixed-video', prompt: '@图片2 @视频1 @音频1',
+      images: ['/first.png', '/second.png'], videos: ['/ref one.mp4'], audios: ['/tone.mp3'],
+      params: { mode: 'reference', resolution: '720p', aspect_ratio: '16:9', seconds: 5 },
+    });
+    expect(plan.estimatedSale).toBe(1.35);
+    expect(canvas().nodes.find(node => node.id === previous)?.data).toMatchObject({
+      model: model.public_model_id, duration: 10, resolution: '1080p',
+    });
+  });
+
   it('retains frame order, fixed duration and per-video prices, including a missing price', () => {
     const fixed: VideoModel = { ...model, options: { ...model.options, billing_unit: 'video', durations: [0],
       default_duration: 0, modes: ['frames'], min_images: 1, reference_landscape_only: false } };
