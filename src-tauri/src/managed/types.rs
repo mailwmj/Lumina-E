@@ -235,7 +235,15 @@ pub enum ModelCapability {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ImagePrices {
+    pub generate: BTreeMap<String, u64>,
+    pub edit: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PublicImageModelOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_prices: Option<ImagePrices>,
     #[serde(default)]
     pub aspect_ratios: Vec<String>,
     #[serde(default)]
@@ -816,7 +824,8 @@ mod tests {
                 "aspect_ratios": ["1:1", "16:9"],
                 "resolutions": ["2K"],
                 "default_aspect_ratio": "1:1",
-                "default_resolution": "2K"
+                "default_resolution": "2K",
+                "image_prices": {"generate": {"*": 1500}, "edit": {"2K": 2400}}
             },
             "route": {
                 "revision": "rev-1",
@@ -836,6 +845,10 @@ mod tests {
             .into_public_and_route()
             .expect("split into public model and route");
 
+        assert_eq!(
+            serde_json::to_value(&public_model).unwrap()["options"]["image_prices"]["edit"]["2K"],
+            2400
+        );
         let public_session = PublicSession {
             account: PublicAccount {
                 user_id: "42".to_string(),

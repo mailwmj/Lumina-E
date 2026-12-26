@@ -1,3 +1,5 @@
+import { imageSale } from '@/features/managed/generationCredits';
+import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
   type KeyboardEvent,
@@ -164,6 +166,10 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
     [data.size, selectedModel]
   );
   const outputCount = data.outputCount ?? DEFAULT_IMAGE_OUTPUT_COUNT;
+  const sale = isGenerationSubmitting ? null : imageSale(
+    selectedModel.imagePrices, selectedResolution.value, workflowInputs.imageInputs.length, outputCount
+  );
+  const label = generationLabel(t, t('canvas.generate'), sale);
   const autoAspectRatioLabel = t('modelParams.autoAspectRatio');
 
   const aspectRatioOptions = useMemo<AspectRatioChoice[]>(
@@ -595,16 +601,20 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
             void handleGenerate();
           }}
           variant="primary"
-          className={`nodrag nowheel min-w-[88px] shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
+          className={`nodrag nowheel shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS} ${sale === null ? 'min-w-[88px]' : `min-w-14 ${CREDIT_BUTTON_CLASS}`}`}
           disabled={!hasConfiguredModel || isGenerationSubmitting || Boolean(referenceConstraintError)}
+          title={sale === null ? undefined : label}
+          aria-label={isGenerationSubmitting ? t('node.imageEdit.submitting') : label}
           aria-busy={isGenerationSubmitting}
         >
-          {isGenerationSubmitting ? (
-            <Loader2 className={`${NODE_CONTROL_ICON_CLASS} animate-spin`} strokeWidth={2.8} />
-          ) : (
-            <Sparkles className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
-          )}
-          {isGenerationSubmitting ? t('node.imageEdit.submitting') : t('canvas.generate')}
+          <GenerationPrice sale={sale}>
+            {isGenerationSubmitting ? (
+              <Loader2 className={`${NODE_CONTROL_ICON_CLASS} animate-spin`} strokeWidth={2.8} />
+            ) : (
+              <Sparkles className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
+            )}
+            {isGenerationSubmitting ? t('node.imageEdit.submitting') : t('canvas.generate')}
+          </GenerationPrice>
         </UiButton>
       </div>
 

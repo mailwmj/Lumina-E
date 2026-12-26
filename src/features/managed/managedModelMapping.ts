@@ -176,6 +176,7 @@ export function mapManagedModelToImageDefinition(model: PublicModel): ImageModel
   return {
     id: model.public_model_id,
     mediaType: 'image',
+    imagePrices: model.options?.image_prices,
     displayName: model.display_name,
     providerId: MANAGED_PROVIDER_ID,
     description: '',

@@ -1,4 +1,8 @@
 {
+  "credits": {
+    "estimate": "预计消耗 {{amount}} 积分",
+    "unknown": "积分暂时无法估算"
+  },
   "agent": {
     "toolbar": {
       "addToChat": "加入对话",
@@ -145,9 +149,6 @@
       "selected": "已选用参考图，查看视频节点",
       "dependency": "等本镜头的图片全部生成成功后，自动用第 1 张生成视频。",
       "pendingImage": "图片{{index}} 待生成",
-      "videoCost": "视频合计预计 ¥{{amount}}",
-      "unknownVideo": "视频费用暂时无法估算。",
-      "imageCost": "共 {{count}} 张图片，费用另计，暂时无法估算。",
       "run": "确认生成",
       "progress": "已完成 {{completed}} / {{total}} 步",
       "stale": "方案缺失或已变更，请让 Agent 重新核对后再确认。",
@@ -649,7 +650,6 @@
       "resolution": "分辨率",
       "size": "尺寸",
       "duration": "时长",
-      "estimate": "预计 ¥{{amount}}",
       "fixed": "固定",
       "mediaLimits": "最多 {{max_images}} 图 · {{max_videos}} 视频 · {{max_audios}} 音频，合计 ≤ {{max_total}} 份 / 35 MiB",
       "minimumImages": "请至少连接 {{count}} 张图片",
@@ -659,8 +659,8 @@
       "limits": "模型限制",
       "promptLimit": "提示词上限 {{max}} 字符",
       "shortLimit": "{{seconds}} 秒仅支持纯文字或最多 {{count}} 张图",
-      "perSecond": "¥{{amount}}/秒",
-      "perVideo": "¥{{amount}}/条",
+      "perSecond": "{{amount}} 积分/秒",
+      "perVideo": "{{amount}} 积分/条",
       "adaptive": "自适应",
       "referenceWarning": "参考视频可能另计费",
       "audioLabel": "音频",

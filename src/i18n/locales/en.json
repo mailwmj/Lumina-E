@@ -1,4 +1,8 @@
 {
+  "credits": {
+    "estimate": "Estimated cost {{amount}} credits",
+    "unknown": "Credit estimate unavailable"
+  },
   "agent": {
     "toolbar": {
       "addToChat": "Add to chat",
@@ -153,10 +157,6 @@
       "selected": "Reference selected. View video node",
       "dependency": "When all images in this shot are ready, the first one will be used to generate the video.",
       "pendingImage": "Image {{index}} pending",
-      "videoCost": "Estimated video total ¥{{amount}}",
-      "unknownVideo": "Video cost estimate unavailable.",
-      "imageCost_one": "{{count}} image billed separately. Estimate unavailable.",
-      "imageCost_other": "{{count}} images billed separately. Estimate unavailable.",
       "run": "Confirm generation",
       "progress": "{{completed}} / {{total}} steps complete",
       "stale": "The plan has changed or is missing. Ask the agent for a fresh review before approving.",
@@ -660,7 +660,6 @@
       "resolution": "Resolution",
       "size": "Size",
       "duration": "Duration",
-      "estimate": "Est. ¥{{amount}}",
       "fixed": "Fixed",
       "mediaLimits": "Up to {{max_images}} images · {{max_videos}} videos · {{max_audios}} audio, {{max_total}} total / 35 MiB",
       "minimumImages": "Connect at least {{count}} images",
@@ -670,8 +669,8 @@
       "limits": "Limits",
       "promptLimit": "Prompt limit {{max}} characters",
       "shortLimit": "{{seconds}}s allows only text or up to {{count}} images",
-      "perSecond": "¥{{amount}}/s",
-      "perVideo": "¥{{amount}}/video",
+      "perSecond": "{{amount}} credits/s",
+      "perVideo": "{{amount}} credits/video",
       "adaptive": "Adaptive",
       "referenceWarning": "Reference video may cost extra",
       "audioLabel": "Audio",

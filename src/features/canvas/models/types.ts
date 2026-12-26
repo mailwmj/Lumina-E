@@ -1,3 +1,5 @@
+import type { ImagePrices } from '@/commands/managed';
+
 export type MediaModelType = 'image' | 'video' | 'audio';
 
 export const TEXT_REASONING_EFFORTS = [
@@ -48,6 +50,7 @@ export interface ExtraParamDefinition {
 }
 
 export interface ImageModelDefinition {
+  imagePrices?: ImagePrices;
   id: string;
   mediaType: 'image';
   displayName: string;

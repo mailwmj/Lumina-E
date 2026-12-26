@@ -153,13 +153,28 @@ describe('workflow cards in the creative assistant', () => {
     const [shot] = (await build()).shots;
     const chat = await open([await proposal([shot.image!.nodeId, shot.video!.nodeId])]);
     await settle();
-    for (const text of ['冬日的暖光', '缓缓推近', 'Studio image', 'Studio film', '720p', '5 秒', '¥1.35', '费用另计', '第 1 张']) {
+    for (const text of ['冬日的暖光', '缓缓推近', 'Studio image', 'Studio film', '720p', '5 秒', '预计消耗 13.5 积分', '积分暂时无法估算', '第 1 张']) {
       expect(container.textContent).toContain(text);
     }
     expect(container.querySelector('button[aria-label^="图片1"]')).toBeNull();
     expect(button('确认生成').disabled).toBe(false);
     await click(button('确认生成'));
     expect(chat.messages[0].parts[0]).toMatchObject({ state: 'approval-responded', approval: { approved: true } });
+  });
+
+  it('shows the full image and video quote inside the approval button and prices standalone images', async () => {
+    const catalog = useManagedCatalogStore.getState();
+    catalog.setModels(catalog.models.map(model => model.capability === 'image' ? {
+      ...model, options: { resolutions: ['2K'], aspect_ratios: ['3:4'], image_prices: { generate: { '*': 1500 }, edit: {} } },
+    } : model));
+    const [shot] = (await build()).shots;
+    await open([{
+      type: 'tool-generate_image', toolCallId: 'still', state: 'approval-requested',
+      approval: { id: 'standalone' }, input: { prompt: 'Sunlight' },
+    }, await proposal([shot.image!.nodeId, shot.video!.nodeId])]);
+    await settle();
+    expect(button('1.5').title).toBe('生成 · 预计消耗 1.5 积分');
+    expect(button('16.5').title).toBe('确认生成 · 预计消耗 16.5 积分');
   });
 
   it('labels an ungenerated input in its exact ordered reference slot', async () => {

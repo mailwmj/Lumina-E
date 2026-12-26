@@ -81,7 +81,10 @@ export interface PublicVideoOptions {
   sale_prices: Record<string, number>;
 }
 
+export type ImagePrices = Record<'generate' | 'edit', Record<string, number>>;
+
 export interface PublicImageModelOptions {
+  image_prices?: ImagePrices;
   aspect_ratios: string[];
   resolutions: string[];
   default_aspect_ratio?: string | null;
@@ -115,7 +118,7 @@ export interface PublicModel3dOptions {
 type NoImageOptions = Partial<Record<keyof PublicImageModelOptions, never>>;
 
 export type PublicModelOptions =
-  | (PublicVideoOptions & Partial<Record<'supports_transparent_background', never>>)
+  | (PublicVideoOptions & Partial<Record<'supports_transparent_background' | 'image_prices', never>>)
   | PublicImageModelOptions
   | (PublicModel3dOptions & NoImageOptions)
   | (Record<string, never> & NoImageOptions);

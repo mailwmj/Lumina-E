@@ -1,3 +1,5 @@
+import { credits } from '@/features/managed/generationCredits';
+import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
   memo,
@@ -129,7 +131,8 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const selectedDuration = plan?.request.params.seconds;
   const aspectRatio = plan?.request.params.aspect_ratio;
   const generationDisabledReason = plan ? plan.error : t('node.videoGen.validation.video_model_required');
-  const estimate = plan?.estimatedSale;
+  const estimate = plan?.estimatedSale ?? null;
+  const label = generationLabel(t, t('node.videoGen.generateVideo'), estimate);
 
   // The generated image is a visual reservation only. Never submit a placeholder URL.
   const pendingImage = data.workflowImageNodeId && !media.some(input =>
@@ -465,10 +468,9 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
               {plan?.referenceCostWarning && <span className="mr-2 text-amber-500">{t('node.videoGen.referenceWarning')}</span>}
               {plan?.unitSale != null && (
                 <span className="mr-2 text-text-muted">
-                  {t(options?.billing_unit === 'second' ? 'node.videoGen.perSecond' : 'node.videoGen.perVideo', { amount: plan.unitSale })}
+                  {t(options?.billing_unit === 'second' ? 'node.videoGen.perSecond' : 'node.videoGen.perVideo', { amount: credits(plan.unitSale) })}
                 </span>
               )}
-              {t('node.videoGen.estimate', { amount: estimate })}
             </span>
           )}
         </div>
@@ -627,12 +629,15 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
             void handleGenerate();
           }}
           variant="primary"
-          className={`nodrag nowheel shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
+          className={`nodrag nowheel shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS} ${estimate === null ? '' : `min-w-14 ${CREDIT_BUTTON_CLASS}`}`}
           disabled={submitting || !!generationDisabledReason}
-          title={generationDisabledReason ?? undefined}
+          aria-label={label}
+          title={generationDisabledReason ?? label}
         >
-          <Video className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
-          {t('node.videoGen.generateVideo')}
+          <GenerationPrice sale={estimate}>
+            <Video className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
+            {t('node.videoGen.generateVideo')}
+          </GenerationPrice>
         </UiButton>
       </div>
 

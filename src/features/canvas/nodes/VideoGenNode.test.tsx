@@ -76,7 +76,7 @@ describe('managed video canvas', () => {
   it('blocks a pending workflow candidate instead of charging for text-only video', async () => {
     canvas().updateNodeData(source, { prompt: '视频', workflowImageNodeId: 'pending' });
     await act(async () => root.render(<Harness />));
-    const generate = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('生成视频'));
+    const generate = Array.from(container.querySelectorAll('button')).find(b => b.getAttribute('aria-label')?.startsWith('生成视频'));
     expect(generate?.disabled).toBe(true);
     expect(container.textContent).toContain('请先选用');
     expect(container.querySelector('[role=alert]')).toBeNull();
@@ -101,10 +101,16 @@ describe('managed video canvas', () => {
     canvas().updateNodeData(source, { prompt: '风吹过树林' });
     await act(async () => root.render(<Harness />));
     expect(container.textContent).toContain('专业视频');
-    expect(container.textContent).toContain('预计 ¥2.5');
+    const price = container.querySelector('button[title="生成视频 · 预计消耗 25 积分"]');
+    expect(price?.textContent).toBe('25');
+    expect(price?.querySelector('svg')).toBeTruthy();
     expect(data()).toMatchObject({ model: 'studio-video', resolution: '1080p', duration: 10, aspectRatio: '9:16' });
-    const generate = () => Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('生成视频'));
+    const generate = () => Array.from(container.querySelectorAll('button')).find(b => b.getAttribute('aria-label')?.startsWith('生成视频'));
     expect(generate()?.disabled).toBe(false);
+    await act(async () => canvas().updateNodeData(source, { duration: 5 }));
+    expect(generate()?.textContent).toBe('12.5');
+    await act(async () => canvas().updateNodeData(source, { resolution: '720p' }));
+    expect(generate()?.textContent).toBe('生成视频');
     await act(async () => useManagedCatalogStore.getState().clear());
     expect(generate()?.disabled).toBe(true);
     expect(container.textContent).toContain('受支持的视频模型');
@@ -257,7 +263,9 @@ describe('published video constraints', () => {
     canvas().addEdge(canvas().addNode(types.videoUpload, origin, { videoUrl: '/example.mp4' }), source);
     await act(async () => root.render(<Harness />));
     expect(container.textContent).toContain('自适应');
-    expect(container.textContent).toContain('¥0.25/秒');
+    expect(container.textContent).toContain('2.5 积分/秒');
+    expect(container.textContent).not.toContain('¥');
+    expect(container.querySelector('button[title="生成视频 · 预计消耗 25 积分"]')).toBeTruthy();
     expect(container.textContent).toContain('参考视频可能另计费');
   });
 });
