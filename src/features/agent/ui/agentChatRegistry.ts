@@ -1,9 +1,11 @@
+import type { WorkflowRuns } from '@/features/canvas-agent/application/workflowRun';
 import { Chat } from '@ai-sdk/react';
 
 import {
   AgentChatTransport,
   shouldResumeAfterToolOutput,
 } from '@/features/agent/application/agentChatTransport';
+import { recoverInterruptedApproval } from '@/features/agent/application/workflowChat';
 import { persistThreadMessages } from '@/features/agent/application/agentThreadActions';
 import { loadAgentThreadMessages } from '@/features/agent/application/agentThreadService';
 import type { CanvasAgentUIMessage } from '@/features/agent/application/canvasAgent';
@@ -29,17 +31,11 @@ function isBusy(chat: AgentChat): boolean {
   return chat.status === 'submitted' || chat.status === 'streaming';
 }
 
-function createChat(threadId: string, messages: CanvasAgentUIMessage[]): AgentChat {
+function createChat(threadId: string, messages: CanvasAgentUIMessage[], projectId: string, runs: WorkflowRuns | undefined): AgentChat {
   const chat: AgentChat = new Chat<CanvasAgentUIMessage>({
     id: threadId,
-    // A restored approval without a result has no active run to finish it.
-    messages: messages.map((message) => ({
-      ...message,
-      parts: message.parts.map((part) => part.type === 'tool-generate_image' && part.state === 'approval-responded' && part.approval.approved
-        ? { ...part, approval: { id: part.approval.id, approved: false } }
-        : part),
-    })),
-    transport: new AgentChatTransport(() => threadModels(threadId)),
+    messages: messages.map((message) => ({ ...message, parts: message.parts.map(recoverInterruptedApproval) })),
+    transport: new AgentChatTransport(() => threadModels(threadId), { workspace: runs && { projectId, runs } }),
     sendAutomaticallyWhen: shouldResumeAfterToolOutput,
   });
   detachers.set(threadId, observeAgentChat(chat, {
@@ -67,7 +63,7 @@ export function getLoadedAgentChat(threadId: string): AgentChat | undefined {
 }
 
 /** Loads the thread's transcript once (saved threads only) and returns its Chat. */
-export function ensureAgentChat(projectId: string, threadId: string): Promise<AgentChat> {
+export function ensureAgentChat(projectId: string, threadId: string, runs?: WorkflowRuns): Promise<AgentChat> {
   const existing = chats.get(threadId);
   if (existing) return Promise.resolve(existing);
   const pending = pendingLoads.get(threadId);
@@ -77,7 +73,7 @@ export function ensureAgentChat(projectId: string, threadId: string): Promise<Ag
   const load = (unsaved
     ? Promise.resolve<CanvasAgentUIMessage[]>([])
     : loadAgentThreadMessages<CanvasAgentUIMessage>(projectId, threadId))
-    .then((messages) => chats.get(threadId) ?? createChat(threadId, messages))
+    .then((messages) => chats.get(threadId) ?? createChat(threadId, messages, projectId, runs))
     .finally(() => pendingLoads.delete(threadId));
   pendingLoads.set(threadId, load);
   return load;

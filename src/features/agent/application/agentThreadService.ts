@@ -1,4 +1,5 @@
 import type { UIMessage } from 'ai';
+import { agentNodeSources } from './referenceContext';
 
 import {
   agentThreadRepository,
@@ -34,18 +35,14 @@ export function deriveThreadTitle(messages: readonly UIMessage[]): string {
   return text.length > THREAD_TITLE_LENGTH ? `${text.slice(0, THREAD_TITLE_LENGTH)}…` : text;
 }
 
-/** Nodes created by generate_image, attributed to the assistant message that made them. */
+/** Canvas nodes, attributed to the assistant message that made them. */
 export function collectNodeOrigins(
   projectId: string,
   threadId: string,
   messages: readonly UIMessage[],
 ): AgentNodeOriginRecord[] {
-  return messages.flatMap((message) => message.parts.flatMap((part) => {
-    const toolPart = part as { type: string; state?: string; output?: unknown };
-    if (toolPart.type !== 'tool-generate_image' || toolPart.state !== 'output-available') return [];
-    const output = toolPart.output as { sourceNodeIds?: string[]; results?: Array<{ nodeId: string }> };
-    return [...(output.sourceNodeIds ?? []), ...(output.results ?? []).map((result) => result.nodeId)]
-      .map((nodeId) => ({ nodeId, projectId, threadId, messageId: message.id }));
+  return Array.from(agentNodeSources(messages), ([nodeId, message]) => ({
+    nodeId, projectId, threadId, messageId: message.id,
   }));
 }
 

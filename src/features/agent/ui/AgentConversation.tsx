@@ -81,9 +81,21 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
   const vision = selectedTextModel?.supportsVision;
   const chatAvailable = !!selectedTextModel?.supportsTools;
   const lastMessage = messages[messages.length - 1];
+  const latestWorkflowCalls = useMemo(() => {
+    const latest = new Map<string, string>();
+    for (const { parts } of messages) {
+      for (const part of parts) {
+        if ((part.type === 'tool-run_workflow' || part.type === 'tool-workflow_status') && part.state === 'output-available') {
+          latest.set(part.output.requestId, part.toolCallId);
+        }
+      }
+    }
+    return latest;
+  }, [messages]);
   const busy = status === 'submitted' || status === 'streaming';
   const { locate, revealGroup } = useAgentCanvasCamera(thread.id, busy, messages);
-  const { proposal, pending, awaitingAnswer, needsTarget, newMessage, canReviseWithImages } = resolveReview(busy ? undefined : lastMessage, target);
+  const { proposal, pending, awaitingAnswer, needsTarget, newMessage, canReviseWithImages, workflowConflict }
+    = resolveReview(busy ? undefined : lastMessage, target);
   const waitingForImages = busy && lastMessage?.parts.some(waitingForImageResult);
   const focus = () => textArea.current?.focus({ preventScroll: true });
   const chooseReview = (approvalId: string | null) => {
@@ -184,7 +196,7 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
   const notice = failure
     ?? (!chatAvailable ? t('agent.panel.modelRequired') : vision === false ? t('agent.models.visionUnsupported') : null);
   const review = {
-    imageModel, resolution, canRespond: chatAvailable && !preparing,
+    imageModel, resolution, canRespond: chatAvailable && !preparing && !workflowConflict,
     editingId: draftStarted && proposal ? proposal.approval.id : null, onEdit: chooseReview,
   };
 
@@ -224,7 +236,10 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
                       interactive={!busy && message === lastMessage}
                       requestedImageCount={message === lastMessage ? requestedImageCount : null}
                       remainingImages={Math.max(0, limit - used)}
-                      onApproval={(response) => void addToolApprovalResponse(response)}
+                      latestWorkflowCalls={latestWorkflowCalls}
+                      onApproval={(response) => {
+                        if (!response.approved || !workflowConflict) void addToolApprovalResponse(response);
+                      }}
                       onAnswer={(toolCallId, output) => void addToolOutput({ tool: 'ask_user', toolCallId, output })}
                       review={review}
                       revisedCallId={messages[index + 1]?.metadata?.revisionOf}
@@ -264,11 +279,13 @@ export function AgentConversation({ chat, thread }: { chat: Chat<CanvasAgentUIMe
         </div>
       )}
       {waitingForImages && <p role="status" className="px-4 pb-1 text-xs text-text-muted">{t('agent.activity.wait')}</p>}
+      {workflowConflict && <p role="status" className="px-4 pb-1 text-xs leading-5 text-text-muted">{t('agent.workflow.multiple')}</p>}
       {!!pending.length && !awaitingAnswer && (
         <div className="flex items-center gap-1.5 px-4 py-1.5 text-xs text-text-muted">
           <Pencil className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate">
-            {proposal ? t('agent.confirm.editing', { title: proposal.input.plan?.title ?? proposal.input.prompt })
+            {proposal ? t('agent.confirm.editing', { title: proposal.type === 'tool-run_workflow'
+              ? t('agent.workflow.title') : proposal.input.plan?.title ?? proposal.input.prompt })
               : t(needsTarget ? 'agent.confirm.chooseTarget' : 'agent.confirm.newNotice')}
           </span>
           <button type="button" className="shrink-0 font-medium text-foreground hover:underline"

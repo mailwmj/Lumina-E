@@ -303,6 +303,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copiedSnapshotRef = useRef<ClipboardSnapshot | null>(null);
   const pasteIterationRef = useRef(0);
+  const pastePointerRef = useRef<{ x: number; y: number } | null>(null);
   const pasteImageHandledRef = useRef(false);
   const imageClipboardSession = useRef(new CanvasImageClipboardSession());
   const nodeContextMenuSequenceRef = useRef(0);
@@ -905,7 +906,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     cancelPendingViewportPersist();
   }, [cancelPendingViewportPersist, setInteractionKind]);
 
-  const handleCanvasPointerDownCapture = useCallback(() => {
+  const handleCanvasPointerDownCapture = useCallback((event: ReactMouseEvent) => {
+    pastePointerRef.current = { x: event.clientX, y: event.clientY };
     latestZoomFocusPointRef.current = null;
   }, []);
 
@@ -1180,11 +1182,20 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     const snapshot = selectCanvasDuplicationSource(nodeIds, state.nodes, state.edges);
     if (!snapshot.nodes.length) return false;
 
-    imageClipboardSession.current.clear();
+    imageClipboardSession.current.claimNodes();
     copiedSnapshotRef.current = cloneCanvasDuplicationSnapshot(snapshot);
     setHasCopiedNodes(true);
     return true;
   }, []);
+
+  const pastePorts = useMemo(() => ({
+    imageHandled: pasteImageHandledRef,
+    hasCopiedNodes: () => Boolean(copiedSnapshotRef.current?.nodes.length),
+    pasteNodes: () => {
+      const source = copiedSnapshotRef.current;
+      if (source) duplicateNodesRef.current?.(source.nodes.map((node) => node.id), { source });
+    },
+  }), []);
 
   const deleteNodeIds = useCallback((nodeIds: string[]) => {
     const uniqueNodeIds = Array.from(new Set(nodeIds));
@@ -1199,30 +1210,6 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     }
     scheduleCanvasPersist(0);
   }, [deleteNode, deleteNodes, scheduleCanvasPersist]);
-
-  useEffect(() => {
-    const handlePaste = (event: ClipboardEvent) => handleCanvasImagePaste(event, imageClipboardSession.current, {
-      selectedUploadNodeId, imageHandled: pasteImageHandledRef,
-      hasCopiedNodes: () => Boolean(copiedSnapshotRef.current?.nodes.length),
-      pasteNodes: () => {
-        const source = copiedSnapshotRef.current;
-        if (source) void duplicateNodesRef.current?.(source.nodes.map((node) => node.id), { source });
-      },
-      pasteImage: (file) => canvasEventBus.publish('upload-node/paste-image', { nodeId: selectedUploadNodeId!, file }),
-    });
-
-    const clearImageOwnership = () => imageClipboardSession.current.clear();
-    window.addEventListener('blur', clearImageOwnership);
-    document.addEventListener('copy', clearImageOwnership);
-    document.addEventListener('cut', clearImageOwnership);
-    document.addEventListener('paste', handlePaste);
-    return () => {
-      document.removeEventListener('paste', handlePaste);
-      window.removeEventListener('blur', clearImageOwnership);
-      document.removeEventListener('copy', clearImageOwnership);
-      document.removeEventListener('cut', clearImageOwnership);
-    };
-  }, [selectedUploadNodeId]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1259,14 +1246,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       }
 
       if (isPaste) {
-        handleCanvasPasteShortcut(event, {
-          selectedUploadNodeId, imageHandled: pasteImageHandledRef,
-          hasCopiedNodes: () => Boolean(copiedSnapshotRef.current?.nodes.length),
-          pasteNodes: () => {
-            const source = copiedSnapshotRef.current;
-            if (source) void duplicateNodesRef.current?.(source.nodes.map((node) => node.id), { source });
-          },
-        });
+        handleCanvasPasteShortcut(event, pastePorts);
         return;
       }
 
@@ -1316,12 +1296,12 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     selectedNodeId,
     selectedNodeIds,
     copyNodesToClipboard,
+    pastePorts,
     deleteNodeIds,
     groupNodes,
     undo,
     redo,
     scheduleCanvasPersist,
-    selectedUploadNodeId,
   ]);
 
   const openNodeMenuAtClientPosition = useCallback((clientX: number, clientY: number, origin: 'pointer' | 'firstNode') => {
@@ -1359,6 +1339,35 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       void showErrorDialog(formatCanvasMediaImportFailures(t, failures), t('common.error'));
     }
   }, [addNodeBatch, fitFirstNodes, getCurrentProject, scheduleCanvasPersist, t, useUploadFilenameAsNodeTitle]);
+
+  useEffect(() => {
+    const handlePaste = (event: ClipboardEvent) => handleCanvasImagePaste(event, imageClipboardSession.current, {
+      ...pastePorts,
+      pasteImage: (file) => {
+        if (selectedUploadNodeId) {
+          canvasEventBus.publish('upload-node/paste-image', { nodeId: selectedUploadNodeId, file });
+          return;
+        }
+        const rect = wrapperRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const point = pastePointerRef.current ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        const position = reactFlowInstance.screenToFlowPosition(point, { snapToGrid: snapToGridEnabled });
+        void addCanvasMedia([file], position);
+      },
+    });
+
+    const clearImageOwnership = () => imageClipboardSession.current.clear();
+    window.addEventListener('blur', clearImageOwnership);
+    document.addEventListener('copy', clearImageOwnership);
+    document.addEventListener('cut', clearImageOwnership);
+    document.addEventListener('paste', handlePaste);
+    return () => {
+      document.removeEventListener('paste', handlePaste);
+      window.removeEventListener('blur', clearImageOwnership);
+      document.removeEventListener('copy', clearImageOwnership);
+      document.removeEventListener('cut', clearImageOwnership);
+    };
+  }, [addCanvasMedia, pastePorts, reactFlowInstance, selectedUploadNodeId, snapToGridEnabled]);
 
   const importCanvasMedia = useCallback(async (position: { x: number; y: number }) => {
     let selected: string | string[] | null;
@@ -2218,6 +2227,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       ref={wrapperRef}
       className={`relative h-full w-full canvas-mode-${interactionMode} ${isSpacePanActive ? 'canvas-space-pan-active' : ''} ${hasMultiSelectionConnector ? 'canvas-multi-select-active' : ''}`}
       onPointerDownCapture={handleCanvasPointerDownCapture}
+      onPointerMoveCapture={(event) => {
+        pastePointerRef.current = { x: event.clientX, y: event.clientY };
+      }}
+      onPointerLeave={() => { pastePointerRef.current = null; }}
       onWheelCapture={handleCanvasWheelCapture}
       onLoadCapture={handleCanvasImageLoad}
       onDrop={handleCanvasDrop}

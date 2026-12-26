@@ -451,10 +451,12 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
       <section className="min-w-0 flex-1">
         <div className="mb-1 text-[10px] font-medium text-text-muted">
           <span>{t('node.videoGen.promptLabel')}</span>
-          <span className="ml-3">{isFirstLastMode ? t('node.videoGen.frameHint') : options && t('node.videoGen.mediaLimits', { ...options })}</span>
-          <span className="float-right font-mono text-text-dark">
-            {estimate == null ? t('node.videoGen.noPrice') : t('node.videoGen.estimate', { amount: estimate })}
-          </span>
+          {isFirstLastMode && <span className="ml-3">{t('node.videoGen.frameHint')}</span>}
+          {estimate != null && (
+            <span className="float-right font-mono text-text-dark">
+              {t('node.videoGen.estimate', { amount: estimate })}
+            </span>
+          )}
         </div>
         <div
           className="nodrag nowheel relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"

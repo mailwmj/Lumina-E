@@ -1,15 +1,15 @@
 import { useTranslation } from 'react-i18next';
 
-import { ArrowRight, Brush, ImagePlus, LayoutGrid, MessageCircle, Sparkles, Wand2 } from '@/components/ui/icons';
+import { ArrowRight, Brush, ImagePlus, LayoutGrid, MessageCircle, Sparkles, Video, Wand2 } from '@/components/ui/icons';
 import { useAgentUiStore, getAgentDraft } from '@/features/agent/stores/agentUiStore';
 import { canAddNodeToAgentChat } from '@/features/canvas/application/agentCanvasIndex';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { draftRefFromNode } from './agentDraftRefs';
 
 const STARTERS = {
-  blank: [['concept', MessageCircle], ['poster', LayoutGrid], ['scene', Brush]],
-  single: [['edit', Wand2], ['vary', LayoutGrid], ['analyze', MessageCircle]],
-  multiple: [['combine', Wand2], ['style', Brush], ['compare', MessageCircle]],
+  blank: [['concept', MessageCircle], ['storyboard', Video], ['poster', LayoutGrid], ['scene', Brush]],
+  single: [['edit', Wand2], ['animate', Video], ['vary', LayoutGrid], ['analyze', MessageCircle]],
+  multiple: [['combine', Wand2], ['sequence', Video], ['style', Brush], ['compare', MessageCircle]],
 } as const;
 
 export function AgentStarters({ threadId, onInsert }: { threadId: string; onInsert: (text: string) => void }) {

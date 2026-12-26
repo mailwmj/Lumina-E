@@ -8,6 +8,7 @@ import { pruneHistoryImages } from './historyImagePruning';
 import { createAskUserTool } from './tools/askUserTool';
 import { createGenerateImageTool } from './tools/generateImageTool';
 import { createViewImagesTool } from './tools/viewImagesTool';
+import { createWorkflowTools, type WorkflowToolContext } from './tools/workflowTools';
 import { TurnBudgetCounter } from './turnBudget';
 
 const MAX_STEPS_PER_RUN = 12;
@@ -18,6 +19,7 @@ export interface CanvasAgentConfig {
   imageModelId: string | null;
   imageResolution: string;
   budget: AgentTurnBudget;
+  workflow: Pick<WorkflowToolContext, 'projectId' | 'runs' | 'approved'>;
   requestedImageCount: number | null;
   /** Nodes earlier generate_image calls of this conversation created. */
   threadNodeIds: readonly string[];
@@ -26,11 +28,15 @@ export interface CanvasAgentConfig {
 }
 
 function createAgentTools(config: CanvasAgentConfig) {
+  const budget = new TurnBudgetCounter(config.budget.limit, config.budget.used);
   return {
+    ...createWorkflowTools({
+      ...config.workflow, budget, imageModelId: config.imageModelId, imageResolution: config.imageResolution,
+    }),
     generate_image: createGenerateImageTool({
       imageModelId: config.imageModelId,
       imageResolution: config.imageResolution,
-      budget: new TurnBudgetCounter(config.budget.limit, config.budget.used),
+      budget,
       requestedImageCount: config.requestedImageCount,
       threadNodeIds: [...config.threadNodeIds],
     }),
@@ -43,14 +49,13 @@ type AgentToolName = keyof ReturnType<typeof createAgentTools>;
 
 /** One agent per run: the budget counter and instructions reflect the turn at send time. */
 export function createCanvasAgent(config: CanvasAgentConfig) {
-  const activeTools: AgentToolName[] = config.vision
-    ? ['generate_image', 'view_images', 'ask_user']
-    : ['generate_image', 'ask_user'];
+  const tools = createAgentTools(config);
+  const activeTools = (Object.keys(tools) as AgentToolName[]).filter(name => config.vision || name !== 'view_images');
 
   return new ToolLoopAgent({
     model: config.model,
     instructions: buildAgentInstructions(config),
-    tools: createAgentTools(config),
+    tools,
     // Keeps one tool set (and one message type) while hiding view_images from text-only models.
     activeTools,
     maxRetries: 0,
@@ -66,5 +71,5 @@ export function createCanvasAgent(config: CanvasAgentConfig) {
 }
 
 export type CanvasAgentUIMessage = UIMessage<AgentMessageMetadata, {
-  'preparing-tool': 'ask_user' | 'generate_image' | null;
+  'preparing-tool': AgentToolName | null;
 }, InferUITools<ReturnType<typeof createCanvasAgent>['tools']>>;

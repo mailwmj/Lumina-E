@@ -22,9 +22,10 @@ import {
 } from '@/features/agent/domain/agentTools';
 import { type AgentQuestionDraft, useAgentUiStore } from '@/features/agent/stores/agentUiStore';
 import { useCanvasStore } from '@/stores/canvasStore';
-import { waitingForImageResult } from './agentReview';
+import { waitingForImageResult, workflowErrorKey } from './agentReview';
 import { AgentImageGrid } from './AgentImageGrid';
 import { AgentImagePlan, proposedImageCount, type ApprovalResponse, type PlanReview } from './AgentImagePlan';
+import { AgentWorkflow } from './AgentWorkflow';
 
 type Part = CanvasAgentUIMessage['parts'][number];
 type ToolPart = Part & { type: `tool-${string}`; toolCallId: string; state: string; input?: unknown; output?: unknown };
@@ -125,7 +126,7 @@ function AskUserCard({ part, draftKey, interactive, stale, onAnswer }: {
 }
 
 export function AgentMessageParts({
-  message, streaming, interactive, requestedImageCount, remainingImages, review, revisedCallId,
+  message, streaming, interactive, requestedImageCount, remainingImages, review, revisedCallId, latestWorkflowCalls,
   onApproval, onAnswer, onLocate, onLocateGroup, onContinue, onReusePrompt,
 }: {
   message: CanvasAgentUIMessage;
@@ -135,6 +136,7 @@ export function AgentMessageParts({
   interactive: boolean;
   requestedImageCount: number | null;
   remainingImages: number;
+  latestWorkflowCalls?: ReadonlyMap<string, string>;
   review: PlanReview;
   revisedCallId: string | undefined;
   onLocateGroup: (ids: string[]) => void;
@@ -159,10 +161,17 @@ export function AgentMessageParts({
   }));
   const stepStart = message.parts.map((part) => part.type).lastIndexOf('step-start');
   const step = message.parts.slice(stepStart + 1);
-  const proposalCounts = (interactive ? step : []).flatMap((part) => (
-    part.type === 'tool-generate_image' && (part.state === 'approval-requested' || (part.state === 'approval-responded' && part.approval.approved))
-      ? [proposedImageCount(part.input.count, requestedImageCount)] : []
-  ));
+  let reserved = 0;
+  const proposalCounts: number[] = [];
+  for (const part of interactive ? step : []) {
+    if (part.type !== 'tool-generate_image' && part.type !== 'tool-run_workflow') continue;
+    if (part.state !== 'approval-requested' && !(part.state === 'approval-responded' && part.approval.approved)) continue;
+    const count = part.type === 'tool-generate_image' ? proposedImageCount(part.input.count, requestedImageCount)
+      : (part.input as { review?: { imageCount: unknown } })?.review?.imageCount;
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) continue;
+    if (part.state === 'approval-responded') reserved += count;
+    proposalCounts.push(count);
+  }
   const budgetNotice = proposalCounts.reduce((sum, count) => sum + count, 0) > remainingImages
     ? `${t('agent.confirm.remaining', { count: remainingImages })}${proposalCounts.length > 1 ? ` ${t('agent.confirm.allocationOrder')}` : ''}`
     : null;
@@ -176,7 +185,9 @@ export function AgentMessageParts({
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-3">
-      {activityItems.length && !(activityItems.length === 1 && toolParts[0]?.type === 'tool-generate_image' && !isRunning(toolParts[0])) ? (
+      {activityItems.length && !(activityItems.length === 1 && toolParts[0]
+        && ['tool-generate_image', 'tool-run_workflow', 'tool-build_workflow', 'tool-workflow_status'].includes(toolParts[0].type)
+        && !isRunning(toolParts[0])) ? (
         <AgentActivity
           items={activityItems}
           status={working ? 'working' : 'complete'}
@@ -192,6 +203,7 @@ export function AgentMessageParts({
       ) : null}
       {message.parts.map((part, index) => {
         const key = `${message.id}-${index}`;
+        const active = interactive && index > stepStart;
         if (part.type === 'text' && part.text.trim()) {
           return (
             <StreamingResponse key={key} status={streaming && part.state === 'streaming' ? 'streaming' : 'complete'} contentClassName="text-sm leading-6">
@@ -199,11 +211,28 @@ export function AgentMessageParts({
             </StreamingResponse>
           );
         }
+        if (part.type === 'tool-build_workflow' || part.type === 'tool-run_workflow' || part.type === 'tool-update_workflow'
+          || part.type === 'tool-workflow_status' || part.type === 'tool-select_workflow_image') {
+          if ((part.type === 'tool-run_workflow' || part.type === 'tool-workflow_status') && part.state === 'output-available'
+            && latestWorkflowCalls && latestWorkflowCalls.get(part.output.requestId) !== part.toolCallId) {
+            return <p key={key} className="text-xs text-muted-foreground">
+              {t('agent.workflow.snapshot')} · {t('agent.workflow.progress', { completed: part.output.completed, total: part.output.total })}
+            </p>;
+          }
+          return (
+            <AgentWorkflow key={key} part={part} interactive={active} streaming={streaming}
+              revised={revisedCallId === part.toolCallId} review={review} remainingImages={Math.max(0, remainingImages - reserved)}
+              onApproval={onApproval} onLocate={onLocate} onLocateGroup={onLocateGroup} />
+          );
+        }
+        if ((part.type === 'tool-list_models' || part.type === 'tool-get_workflow_context') && part.state === 'output-error') {
+          return <p key={key} role="alert" className="text-xs text-danger">{t(workflowErrorKey(part.errorText))}</p>;
+        }
         if (part.type === 'tool-generate_image') {
           return (
             <div key={key} className="space-y-2">
               <AgentImagePlan
-                part={part} interactive={interactive} stale={!interactive && !streaming}
+                part={part} interactive={active} stale={!active && !streaming}
                 count={proposedImageCount(part.input?.count, requestedImageCount)}
                 revised={revisedCallId === part.toolCallId} budgetNotice={budgetNotice} review={review}
                 onApproval={onApproval} onLocate={onLocate}

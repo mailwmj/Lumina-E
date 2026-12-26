@@ -163,11 +163,6 @@ export function videoPlan(id: string) {
 function preflight(nodeId: string, requested: string[]): Step {
   const { nodes, edges } = useCanvasStore.getState();
   const node = sourceNode(nodeId);
-  const outputs = new Set(edges.filter(edge => edge.source === nodeId).map(edge => edge.target));
-  if (isImageGenerationNodeInFlight(nodeId) || nodes.some(n => outputs.has(n.id)
-    && (isExportImageNode(n) || isExportVideoNode(n)) && n.data.isGenerating)) {
-    throw new Error('workflow_already_running');
-  }
   if (!node.data.model || !resolveEffectivePromptForNode(nodeId, node.data.prompt, nodes, edges).trim()) {
     throw new Error('workflow_model_and_prompt_required');
   }
@@ -236,11 +231,34 @@ function writeQueue(scope: ReceiptScope, controller: AbortController) {
 }
 
 export class WorkflowRuns {
-  private readonly active = new Map<string, ActiveRun>();
+  private active = new Map<string, ActiveRun>();
+
+  /** Coordinate node reservations across clients, while each client cancels only its own waits. */
+  createClient() {
+    const client = new WorkflowRuns();
+    client.active = this.active;
+    return client;
+  }
+
   private readonly pending = new Set<AbortController>();
 
   dispose() {
     for (const controller of this.pending) controller.abort();
+  }
+
+  assertIdle(nodeIds: readonly string[]) {
+    const ids = new Set(nodeIds);
+    if (ids.size !== nodeIds.length || !ids.size) throw new Error('invalid_workflow_nodes');
+    for (const run of this.active.values()) {
+      if (run.steps.some(step => ids.has(step.nodeId))) throw new Error('workflow_already_running');
+    }
+    const { nodes, edges } = useCanvasStore.getState();
+    const outputs = new Set(edges.filter(edge => ids.has(edge.source)).map(edge => edge.target));
+    if (nodeIds.some(isImageGenerationNodeInFlight) || nodes.some(node => node.data.isGenerating && (
+      ids.has(node.id) || (outputs.has(node.id) && (isExportImageNode(node) || isExportVideoNode(node)))
+    ))) {
+      throw new Error('workflow_already_running');
+    }
   }
 
   async status(input: RunKey) {
@@ -287,11 +305,7 @@ export class WorkflowRuns {
       if (saved !== null) return replay(saved);
       assertAuthorized();
       if (this.active.has(key)) throw new Error('workflow_request_conflict');
-      const ids = new Set(input.nodeIds);
-      if (ids.size !== input.nodeIds.length || !ids.size) throw new Error('invalid_workflow_nodes');
-      for (const run of this.active.values()) {
-        if (run.steps.some(step => ids.has(step.nodeId))) throw new Error('workflow_already_running');
-      }
+      this.assertIdle(input.nodeIds);
       const steps = stepsSchema.parse(input.nodeIds.map(id => preflight(id, input.nodeIds)));
       const guards = steps.map(step => pinWorkflowInputs(step.nodeId, controller.signal, step.dependency));
       const run = { controller, steps };

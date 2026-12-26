@@ -80,7 +80,9 @@ function RegenerateVideo({ id, data }: Pick<VideoResultNodeProps, 'id' | 'data'>
     >
       <RefreshCw className="h-3 w-3" />
       {t('node.videoGen.regenerate')}
-      <span>{plan.estimatedSale == null ? t('node.videoGen.noPrice') : t('node.videoGen.estimate', { amount: plan.estimatedSale })}</span>
+      {plan.estimatedSale != null && (
+        <span>{t('node.videoGen.estimate', { amount: plan.estimatedSale })}</span>
+      )}
     </button>
   );
 }

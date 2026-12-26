@@ -64,6 +64,15 @@ afterEach(async () => {
 });
 
 describe('managed video canvas', () => {
+  it('hides reference limits and unavailable pricing while editing a valid prompt', async () => {
+    canvas().updateNodeData(source, { model: model.public_model_id, resolution: '720p', prompt: '风吹过树林' });
+    await act(async () => root.render(<Harness />));
+    expect(data().resolution).toBe('720p');
+    expect(container.textContent).not.toContain('售价未配置');
+    expect(container.textContent).not.toContain('预计 ¥');
+    expect(container.textContent).not.toContain('最多 2 图');
+  });
+
   it('blocks a pending workflow candidate instead of charging for text-only video', async () => {
     canvas().updateNodeData(source, { prompt: '视频', workflowImageNodeId: 'pending' });
     await act(async () => root.render(<Harness />));

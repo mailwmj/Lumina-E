@@ -103,7 +103,9 @@ export function useAgentCanvasCamera(threadId: string, busy: boolean, messages: 
     fresh.forEach((id) => seen.current!.add(id));
     if (!fresh.size || !startView.current) return;
     for (const node of useCanvasStore.getState().nodes) {
-      if (fresh.has(node.id) && node.type === CANVAS_NODE_TYPES.exportImage) pending.current.add(node.id);
+      if (!fresh.has(node.id)) continue;
+      if (node.data.workflowGroup === true || node.type === CANVAS_NODE_TYPES.exportImage
+        || node.type === CANVAS_NODE_TYPES.exportVideo) pending.current.add(node.id);
     }
     if (!pending.current.size) return;
     // Coalesce parallel batches. The final tool output repeats the same IDs as its progress updates.

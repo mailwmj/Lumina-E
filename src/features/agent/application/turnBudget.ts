@@ -40,7 +40,7 @@ interface BudgetMessage {
 }
 
 function grantedCountOf(part: BudgetMessagePart): number {
-  if (part.type !== 'tool-generate_image' || part.state !== 'output-available') {
+  if ((part.type !== 'tool-generate_image' && part.type !== 'tool-run_workflow') || part.state !== 'output-available') {
     return 0;
   }
   const granted = (part.output as { grantedCount?: unknown } | undefined)?.grantedCount;
@@ -74,7 +74,7 @@ export function resolveTurnImageCount(messages: readonly BudgetMessage[]): numbe
       continue;
     }
     for (const part of message.parts) {
-      if (part.type === 'tool-generate_image' && part.approval?.approved === false && part.approval.reason) {
+      if ((part.type === 'tool-generate_image' || part.type === 'tool-run_workflow') && part.approval?.approved === false && part.approval.reason) {
         count = parseRequestedImageCount(part.approval.reason) ?? count;
       }
     }
@@ -112,6 +112,13 @@ export class TurnBudgetCounter {
     const granted = Math.min(requested, this.remaining);
     this.used += granted;
     return granted;
+  }
+
+  /** Never partially authorize a batch: each video may depend on its exact image inputs. */
+  tryGrant(count: number): boolean {
+    if (!Number.isSafeInteger(count) || count < 0 || count > this.remaining) return false;
+    this.used += count;
+    return true;
   }
 
   /** Gives back images that were never submitted. */

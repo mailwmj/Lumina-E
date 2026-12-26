@@ -1,7 +1,7 @@
 import type { Chat } from '@ai-sdk/react';
 import { ImagePlus, PanelRightClose, SquarePen } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { type DragEvent, useEffect, useState } from 'react';
+import { type DragEvent, useContext, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { EASE_OUT, SPRING_LAYOUT } from '@/components/beui/lib/ease';
@@ -14,10 +14,12 @@ import type { CanvasAgentUIMessage } from '@/features/agent/application/canvasAg
 import { useAgentUiStore } from '@/features/agent/stores/agentUiStore';
 import { disposeAgentChat, ensureAgentChat, getLoadedAgentChat } from './agentChatRegistry';
 import { addDraftFiles } from './agentDraftRefs';
+import { WorkflowContext } from '@/features/canvas-agent/hooks/workflowContext';
 import { AgentConversation } from './AgentConversation';
 import { ThreadSwitcher } from './ThreadSwitcher';
 
 function useActiveChat(projectId: string | null, threadId: string | null) {
+  const runs = useContext(WorkflowContext);
   const [chat, setChat] = useState<Chat<CanvasAgentUIMessage> | undefined>(
     () => (threadId ? getLoadedAgentChat(threadId) : undefined),
   );
@@ -25,19 +27,19 @@ function useActiveChat(projectId: string | null, threadId: string | null) {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     setFailedId(null);
-    if (!projectId || !threadId) {
+    if (!projectId || !threadId || !runs) {
       setChat(undefined);
       return;
     }
     let cancelled = false;
     setChat(getLoadedAgentChat(threadId));
-    void ensureAgentChat(projectId, threadId).then((loaded) => {
+    void ensureAgentChat(projectId, threadId, runs).then((loaded) => {
       if (!cancelled) setChat(loaded);
     }, () => {
       if (!cancelled) setFailedId(threadId);
     });
     return () => { cancelled = true; };
-  }, [projectId, threadId, attempt]);
+  }, [projectId, threadId, attempt, runs]);
   return {
     chat: chat?.id === threadId ? chat : undefined,
     failed: !!threadId && failedId === threadId,

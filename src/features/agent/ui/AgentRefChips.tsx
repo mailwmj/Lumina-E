@@ -139,13 +139,25 @@ export function MessageRefText({ text, refs }: { text: string; refs: AgentRef[] 
   });
 }
 
-export function MessageRefChips({ refs, onLocate }: { refs: AgentRef[]; onLocate?: (nodeId: string) => void }) {
+export function MessageRefChips({ refs, onLocate, pendingNodeId }: {
+  refs: AgentRef[];
+  onLocate?: (nodeId: string) => void;
+  pendingNodeId?: string;
+}) {
   const { t } = useTranslation();
   const items = useMessageRefs(refs);
   return (
     <div className="flex max-w-full flex-wrap gap-1.5">
       {items.map((item, index) => {
         const number = { index: index + 1 };
+        if (pendingNodeId && refs[index].nodeId === pendingNodeId) {
+          return (
+            <button key={pendingNodeId} type="button" onClick={() => onLocate?.(pendingNodeId)}
+              className="flex size-[4.5rem] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-border bg-muted px-1 text-[11px] leading-4 hover:text-accent-ink">
+              <CenterFocus className="size-3.5" />{t('agent.workflow.pendingImage', number)}
+            </button>
+          );
+        }
         const label = t('agent.composer.refLabel', { ...number, name: item.name });
         return (
           <div key={refs[index].nodeId} className="group relative">

@@ -29,17 +29,19 @@ export function isCanvasTypingTarget(target: EventTarget | null): boolean {
 }
 
 /**
- * Per-canvas ownership of the system clipboard image written by Ctrl/⌘+C.
- * The clipboard can only change behind our back once the window loses focus, so ownership
- * lasts until blur/copy/cut or another in-app image copy.
+ * A fresh canvas copy takes precedence over an older system image, including
+ * when a group or text node has no image to write to the system clipboard.
  */
 export class CanvasImageClipboardSession {
-  private owner?: { revision: number; copy: Promise<ImageCopyResult> };
+  private owner?: { revision: number; copy?: Promise<ImageCopyResult> };
   constructor(private readonly ports = { copy: copyImageToSystemClipboard }) {}
   clear = () => { this.owner = undefined; };
+  claimNodes() { this.owner = { revision: clipboardRevision }; }
   copySelection(nodes: readonly CanvasWorkflowNode[], target: EventTarget | null): Promise<ImageCopyResult> | null {
     this.clear();
-    if (nodes.length !== 1 || isCanvasTypingTarget(target)) return null;
+    if (!nodes.length || isCanvasTypingTarget(target)) return null;
+    this.claimNodes();
+    if (nodes.length !== 1) return null;
     const source = getNodeClipboardImage(nodes[0]);
     if (!source) return null;
     const copy = this.ports.copy(source);
@@ -48,7 +50,7 @@ export class CanvasImageClipboardSession {
   }
   async ownsPaste(): Promise<boolean> {
     const owner = this.owner;
-    if (!owner || owner.revision !== clipboardRevision || !(await owner.copy).ok) return false;
+    if (!owner || owner.revision !== clipboardRevision || (owner.copy && !(await owner.copy).ok)) return false;
     return owner === this.owner && owner.revision === clipboardRevision;
   }
 }

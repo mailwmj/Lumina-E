@@ -1,3 +1,4 @@
+import { WorkflowContext } from './workflowContext';
 import { isTauri } from '@tauri-apps/api/core';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { resolveTextGenerationInputs } from '@/features/canvas/application/textGenerationInputs';
@@ -6,7 +7,7 @@ import { buildWorkflow } from '../application/workflowBuild';
 import { workflowModels, assertWorkflowModel } from '../application/workflowModels';
 import { WorkflowRuns } from '../application/workflowRun';
 import { selectWorkflowImage } from '../application/workflowSelection';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   getCanvasAgentRuntime,
@@ -75,7 +76,8 @@ export function useExternalAgentBridge({
   selectedNodeIds,
   viewport,
 }: UseExternalAgentBridgeInput) {
-  const [runs] = useState(() => new WorkflowRuns());
+  const workspace = useContext(WorkflowContext);
+  const [runs] = useState(() => workspace?.createClient() ?? new WorkflowRuns());
   const connectionConfig = useSettingsStore((state) => state.externalAgentConnection);
   useEffect(() => () => runs.dispose(), [runs, connectionConfig.enabled]);
   const managedByLumina = isCanvasAgentManagedByLumina();
@@ -382,6 +384,7 @@ export function useExternalAgentBridge({
         } else if (request.type === 'workflow_status') {
           result = await runs.status(request);
         } else if (request.type === 'select_workflow_image') {
+          runs.assertIdle([request.videoNodeId]);
           result = selectWorkflowImage(request);
         } else if (action.request.type === 'import_images') {
           const importRequest = action.request;

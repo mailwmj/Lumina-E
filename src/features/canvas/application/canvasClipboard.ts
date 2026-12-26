@@ -20,22 +20,18 @@ export async function routeCanvasImagePaste(file: File, session: CanvasImageClip
 }
 
 interface CanvasPastePorts {
-  selectedUploadNodeId: string | null;
   imageHandled: { current: boolean };
   hasCopiedNodes: () => boolean;
   pasteNodes: () => void;
 }
 
 export function handleCanvasPasteShortcut(event: KeyboardEvent, ports: CanvasPastePorts): void {
-  if (ports.selectedUploadNodeId) {
-    ports.imageHandled.current = false;
-    window.setTimeout(() => {
-      if (ports.imageHandled.current) { ports.imageHandled.current = false; return; }
-      if (ports.hasCopiedNodes()) ports.pasteNodes();
-    }, 0);
-  } else if (ports.hasCopiedNodes()) {
-    event.preventDefault(); ports.pasteNodes();
-  }
+  if (event.defaultPrevented || !ports.hasCopiedNodes()) return;
+  // Allow the WebView to deliver an external image before falling back to the canvas snapshot.
+  ports.imageHandled.current = false;
+  window.setTimeout(() => {
+    if (!ports.imageHandled.current && ports.hasCopiedNodes()) ports.pasteNodes();
+  }, 0);
 }
 
 export function resolveClipboardImageFile(event: ClipboardEvent): File | null {
@@ -47,18 +43,17 @@ export function resolveClipboardImageFile(event: ClipboardEvent): File | null {
     const subtype = item.type.split('/')[1]?.split('+')[0] || 'png';
     return new File([file], `pasted-image.${subtype}`, { type: file.type || item.type, lastModified: Date.now() });
   }
-  return null;
+  return Array.from(event.clipboardData?.files ?? []).find(file => file.type.startsWith('image/')) ?? null;
 }
 
 export function handleCanvasImagePaste(event: ClipboardEvent, session: CanvasImageClipboardSession, ports: CanvasPastePorts & {
   pasteImage: (file: File) => void;
 }): void {
-  ports.imageHandled.current = false;
-  if (!ports.selectedUploadNodeId || isCanvasTypingTarget(event.target)) return;
+  if (event.defaultPrevented || isCanvasTypingTarget(event.target)) return;
   const image = resolveClipboardImageFile(event);
   if (!image) return;
   event.preventDefault();
-  // Claim synchronously before pixel comparison, so the keydown timer cannot duplicate again.
+  // Claim synchronously before checking ownership, so the keydown timer cannot duplicate again.
   ports.imageHandled.current = true;
   void routeCanvasImagePaste(image, session, ports);
 }

@@ -14,9 +14,13 @@ import {
 } from '@/features/canvas/models/availableModels';
 import { resolveImageGenerationResolution } from '@/features/canvas/models/imageGenerationOptions';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { useProjectStore } from '@/stores/projectStore';
+import { WorkflowRuns } from '@/features/canvas-agent/application/workflowRun';
+import { WorkflowToolError } from './tools/workflowTools';
+import { approvedWorkflows, prepareWorkflowChunk, recoverInterruptedApproval, removeWorkflowReview } from './workflowChat';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { createCanvasAgent, type CanvasAgentUIMessage } from './canvasAgent';
-import { collectAgentNodeIds, withReferenceContext } from './referenceContext';
+import { collectAgentNodeIds, latestWorkflowReceipt, withReferenceContext } from './referenceContext';
 import { resolveTurnBudget, resolveTurnImageCount } from './turnBudget';
 
 /** The thread's own model choice, read at send time so switching pickers applies to the next send. */
@@ -46,10 +50,15 @@ export function withoutIncompleteToolCalls<M extends CanvasAgentUIMessage>(messa
         changed = true;
         return [];
       }
-      if (part.type === 'tool-generate_image' && index < messages.length - 1
-        && (part.state === 'approval-requested' || (part.state === 'approval-responded' && part.approval.approved))) {
-        changed = true;
-        return [{ ...part, state: 'approval-responded', approval: { ...part.approval, approved: false } } as M['parts'][number]];
+      if (index < messages.length - 1 && (part.type === 'tool-run_workflow' || part.type === 'tool-generate_image')) {
+        if (part.state === 'approval-responded' && part.approval.approved) {
+          changed = true;
+          return [recoverInterruptedApproval(part) as M['parts'][number]];
+        }
+        if (part.state === 'approval-requested') {
+          changed = true;
+          return [{ ...part, state: 'approval-responded', approval: { ...part.approval, approved: false } } as M['parts'][number]];
+        }
       }
       if (!isToolUIPart(part) || !INCOMPLETE_TOOL_STATES.has(part.state)) {
         return [part];
@@ -85,12 +94,12 @@ export function shouldResumeAfterToolOutput({ messages }: { messages: CanvasAgen
     && (hasAnswer || tools.some((part) => part.state === 'approval-responded' && (part.approval.approved || part.approval.reason)));
 }
 
-function agentToolChunks() {
+export function agentToolChunks(projectId: string) {
   const hiddenInputs = new Set<string>();
   const questions = new Set<string>();
-  const isCardTool = (name: string) => name === 'ask_user' || name === 'generate_image';
+  const isCardTool = (name: string) => name === 'ask_user' || name === 'generate_image' || name === 'build_workflow' || name === 'run_workflow';
   return new TransformStream<UIMessageChunk, UIMessageChunk>({
-    transform(chunk, controller) {
+    async transform(chunk, controller) {
       if (chunk.type === 'start-step' || chunk.type === 'reset-step') {
         questions.clear();
         hiddenInputs.clear();
@@ -114,12 +123,16 @@ function agentToolChunks() {
         if (questions.has(key)) return;
         questions.add(key);
       }
+      if (chunk.type === 'tool-input-available' && chunk.toolName === 'run_workflow') {
+        chunk = await prepareWorkflowChunk(chunk, projectId);
+      }
       controller.enqueue(chunk);
     },
   });
 }
 
 export interface AgentChatTransportDeps {
+  workspace?: { projectId: string; runs: WorkflowRuns };
   resolveModel?: (publicModelId: string) => { model: LanguageModel; providerOptions: Record<string, Record<string, string>> };
 }
 
@@ -131,12 +144,24 @@ export class AgentChatTransport implements ChatTransport<CanvasAgentUIMessage> {
   constructor(
     private readonly getThreadModels: () => AgentThreadModels,
     private readonly deps: AgentChatTransportDeps = {},
-  ) {}
+  ) {
+    this.runs = deps.workspace?.runs ?? new WorkflowRuns();
+  }
+
+  private readonly runs: WorkflowRuns;
 
   async sendMessages(options: SendOptions): Promise<ReadableStream<UIMessageChunk>> {
     const { llmModelId, imageModelId, imageResolution } = this.getThreadModels();
     if (!llmModelId) {
       throw new ManagedStreamError({ code: 'model_unavailable', retryable: false });
+    }
+    const projectId = useProjectStore.getState().getCurrentProject()?.id;
+    if (!projectId || (this.deps.workspace && this.deps.workspace.projectId !== projectId)) {
+      throw new ManagedStreamError({ code: 'cancelled', retryable: false });
+    }
+    const receipt = await latestWorkflowReceipt(options.messages, this.runs, projectId);
+    if (options.abortSignal?.aborted || useProjectStore.getState().getCurrentProject()?.id !== projectId) {
+      throw new ManagedStreamError({ code: 'cancelled', retryable: false });
     }
     const agentSettings = useAgentSettingsStore.getState();
     const managedModels = useManagedCatalogStore.getState().models;
@@ -158,6 +183,7 @@ export class AgentChatTransport implements ChatTransport<CanvasAgentUIMessage> {
     const agent = createCanvasAgent({
       model,
       providerOptions,
+      workflow: { projectId, runs: this.runs, approved: approvedWorkflows(options.messages[options.messages.length - 1]) },
       imageModelId,
       imageResolution: resolvedResolution,
       budget: resolveTurnBudget(options.messages, agentSettings.maxImagesPerTurn),
@@ -170,8 +196,9 @@ export class AgentChatTransport implements ChatTransport<CanvasAgentUIMessage> {
       agent,
       // Chat doesn't commit a bare step-start. Publish it even after an empty model step.
       messageMetadata: ({ part }) => part.type === 'finish-step' ? {} : undefined,
-      // Always map errors to white-label ManagedError payloads; never surface raw upstream text.
+      // Only workflow error codes and white-label ManagedError payloads may reach the transcript.
       onError: (error) => {
+        if (error instanceof WorkflowToolError) return error.message;
         const managed = extractAgentManagedError(error);
         return JSON.stringify(managed ?? { code: 'upstream_error', retryable: false });
       },
@@ -179,10 +206,10 @@ export class AgentChatTransport implements ChatTransport<CanvasAgentUIMessage> {
       ...options,
       messages: withReferenceContext(withoutIncompleteToolCalls(options.messages).map((message) => ({
         ...message,
-        parts: message.parts.filter((part) => part.type !== 'data-preparing-tool'),
-      })), useCanvasStore.getState().nodes),
+        parts: message.parts.map(removeWorkflowReview).filter((part) => part.type !== 'data-preparing-tool'),
+      })), useCanvasStore.getState().nodes, receipt),
     });
-    return stream.pipeThrough(agentToolChunks());
+    return stream.pipeThrough(agentToolChunks(projectId));
   }
 
   async reconnectToStream(): Promise<ReadableStream<UIMessageChunk> | null> {
