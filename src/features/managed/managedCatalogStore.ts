@@ -11,7 +11,7 @@ interface ManagedCatalogState {
   loading: boolean;
   error: ManagedError | null;
   setModels: (models: PublicModel[]) => void;
-  load: (isCurrent?: () => boolean) => Promise<PublicModel[]>;
+  load: (isCurrent?: () => boolean, forceRefresh?: boolean) => Promise<PublicModel[]>;
   clear: () => void;
 }
 
@@ -36,11 +36,11 @@ export const useManagedCatalogStore = create<ManagedCatalogState>((set, get) => 
     catalogVersion += 1;
     set({ models: sortModels(models), loading: false, error: null });
   },
-  load: async (isCurrent) => {
+  load: async (isCurrent, forceRefresh) => {
     const requestVersion = ++catalogVersion;
     set({ loading: true, error: null });
     try {
-      const models = sortModels(await managedCatalog());
+      const models = sortModels(await managedCatalog(forceRefresh));
       if (requestVersion !== catalogVersion) {
         return get().models;
       }

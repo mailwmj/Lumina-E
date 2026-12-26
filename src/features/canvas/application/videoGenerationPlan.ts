@@ -63,6 +63,10 @@ export function resolveVideoPlan(
     params: { mode, aspect_ratio: aspectRatio, resolution, seconds },
   };
   const validate = () => {
+    if (data.workflowImageNodeId && !media.some(input =>
+      input.type === 'image' && input.sourceNodeId === data.workflowSelectedImageId)) {
+      return t('node.videoGen.validation.workflow_candidate_required');
+    }
     const images = paths.image.length;
     const videos = paths.video.length;
     const audios = paths.audio.length;

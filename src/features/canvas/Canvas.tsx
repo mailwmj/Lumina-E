@@ -80,6 +80,7 @@ import {
   cloneCanvasDuplicationSnapshot,
   createCanvasDuplicationNodeInput,
   remapCanvasDuplicationEdges,
+  remapWorkflowCopies,
   selectCanvasDuplicationSource,
   type CanvasDuplicationSnapshot,
 } from '@/features/canvas/application/canvasDuplication';
@@ -111,6 +112,7 @@ import { resolveCanvasConnectionRadius } from './application/connectionSnap';
 import { useCanvasImagePreviewBackfill } from './hooks/useCanvasImagePreviewBackfill';
 import { useCanvasInteractionClass } from './hooks/useCanvasInteractionClass';
 import { logger } from '@/lib/logger';
+import { projectWorkflowEdges } from '@/features/canvas-agent/application/workflowLayout';
 import { CanvasExternalAgentBridge } from '@/features/canvas-agent/hooks/CanvasExternalAgentBridge';
 import { CanvasConnectionLine } from './ui/CanvasConnectionLine';
 
@@ -341,6 +343,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const workflowNodes = useCanvasStore(selectWorkflowNodes);
   const selectedNodeIds = useCanvasStore(selectSelectedNodeIds);
   const edges = useCanvasStore((state) => state.edges);
+  const visibleEdges = useMemo(
+    () => projectWorkflowEdges(nodes, edges, selectedNodeIds),
+    [nodes, edges, selectedNodeIds]
+  );
   const history = useCanvasStore((state) => state.history);
   const dragHistorySnapshot = useCanvasStore((state) => state.dragHistorySnapshot);
   const applyNodesChange = useCanvasStore((state) => state.onNodesChange);
@@ -1170,24 +1176,12 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   }, [interactionMode]);
 
   const copyNodesToClipboard = useCallback((nodeIds: string[]) => {
-    const sourceNodeIds = new Set(nodeIds);
-    if (sourceNodeIds.size === 0) {
-      return false;
-    }
-
     const state = useCanvasStore.getState();
-    const copiedNodes = state.nodes.filter((node) => sourceNodeIds.has(node.id));
-    if (copiedNodes.length === 0) {
-      return false;
-    }
+    const snapshot = selectCanvasDuplicationSource(nodeIds, state.nodes, state.edges);
+    if (!snapshot.nodes.length) return false;
 
     imageClipboardSession.current.clear();
-    copiedSnapshotRef.current = cloneCanvasDuplicationSnapshot({
-      nodes: copiedNodes,
-      edges: state.edges.filter(
-        (edge) => sourceNodeIds.has(edge.source) && sourceNodeIds.has(edge.target)
-      ),
-    });
+    copiedSnapshotRef.current = cloneCanvasDuplicationSnapshot(snapshot);
     setHasCopiedNodes(true);
     return true;
   }, []);
@@ -1584,7 +1578,13 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         );
       });
 
-      if (!options.explicitOffset) {
+      const shots = sourceNodes.filter(n => n.data.workflowGroup);
+      if (!options.explicitOffset && shots.length) {
+        // Avoid leaving a duplicate directly over the source or its neighboring shots.
+        const minX = Math.min(...shots.map(n => n.position.x));
+        const right = Math.max(...existingNodes.filter(n => !n.parentId).map(n => n.position.x + getNodeSize(n).width));
+        chosenOffset = { x: Number.isFinite(right) ? right + 160 - minX : 0, y: 0 };
+      } else if (!options.explicitOffset) {
         const matchedBaseOffset = baseOffsets.find((offset) => isOffsetAvailable(offset));
         if (matchedBaseOffset) {
           chosenOffset = matchedBaseOffset;
@@ -1679,6 +1679,11 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         }));
         if (sizeSyncChanges.length > 0) {
           applyNodesChange(sizeSyncChanges);
+        }
+
+        const replacements = remapWorkflowCopies(sourceNodes, useCanvasStore.getState().nodes, idMap);
+        if (replacements.length) {
+          applyNodesChange(replacements.map(item => ({ type: 'replace', id: item.id, item })));
         }
 
         for (const edge of remapCanvasDuplicationEdges(internalEdges, idMap)) {
@@ -2220,7 +2225,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     >
       <ReactFlow
         nodes={nodes}
-        edges={edges}
+        edges={visibleEdges}
         onNodesChange={handleNodesChange}
         onEdgesChange={handleEdgesChange}
         onEdgeClick={handleEdgeClick}

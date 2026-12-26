@@ -1,3 +1,11 @@
+import { isTauri } from '@tauri-apps/api/core';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { resolveTextGenerationInputs } from '@/features/canvas/application/textGenerationInputs';
+import { isImageEditNode } from '@/features/canvas/domain/canvasNodes';
+import { buildWorkflow } from '../application/workflowBuild';
+import { workflowModels, assertWorkflowModel } from '../application/workflowModels';
+import { WorkflowRuns } from '../application/workflowRun';
+import { selectWorkflowImage } from '../application/workflowSelection';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -17,6 +25,7 @@ import {
   parsePendingCanvasChangeProposal,
 } from '@/features/canvas-agent/application/canvasChangeSet';
 import {
+  CanvasAgentActionError,
   parsePendingCanvasAgentAction,
 } from '@/features/canvas-agent/application/canvasAgentAction';
 import { importCanvasAgentImages } from '@/features/canvas-agent/application/importCanvasAgentImages';
@@ -66,7 +75,9 @@ export function useExternalAgentBridge({
   selectedNodeIds,
   viewport,
 }: UseExternalAgentBridgeInput) {
+  const [runs] = useState(() => new WorkflowRuns());
   const connectionConfig = useSettingsStore((state) => state.externalAgentConnection);
+  useEffect(() => () => runs.dispose(), [runs, connectionConfig.enabled]);
   const managedByLumina = isCanvasAgentManagedByLumina();
   const [managedRuntime, setManagedRuntime] = useState<CanvasAgentRuntimeInfo | null>(null);
   const manualEndpoint = useMemo(
@@ -355,36 +366,65 @@ export function useExternalAgentBridge({
         }
 
         let result: unknown;
-        if (action.request.type === 'import_images') {
+        const request = action.request;
+        if (request.type === 'list_models') {
+          const catalog = useManagedCatalogStore.getState();
+          const isCurrent = () => useProjectStore.getState().getCurrentProject()?.id === request.projectId;
+          const models = isTauri() ? await catalog.load(isCurrent, true) : catalog.models;
+          if (!isCurrent()) throw new CanvasActionStaleError('project_changed');
+          result = { models: workflowModels(models) };
+        } else if (request.type === 'build_workflow') {
+          result = await buildWorkflow(request, createCanvasActionRevisionGuard(request.projectId, request.baseRevision, controller.signal));
+        } else if (request.type === 'run_workflow') {
+          result = runs.start(request);
+        } else if (request.type === 'workflow_status') {
+          result = runs.status(request);
+        } else if (request.type === 'select_workflow_image') {
+          result = selectWorkflowImage(request);
+        } else if (action.request.type === 'import_images') {
           const importRequest = action.request;
           result = await importCanvasAgentImages({
             projectId: importRequest.projectId,
             images: importRequest.images,
             ...(importRequest.position ? { position: importRequest.position } : {}),
-            assertCurrent: () => {
-              const latest = readCurrentCanvasSnapshot();
-              if (
-                !latest
-                || latest.projectId !== importRequest.projectId
-                || latest.revision !== importRequest.baseRevision
-              ) {
-                throw new CanvasActionStaleError();
-              }
-            },
+            assertCurrent: createCanvasActionRevisionGuard(
+              importRequest.projectId, importRequest.baseRevision, controller.signal
+            ),
           });
         } else if (action.request.type === 'run_nodes') {
           const runRequest = action.request;
-          result = await runImageGenerationNodes(runRequest.nodeIds, {
+          const { nodes, edges } = useCanvasStore.getState();
+          for (const id of runRequest.nodeIds) {
+            const node = nodes.find(candidate => candidate.id === id);
+            if (isImageEditNode(node) && node.data.model) {
+              assertWorkflowModel(node, resolveTextGenerationInputs(id, nodes, edges).referenceImages.length);
+            }
+          }
+          const batch = await runImageGenerationNodes(runRequest.nodeIds, {
             assertCurrent: createCanvasActionRevisionGuard(
               runRequest.projectId,
-              runRequest.baseRevision
+              runRequest.baseRevision,
+              controller.signal
             ),
           });
-        } else {
+          result = { runs: batch.runs.map(run => run.status === 'failed'
+            ? { ...run, error: 'submission_failed' }
+            : { ...run, submissions: run.submissions.map(({ resultNodeId, outputIndex, status }) =>
+              ({ resultNodeId, outputIndex, status })) }) };
+        } else if (action.request.type === 'get_node_images') {
           result = await buildCanvasAgentNodeImages({
             projectId: action.request.projectId,
             nodeIds: action.request.nodeIds,
             maxDimension: action.request.maxDimension,
+          });
+        }
+        if (request.type === 'build_workflow' || request.type === 'select_workflow_image') {
+          const after = readCurrentCanvasSnapshot();
+          if (!after || after.projectId !== request.projectId) throw new CanvasActionStaleError('project_changed');
+          result = { ...result as object, revision: after.revision };
+          snapshotPublisherRef.current?.enqueue({
+            endpoint: activeEndpoint, clientId: clientIdRef.current, snapshot: after,
+            previewMarker: previewMarkerRef.current, forcePreviews: false,
           });
         }
         await reportAction(activeEndpoint, action.actionId, 'applied', result);
@@ -397,7 +437,9 @@ export function useExternalAgentBridge({
           actionId,
           error instanceof CanvasActionStaleError ? 'stale' : 'failed',
           undefined,
-          error instanceof Error ? error.message : String(error)
+          error instanceof CanvasActionStaleError || error instanceof CanvasAgentActionError
+            || (error instanceof Error && /^(?:invalid_|unsupported_)?workflow_[a-z_]+$/.test(error.message))
+            ? error.message : 'canvas_action_failed'
         ).catch((requestError) => {
           logger.debug('[ExternalAgent] Failed to report action result', requestError);
         });
@@ -417,6 +459,7 @@ export function useExternalAgentBridge({
     queueSnapshotPublish,
     reportAction,
     reportProposal,
+    runs,
   ]);
 
   useEffect(() => {
@@ -486,9 +529,10 @@ function readCurrentCanvasSnapshot(
   });
 }
 
-function createCanvasActionRevisionGuard(projectId: string, baseRevision: string) {
+function createCanvasActionRevisionGuard(projectId: string, baseRevision: string, signal: AbortSignal) {
   const ownedResultNodeIds = new Set<string>();
   return (newResultNodeIds: readonly string[] = []) => {
+    if (signal.aborted) throw new CanvasActionStaleError();
     newResultNodeIds.forEach((nodeId) => ownedResultNodeIds.add(nodeId));
     const latest = readCurrentCanvasSnapshot(ownedResultNodeIds);
     if (!latest || latest.projectId !== projectId) {

@@ -1,3 +1,4 @@
+import type { WorkflowAction } from '../../../../canvas-agent/src/canvas/workflowSchema';
 import type { Viewport } from '@xyflow/react';
 
 import type {
@@ -24,7 +25,7 @@ export interface CanvasAgentNodeCapability {
 export interface CanvasAgentCapabilities {
   nodeTypes: CanvasAgentNodeCapability[];
   operations: readonly ['create_node', 'update_node', 'move_node', 'connect_nodes'];
-  actions: readonly ['import_images', 'run_nodes', 'get_node_images'];
+  actions: readonly ['import_images', 'run_nodes', 'get_node_images', ...WorkflowAction['type'][]];
   restrictions: readonly [
     'active_project_only',
     'direct_apply',
@@ -121,6 +122,7 @@ export interface CanvasAgentImportImageInput {
 }
 
 export type CanvasAgentActionRequest =
+  | WorkflowAction
   | {
     type: 'import_images';
     projectId: string;

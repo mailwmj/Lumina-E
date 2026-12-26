@@ -26,6 +26,8 @@ export type NodeToolbarActionId =
   | 'copyText'
   | 'copyErrorReport'
   | 'generationRecord'
+  | 'arrangeShot'
+  | 'arrangeBatch'
   | 'ungroup';
 
 /** Overflow menu order; a divider separates sections. */
@@ -34,7 +36,7 @@ const NODE_TOOLBAR_ACTION_SECTIONS: readonly (readonly NodeToolbarActionId[])[] 
   [NODE_TOOL_TYPES.crop, NODE_TOOL_TYPES.annotate, NODE_TOOL_TYPES.splitStoryboard, 'model3dSplit', 'removeBackground', 'reupload'],
   ['copyImage', 'copyText', 'copyErrorReport'],
   ['generationRecord'],
-  ['ungroup'],
+  ['arrangeShot', 'arrangeBatch', 'ungroup'],
 ];
 
 /** Actions that earn a toolbar slot, highest priority first; the rest go to "More". */
@@ -45,6 +47,8 @@ const NODE_TOOLBAR_PRIMARY_PRIORITY: readonly NodeToolbarActionId[] = [
   'addToChat',
   'download',
   'copyText',
+  'arrangeShot',
+  'arrangeBatch',
   'ungroup',
 ];
 

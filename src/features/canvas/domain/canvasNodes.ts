@@ -184,6 +184,7 @@ export interface TextGenerationNodeData extends NodeDisplayData, TextModelSelect
 }
 
 export interface ImageEditNodeData extends NodeImageData {
+  workflowStrictModel?: boolean;
   prompt: string;
   transparentBackground?: boolean;
   model: string;
@@ -265,6 +266,9 @@ export type VideoResolution = '480p' | '720p' | '1080p' | '4k';
 export type AutoVideoInputMode = 'automatic' | 'first-last';
 
 export interface VideoGenNodeData extends NodeDisplayData {
+  workflowImageNodeId?: string;
+  workflowImageOrder?: number;
+  workflowSelectedImageId?: string;
   videoUrl: string | null;
   previewImageUrl?: string | null;
   aspectRatio: string;

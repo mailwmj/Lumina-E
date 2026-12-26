@@ -1,3 +1,5 @@
+import { showErrorDialog } from '@/features/canvas/application/errorDialog';
+import { findWorkflowVideo, selectWorkflowImage } from '@/features/canvas-agent/application/workflowSelection';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import { buildGenerationBatchViewerItems } from '../application/imageViewerState';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
@@ -56,6 +58,34 @@ function resolveNodeDimension(value: number | undefined, fallback: number): numb
     return Math.round(value);
   }
   return fallback;
+}
+
+function CandidateButton({ id, selected }: { id: string; selected?: boolean }) {
+  const { t } = useTranslation();
+  const video = useCanvasStore(({ nodes, edges }) => findWorkflowVideo(id, nodes, edges));
+  const chosen = useCanvasStore(({ edges }) => video?.data.workflowSelectedImageId === id
+    && edges.some(e => e.source === id && e.target === video.id));
+  if (!video) return null;
+  return (
+    <button
+      type="button"
+      aria-pressed={chosen}
+      disabled={chosen || !!video.data.isGenerating}
+      className={`nodrag absolute left-2 top-2 rounded-full px-3 py-1.5 text-sm font-medium text-white shadow-md transition-opacity
+        ${chosen ? 'bg-emerald-700' : 'bg-black/75 hover:bg-black'}
+        ${chosen || selected ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}
+      onClick={event => {
+        event.stopPropagation();
+        try {
+          selectWorkflowImage({ videoNodeId: video.id, imageNodeId: id });
+        } catch (error) {
+          void showErrorDialog(t('nodeToolbar.pickFailed'), t('common.error'), String(error));
+        }
+      }}
+    >
+      {chosen ? t('nodeToolbar.picked') : t('nodeToolbar.pick')}
+    </button>
+  );
 }
 
 export const ImageNode = memo(({ id, data, selected, type, width, height }: ImageNodeProps) => {
@@ -290,6 +320,9 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
         )}
       </div>
 
+      {isExportResultNode && data.imageUrl && !isGenerating && !hasGenerationError && (
+        <CandidateButton id={id} selected={selected} />
+      )}
       {selected && imageSource && originalImageUrl && (
         <SelectedImageMetadata
           filename={metadataFileName}

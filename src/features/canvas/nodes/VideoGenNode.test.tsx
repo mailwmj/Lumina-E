@@ -64,6 +64,30 @@ afterEach(async () => {
 });
 
 describe('managed video canvas', () => {
+  it('blocks a pending workflow candidate instead of charging for text-only video', async () => {
+    canvas().updateNodeData(source, { prompt: '视频', workflowImageNodeId: 'pending' });
+    await act(async () => root.render(<Harness />));
+    const generate = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('生成视频'));
+    expect(generate?.disabled).toBe(true);
+    expect(container.textContent).toContain('请先选用');
+    expect(container.querySelector('[role=alert]')).toBeNull();
+  });
+
+  it.each([0, 1])('reserves generated frame %i without mislabeling an external frame', async order => {
+    const image = canvas().addNode(types.upload, origin, { imageUrl: '/frame.png' });
+    canvas().updateNodeData(source, {
+      prompt: '视频 @图片1 @图片2', inputMode: 'first-last', workflowImageNodeId: 'pending', workflowImageOrder: order,
+    });
+    canvas().addEdge(image, source);
+    await act(async () => root.render(<Harness />));
+    expect(container.querySelector('img')?.alt).toBe(i18n.t(order === 0 ? 'node.videoGen.lastFrame' : 'node.videoGen.firstFrame'));
+    const previews = Array.from(container.querySelectorAll('[data-highlight-ref]')).map(n => n.getAttribute('data-preview-url'));
+    expect(previews[order]).toBe('');
+    expect(previews[1 - order]).toContain('frame.png');
+    expect(container.textContent).toContain(i18n.t('node.videoGen.firstFrame'));
+    expect(container.textContent).toContain(i18n.t('node.videoGen.lastFrame'));
+  });
+
   it('uses the white-label catalog and stops submission when a model goes offline', async () => {
     canvas().updateNodeData(source, { prompt: '风吹过树林' });
     await act(async () => root.render(<Harness />));

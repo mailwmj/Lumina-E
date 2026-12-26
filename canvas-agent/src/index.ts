@@ -11,7 +11,7 @@ const configFile = readOption(args, '--config');
 const config = loadConfig(true, configFile);
 
 if (command === 'mcp') {
-  await startMcpServer(config);
+  startMcpServer(config);
 } else if (command === 'config') {
   process.stdout.write(`${JSON.stringify(config, null, 2)}\n`);
 } else if (command === 'serve') {

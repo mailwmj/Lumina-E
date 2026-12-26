@@ -7,6 +7,7 @@ import {
   cloneCanvasDuplicationSnapshot,
   createCanvasDuplicationNodeInput,
   remapCanvasDuplicationEdges,
+  remapWorkflowCopies,
   selectCanvasDuplicationSource,
   sortCanvasEdgesForDuplication,
 } from './canvasDuplication';
@@ -90,6 +91,28 @@ describe('canvas duplication sources', () => {
       data: child.data,
     });
     expect(input).not.toHaveProperty('parentId');
+  });
+
+  it('copies shot members and remaps candidate selection without retaining the original generator', () => {
+    const group = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.group, { x: 30, y: 10 }, {
+      workflowGroup: true, workflowBatchId: 'batch',
+    });
+    const image = node('source', 'edit', group.id);
+    const output = { ...node('output', '', group.id), type: CANVAS_NODE_TYPES.exportImage };
+    const video = { ...node('video', 'animate', group.id), type: CANVAS_NODE_TYPES.autoVideo,
+      data: { ...node('video', '').data, workflowImageNodeId: 'source', workflowSelectedImageId: 'output' } };
+    const sources = [group, image, output, video];
+    expect(selectCanvasDuplicationSource([group.id], sources, []).nodes).toEqual(sources);
+    const copies = sources.map(n => ({ ...n, parentId: undefined, id: n.id + '-copy' }));
+    const remapped = remapWorkflowCopies(sources, copies, new Map(sources.map((n, i) => [n.id, copies[i].id])));
+    expect(remapped.find(n => n.id === 'video-copy')).toMatchObject({
+      parentId: copies[0].id,
+      data: { workflowImageNodeId: 'source-copy', workflowSelectedImageId: 'output-copy' },
+    });
+    expect(remapped.find(n => n.id === copies[0].id)?.data.workflowBatchId).not.toBe('batch');
+    const [single] = remapWorkflowCopies([video], [copies[3]], new Map([['video', 'video-copy']]));
+    expect(single.data.workflowImageNodeId).toBeUndefined();
+    expect(single.data.workflowSelectedImageId).toBeUndefined();
   });
 
   it('pastes both first-frame and last-frame edges when one image feeds a first/last frame node', () => {

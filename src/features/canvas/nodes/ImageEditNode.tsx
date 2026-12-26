@@ -50,6 +50,7 @@ import {
 } from '@/features/canvas/application/textGenerationLayout';
 import {
   buildImageModelAspectRatioOptions,
+  isPinnedImageSelectionUnavailable,
   listConfiguredImageModels,
   resolveConfiguredImageModel,
   resolveImageModelAspectRatio,
@@ -175,7 +176,9 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
     [autoAspectRatioLabel, data.requestAspectRatio, selectedModel]
   );
 
+  const unavailableSelection = isPinnedImageSelectionUnavailable(data, selectedModel);
   const referenceConstraintError = useMemo(() => {
+    if (unavailableSelection) return t('node.imageEdit.selectionUnavailable', { model: data.model });
     if (!hasConfiguredModel) {
       return null;
     }
@@ -195,6 +198,8 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
     return null;
   }, [
     hasConfiguredModel,
+    unavailableSelection,
+    data.model,
     selectedModel.maxReferenceImages,
     selectedModel.supportsEdit,
     t,
@@ -271,7 +276,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   }, [applyPromptDraftTransition]);
 
   useEffect(() => {
-    if (!hasConfiguredModel) {
+    if (!hasConfiguredModel || data.workflowStrictModel === true) {
       return;
     }
     // Normalizing to the configured model is not a user edit. Recording it as
@@ -296,6 +301,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   }, [
     data.model,
     data.requestAspectRatio,
+    data.workflowStrictModel,
     data.size,
     hasConfiguredModel,
     id,

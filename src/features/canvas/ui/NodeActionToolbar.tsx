@@ -28,7 +28,8 @@ import {
   Sparkles,
   Unlink2,
 } from '@/components/ui/icons';
-import { Check, MessageSquarePlus, MessageSquareText } from 'lucide-react';
+import { arrangeWorkflow } from '@/features/canvas-agent/application/workflowLayout';
+import { Rows3, Columns3, Check, MessageSquarePlus, MessageSquareText } from 'lucide-react';
 import { save } from '@tauri-apps/plugin-dialog';
 import { dirname, downloadDir, join } from '@tauri-apps/api/path';
 import { useTranslation } from 'react-i18next';
@@ -577,6 +578,21 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
           setIsDownloadMenuVisible(false);
         },
       });
+    }
+    if (isGroupNode(node) && node.data.workflowGroup) {
+      const tidy = (batch: boolean) => {
+        const state = useCanvasStore.getState();
+        const groupIds = batch ? state.nodes
+          .filter(n => n.data.workflowGroup && n.data.workflowBatchId === node.data.workflowBatchId)
+          .map(n => n.id) : [node.id];
+        state.applyWorkflow(arrangeWorkflow(state.nodes, state.edges, groupIds), state.edges);
+      };
+      actions.push(
+        { id: 'arrangeShot', icon: <Columns3 className={ICON_CLASS} />, label: t('nodeToolbar.arrangeShot'),
+          onSelect: () => tidy(false) },
+        { id: 'arrangeBatch', icon: <Rows3 className={ICON_CLASS} />, label: t('nodeToolbar.arrangeBatch'),
+          onSelect: () => tidy(true) },
+      );
     }
     if (isGroupNode(node)) {
       actions.push({

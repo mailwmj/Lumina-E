@@ -13,6 +13,7 @@ import {
   type CanvasSnapshot,
   type CanvasWaitForNodesInput,
 } from './protocol.js';
+import { workflowActionSchema, workflowToolSchemas } from './workflowSchema.js';
 import {
   buildNodeProgress,
   fingerprintNodeProgress,
@@ -137,10 +138,9 @@ export class CanvasSession {
     const snapshot = parseCanvasSnapshot(value, previous);
     this.canvasStates.set(clientId, { snapshot, updatedAt: Date.now() });
     this.activeClientId = clientId;
-    if (
-      previous
-      && (previous.projectId !== snapshot.projectId || previous.revision !== snapshot.revision)
-    ) {
+    if (previous && previous.projectId !== snapshot.projectId) {
+      this.markClientRequestsStale(clientId, 'project_changed');
+    } else if (previous && previous.revision !== snapshot.revision) {
       this.proposals.forEach((proposal) => {
         if (
           proposal.clientId === clientId
@@ -233,6 +233,11 @@ export class CanvasSession {
       );
     }
 
+    if (Object.hasOwn(workflowToolSchemas, name)) {
+      return this.createAction(clientId, snapshot, workflowActionSchema.parse({
+        ...input, type: name.slice('canvas_'.length),
+      }));
+    }
     if (name === 'canvas_import_images') {
       return this.createAction(clientId, snapshot, {
         type: 'import_images',
@@ -377,6 +382,7 @@ export class CanvasSession {
     if (!proposal) {
       throw new CanvasAgentError('PROPOSAL_NOT_FOUND', 'The canvas change proposal was not found.');
     }
+    this.assertActiveProject(proposal.changeSet.projectId);
     return this.toProposalStatus(proposal);
   }
 
@@ -486,6 +492,7 @@ export class CanvasSession {
     if (!action) {
       throw new CanvasAgentError('ACTION_NOT_FOUND', 'The canvas action was not found.');
     }
+    this.assertActiveProject(action.request.projectId);
     const status = this.toActionStatus(action);
     this.compactDeliveredActionResult(action);
     return status;
@@ -510,6 +517,12 @@ export class CanvasSession {
       return;
     }
     action.result = omitDataUrls(action.result);
+  }
+
+  private assertActiveProject(projectId: string): void {
+    if (this.requireActiveState().snapshot.projectId !== projectId) {
+      throw new CanvasAgentError('PROJECT_CHANGED', 'This request belongs to another project.');
+    }
   }
 
   private requireActiveState(): { clientId: string; snapshot: CanvasSnapshot } {

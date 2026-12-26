@@ -192,8 +192,8 @@ export async function managedChangePassword(
   });
 }
 
-export async function managedCatalog(): Promise<PublicModel[]> {
-  return await invoke<PublicModel[]>('managed_catalog');
+export async function managedCatalog(forceRefresh?: boolean): Promise<PublicModel[]> {
+  return await invoke<PublicModel[]>('managed_catalog', { forceRefresh });
 }
 
 export async function agentChatStream(

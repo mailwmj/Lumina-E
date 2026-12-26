@@ -2,6 +2,48 @@
 
 `@lumina/canvas-agent` connects an external MCP client to the project currently open in Lumina.
 
+## Desktop setup
+
+In **Settings > External Agent**, enable access for trusted local clients. Copy the generated
+`mcpServers` JSON, or use the same `command` and `args` fields in your client's stdio settings.
+Codex users can instead copy and run the displayed registration command. Keep the paths private.
+No token belongs in your MCP client configuration. Restart the client and open a Lumina project.
+The packaged server supports MCP 2026-07-28 discovery and legacy initialization.
+
+## Shot workflows
+
+Read `canvas_get_state` and call `canvas_list_models` with its `projectId`. Use the exact public
+model IDs or omit them to select compatible models. Review the resolved settings after building.
+For example, `canvas_build_workflow` can reuse an existing image and prepare a second shot
+with four candidates. Replace the project, revision and image placeholders with live IDs.
+
+```json
+{
+  "projectId": "<project>",
+  "baseRevision": "<revision>",
+  "shots": [
+    { "id": "01", "video": { "prompt": "Pan left", "references": ["<image node>"] } },
+    {
+      "id": "02",
+      "image": { "prompt": "A moonlit harbor", "outputCount": 4 },
+      "video": { "prompt": "Drift forward", "inputMode": "first-last", "references": ["$image", "<image node>"] }
+    }
+  ]
+}
+```
+
+To import files in the same undo step, add `images` with a distinct `clientId` and absolute
+`source` per file. Use those client IDs in reference order. Building never starts generation.
+
+Only after explicit authorization for the charges, pass a fresh `requestId`, the current
+`projectId` and `baseRevision`, and the generator `nodeIds` to `canvas_run_workflow`.
+Include both stages to use the first successful batch's first candidate automatically when
+nothing is pinned. A failed candidate blocks that dependency. To pick manually, run only the
+image stage, inspect ready nodes with `canvas_get_node_images`, call
+`canvas_select_workflow_image`, refresh the revision, then run the video stage with a new ID.
+Use `canvas_workflow_status` with the same project and request ID after a reconnect.
+Keep the project open. Never create another request ID just to retry a lost response.
+
 ## Development setup
 
 From the Lumina repository root:

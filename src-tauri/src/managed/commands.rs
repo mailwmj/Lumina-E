@@ -85,8 +85,13 @@ pub async fn managed_change_password(
 #[tauri::command]
 pub async fn managed_catalog(
     state: State<'_, ManagedState>,
+    force_refresh: Option<bool>,
 ) -> Result<Vec<PublicModel>, ManagedError> {
-    state.catalog().await
+    if force_refresh == Some(true) {
+        state.refresh_catalog().await
+    } else {
+        state.catalog().await
+    }
 }
 
 #[tauri::command]

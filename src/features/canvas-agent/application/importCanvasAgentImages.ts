@@ -31,6 +31,17 @@ export interface ImportCanvasAgentImagesResult {
   }>;
 }
 
+export async function prepareAgentImages(projectId: string, images: CanvasAgentImportImageInput[]) {
+  return await Promise.all(images.map(async (image) => ({
+    input: image,
+    prepared: await prepareNodeImage(
+      image.source,
+      CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
+      projectId
+    ),
+  })));
+}
+
 export async function importCanvasAgentImages({
   projectId,
   images,
@@ -43,14 +54,7 @@ export async function importCanvasAgentImages({
     throw new Error(`Duplicate imported image clientId: ${duplicateClientId}`);
   }
 
-  const preparedImages = await Promise.all(images.map(async (image) => ({
-    input: image,
-    prepared: await prepareNodeImage(
-      image.source,
-      CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
-      projectId
-    ),
-  })));
+  const preparedImages = await prepareAgentImages(projectId, images);
   assertCurrent();
   if (useProjectStore.getState().getCurrentProject()?.id !== projectId) {
     throw new Error('The active project changed while images were being prepared.');

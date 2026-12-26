@@ -1,3 +1,4 @@
+import { publicNodeField } from './agentPublicData';
 import type { Viewport } from '@xyflow/react';
 
 import type {
@@ -27,6 +28,7 @@ const AGENT_ACTIONS = [
   'import_images',
   'run_nodes',
   'get_node_images',
+  'list_models', 'build_workflow', 'run_workflow', 'workflow_status', 'select_workflow_image',
 ] as const;
 
 const AGENT_RESTRICTIONS = [
@@ -136,7 +138,7 @@ function selectReadableData(
   return Object.fromEntries(
     readableFields.flatMap((field) => (
       Object.prototype.hasOwnProperty.call(data, field)
-        ? [[field, data[field]]]
+        ? [[field, publicNodeField(field, data[field])]]
         : []
     ))
   );
@@ -176,6 +178,7 @@ function createNodeDataFingerprint(
   }
   const fingerprint = createFingerprint({
     data: readableData,
+    parameters: data.extraParams,
     media: collectMediaIdentities(data),
   });
   const nextCachedByType = cachedByType ?? new Map<CanvasNodeType, string>();

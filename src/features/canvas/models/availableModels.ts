@@ -1,5 +1,5 @@
 import type { PublicModel } from '@/commands/managed';
-import { AUTO_REQUEST_ASPECT_RATIO } from '@/features/canvas/domain/canvasNodes';
+import { AUTO_REQUEST_ASPECT_RATIO, type ImageEditNodeData } from '@/features/canvas/domain/canvasNodes';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import {
   MANAGED_PROVIDER_ID,
@@ -76,6 +76,15 @@ export function resolveConfiguredImageModel(
     : undefined;
 
   return selectedLastModel ?? models[0];
+}
+
+export function isPinnedImageSelectionUnavailable(data: ImageEditNodeData, model: ImageModelDefinition) {
+  return data.workflowStrictModel === true && (
+    data.model !== model.id
+    || !model.resolutions.some(item => item.value === data.size)
+    || (data.requestAspectRatio && data.requestAspectRatio !== AUTO_REQUEST_ASPECT_RATIO
+      && !model.aspectRatios.some(item => item.value === data.requestAspectRatio))
+  );
 }
 
 export function resolveImageModelResolution(

@@ -387,6 +387,9 @@ function validateNodeDataPatch(
   if (serialized.length > MAX_DATA_JSON_LENGTH) {
     throw new CanvasChangeSetError('NODE_DATA_TOO_LARGE', 'Node data is too large.');
   }
+  if (nodeType === CANVAS_NODE_TYPES.imageEdit && normalizedData.model) {
+    normalizedData.workflowStrictModel = true;
+  }
   return normalizedData;
 }
 
@@ -425,6 +428,9 @@ function validateFieldValue(field: string, value: unknown): unknown {
       throw new CanvasChangeSetError('INVALID_FIELD_VALUE', `Field ${field} must be an integer from 1 to 9.`);
     }
     return value;
+  }
+  if (field === 'inputMode' && value !== 'automatic' && value !== 'first-last') {
+    throw new CanvasChangeSetError('INVALID_FIELD_VALUE', 'Unsupported video input mode.');
   }
   if (field === 'duration') {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 1 || value > 60) {

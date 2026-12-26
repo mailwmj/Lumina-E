@@ -28,7 +28,8 @@ export function selectCanvasDuplicationSource(
 ): CanvasDuplicationSnapshot {
   const source = snapshot ?? { nodes, edges };
   const selectedIds = new Set(sourceNodeIds);
-  const sourceNodes = source.nodes.filter((node) => selectedIds.has(node.id));
+  const shots = new Set(source.nodes.filter(n => selectedIds.has(n.id) && n.data.workflowGroup).map(n => n.id));
+  const sourceNodes = source.nodes.filter(n => selectedIds.has(n.id) || shots.has(n.parentId ?? ''));
   const sourceIds = new Set(sourceNodes.map((node) => node.id));
 
   return {
@@ -94,4 +95,33 @@ export function sortCanvasEdgesForDuplication(edges: CanvasEdge[]): CanvasEdge[]
       return inputOrder || left.index - right.index;
     })
     .map(({ edge }) => edge);
+}
+
+/** Called after all clone IDs exist. Never bind a copied video to a generator in the original shot. */
+export function remapWorkflowCopies(
+  sources: CanvasNode[], nodes: CanvasNode[], ids: ReadonlyMap<string, string>,
+): CanvasNode[] {
+  const groups = new Set(sources.filter(n => n.data.workflowGroup).map(n => n.id));
+  if (!groups.size && !sources.some(n => n.data.workflowImageNodeId)) return [];
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const batchId = ids.get(groups.values().next().value ?? '');
+  const replacements: CanvasNode[] = [];
+  for (const source of sources) {
+    const copy = byId.get(ids.get(source.id) ?? '');
+    if (!copy) continue;
+    const data = { ...copy.data };
+    if (source.data.workflowGroup) data.workflowBatchId = batchId;
+    const parentId = source.parentId && groups.has(source.parentId) ? ids.get(source.parentId) : undefined;
+    if (typeof source.data.workflowImageNodeId === 'string') {
+      data.workflowImageNodeId = ids.get(source.data.workflowImageNodeId);
+      data.workflowSelectedImageId = data.workflowImageNodeId && typeof source.data.workflowSelectedImageId === 'string'
+        ? ids.get(source.data.workflowSelectedImageId) : undefined;
+      if (!data.workflowImageNodeId) data.workflowImageOrder = undefined;
+    } else if (!parentId && !source.data.workflowGroup) continue;
+    replacements.push({
+      ...copy, data,
+      ...(parentId && { parentId, position: source.position, extent: source.extent }),
+    });
+  }
+  return replacements;
 }

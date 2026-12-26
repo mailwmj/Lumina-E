@@ -11,7 +11,7 @@ import {
   type ExportVideoNodeData,
 } from '@/features/canvas/domain/canvasNodes';
 import { resolveFittedImageNodeSize, type ImageNodeSize } from './imageNodeSizing';
-import { resolveImageResultBatchPositions } from './imageResultPlacement';
+import { resolveGenerationResultPlacements } from './imageResultPlacement';
 
 export function resolveVideoResultNodeSize(aspectRatio: string): ImageNodeSize {
   return resolveFittedImageNodeSize(
@@ -55,7 +55,7 @@ export function createVideoOutputNode({
     ? data.aspectRatio
     : '16:9';
   const size = resolveVideoResultNodeSize(aspectRatio);
-  const [position] = resolveImageResultBatchPositions({
+  const [placement] = resolveGenerationResultPlacements({
     sourceNodeId,
     nodes: existingNodes,
     edges: existingEdges,
@@ -65,7 +65,7 @@ export function createVideoOutputNode({
 
   const [nodeId] = addNodeBatch([{
     type: CANVAS_NODE_TYPES.exportVideo,
-    position,
+    ...placement,
     width: size.width,
     height: size.height,
     data: {

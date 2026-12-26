@@ -15,15 +15,16 @@
     "test": "npm run build && node --import tsx --test src/index.node-test.ts src/canvas/session.node-test.ts src/server/http.node-test.ts src/server/mcp.node-test.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
-    "zod": "3.25.76"
+    "@modelcontextprotocol/server": "2.6.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
     "@types/node": "^26.6.12",
     "tsx": "^4.19.0",
     "typescript": "~5.7.3"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20.3.0"
   }
 }

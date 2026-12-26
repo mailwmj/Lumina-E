@@ -1,3 +1,4 @@
+export const VIDEO_GENERATION_DEFAULT_WIDTH = 680;
 export const TEXT_GENERATION_DEFAULT_WIDTH = 520;
 // The compact node has 232px of rendered geometry: 13px of effective
 // border/edge inset, a 179px labeled prompt section, an 8px gap, and a 32px

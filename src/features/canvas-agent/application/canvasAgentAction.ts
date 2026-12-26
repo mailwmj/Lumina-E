@@ -1,3 +1,4 @@
+import { workflowActionSchema } from '../../../../canvas-agent/src/canvas/workflowSchema';
 import type {
   CanvasAgentActionRequest,
   PendingCanvasAgentAction,
@@ -81,6 +82,11 @@ function parseActionRequest(value: unknown): CanvasAgentActionRequest {
     };
   }
 
+  const workflow = workflowActionSchema.safeParse(request);
+  if (workflow.success) return workflow.data;
+  if (workflow.error.issues[0]?.code !== 'invalid_union') {
+    throw new CanvasAgentActionError('INVALID_ACTION', 'Invalid workflow parameters.');
+  }
   throw new CanvasAgentActionError('UNKNOWN_ACTION', 'The canvas action type is not allowed.');
 }
 

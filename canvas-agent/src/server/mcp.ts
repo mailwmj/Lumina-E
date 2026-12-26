@@ -1,6 +1,5 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { ZodError } from 'zod';
+import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
 
 import type { CanvasAgentConfig } from '../config.js';
 import {
@@ -22,27 +21,30 @@ const MCP_TOOL_TIMEOUT_MS = 35_000;
 
 const MCP_INSTRUCTIONS = [
   'Calls follow business phases; there is no fixed total call limit. Avoid repeated full-state reads without a state change or reason.',
-  'Use one canvas_propose_changes per atomic setup phase; include complete node data and same-batch clientId connections instead of splitting by object or field.',
-  'Use terminal results directly; call status tools only when the initial result is pending.',
-  'Call canvas_run_nodes only after the user has explicitly authorized the visible setup.',
+  'For low-level editing, use one canvas_propose_changes per atomic setup phase; include complete node data and same-batch clientId connections instead of splitting by object or field.',
+  'Use terminal results directly. Poll canvas_get_action_status or canvas_get_change_status only when the initial action or proposal is pending.',
+  'Use canvas_list_models then canvas_build_workflow for multi-shot setups. Building never initiates generation.',
+  'Call canvas_run_workflow or canvas_run_nodes only after the user has explicitly authorized generation. Recover a workflow by requestId with canvas_workflow_status.',
   'Lumina exposes only the project currently open in the desktop app.',
   'Read canvas_get_state before changing the canvas and reuse its projectId and revision.',
-  'Import user-provided images in one canvas_import_images batch; absolute local paths, file URLs, HTTP(S) URLs, and raster image data URLs are supported.',
-  'Create one existing imageNode per distinct shot, omit create_node.position for automatic readable column layout, and connect references in the same order used by 图片 1, 图片 2, and subsequent prompt labels.',
+  'Supply images directly in canvas_build_workflow or import separately in one canvas_import_images batch; absolute local paths, file URLs, HTTP(S) URLs, and raster image data URLs are supported.',
+  'For low-level creation, omit create_node.position for automatic layout and connect references in prompt order.',
   'Use displayName only for a concise canvas title of at most 80 characters; keep the complete generation instruction in prompt.',
   'canvas_propose_changes validates and atomically applies one bounded change set without an in-app approval step.',
-  'After a run, use canvas_wait_for_nodes with the returned result node IDs for compact progress; repeat waits as needed until every target is terminal.',
+  'After canvas_run_nodes, use canvas_wait_for_nodes with the returned result node IDs for compact progress; repeat waits as needed until every target is terminal.',
   'Use canvas_get_node_images with explicit ready result node IDs to inspect outputs.',
   'Deletion and arbitrary result-node creation remain unavailable.',
 ].join(' ');
 
-export async function startMcpServer(config: CanvasAgentConfig): Promise<void> {
-  const server = new McpServer(
-    { name: 'lumina-canvas', version: '0.2.0' },
-    { instructions: MCP_INSTRUCTIONS }
-  );
-  canvasAgentToolNames.forEach((name) => registerTool(server, config, name));
-  await server.connect(new StdioServerTransport());
+export function startMcpServer(config: CanvasAgentConfig): void {
+  serveStdio(() => {
+    const server = new McpServer(
+      { name: 'lumina-canvas', version: '0.3.0' },
+      { instructions: MCP_INSTRUCTIONS }
+    );
+    canvasAgentToolNames.forEach((name) => registerTool(server, config, name));
+    return server;
+  }, { legacy: 'serve' });
 }
 
 function registerTool(
@@ -55,12 +57,11 @@ function registerTool(
     name,
     {
       description: canvasAgentToolDescriptions[name],
-      inputSchema: schema.shape,
+      inputSchema: schema,
     },
-    async (rawInput: unknown) => {
+    async (input: unknown, context: ServerContext) => {
       try {
-        const input = schema.parse(rawInput);
-        const result = await postTool(config, name, input);
+        const result = await postTool(config, name, input, context.mcpReq.signal);
         return {
           content: toMcpContent(result),
         };
@@ -102,9 +103,17 @@ function stripImageDataUrls(
   const record = value as Record<string, unknown>;
   const dataUrl = typeof record.dataUrl === 'string' ? record.dataUrl : '';
   const match = dataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\r\n]+)$/i);
-  const metadata: Record<string, unknown> = {};
+  const metadata: Record<string, unknown> = Object.create(null);
   Object.entries(record).forEach(([key, entry]) => {
     if (key === 'dataUrl' && match) {
+      return;
+    }
+    if (key === 'sourceFileName' && typeof entry === 'string') {
+      metadata[key] = entry.split(/[?#]/, 1)[0].split(/[\\/]/).at(-1);
+      return;
+    }
+    if ((key === 'error' || key === 'generationError' || key === 'message') && typeof entry === 'string') {
+      metadata[key] = publicDiagnostic(entry);
       return;
     }
     metadata[key] = stripImageDataUrls(entry, images);
@@ -121,7 +130,8 @@ function stripImageDataUrls(
 async function postTool(
   config: CanvasAgentConfig,
   name: CanvasAgentToolName,
-  input: unknown
+  input: unknown,
+  signal: AbortSignal
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -132,13 +142,13 @@ async function postTool(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ name, input }),
-      signal: AbortSignal.timeout(MCP_TOOL_TIMEOUT_MS),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(MCP_TOOL_TIMEOUT_MS)]),
+      redirect: 'error',
     });
-  } catch (error) {
+  } catch {
     throw new CanvasAgentError(
       'BRIDGE_UNAVAILABLE',
-      'Lumina Canvas Agent is not running or cannot be reached.',
-      error instanceof Error ? error.message : String(error)
+      'Cannot reach the Lumina bridge. Check workflow status by requestId before retrying generation.'
     );
   }
 
@@ -146,7 +156,7 @@ async function postTool(
   if (!response.ok || !body.ok) {
     throw new CanvasAgentError(
       body.error?.code ?? 'TOOL_CALL_FAILED',
-      body.error?.message ?? 'The canvas tool call failed.',
+      publicDiagnostic(body.error?.message ?? 'The canvas tool call failed.'),
       body.error?.details
     );
   }
@@ -157,15 +167,15 @@ function toErrorPayload(error: unknown): CanvasAgentErrorPayload {
   if (error instanceof CanvasAgentError) {
     return error.toPayload();
   }
-  if (error instanceof ZodError) {
-    return {
-      code: 'INVALID_ARGUMENTS',
-      message: 'The MCP tool arguments are invalid.',
-      details: error.issues,
-    };
-  }
   return {
     code: 'INTERNAL_ERROR',
-    message: error instanceof Error ? error.message : String(error),
+    message: 'The canvas bridge returned an invalid response.',
   };
+}
+
+// Native IO diagnostics can contain private paths or signed service URLs.
+function publicDiagnostic(message: string): string {
+  return /[\/\\]|\b(?:bearer|authorization|password|token)\b/i.test(message)
+    ? 'Private diagnostic omitted. Check the operation in Lumina.'
+    : message;
 }

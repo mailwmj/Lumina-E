@@ -1,3 +1,5 @@
+mod catalog;
+
 use crate::managed::control_plane::{
     resolve_control_plane_base_url, AuthedCallError, ControlPlaneClient, LogoutOutcome,
 };
@@ -573,30 +575,6 @@ impl ManagedState {
         }
     }
 
-    pub async fn catalog(&self) -> Result<Vec<PublicModel>, ManagedError> {
-        let start_epoch = {
-            let guard = self.session.read().expect("managed session lock poisoned");
-            let Some(session) = guard.as_ref() else {
-                return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
-            };
-            let epoch = self.epoch();
-            if session.routes_are_fresh(Instant::now()) {
-                return Ok(session.models.clone());
-            }
-            epoch
-        };
-
-        self.ensure_fresh_routes(start_epoch).await?;
-        let guard = self.session.read().expect("managed session lock poisoned");
-        if self.epoch.load(Ordering::SeqCst) != start_epoch {
-            return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
-        }
-        let Some(session) = guard.as_ref() else {
-            return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
-        };
-        Ok(session.models.clone())
-    }
-
     /// Resolve the active route for `public_model_id`.
     /// Refreshes runtime-config single-flight when the 15-minute route TTL has expired.
     /// Returns `model_unavailable` if the model is absent from the active catalog.
@@ -622,7 +600,7 @@ impl ManagedState {
             epoch
         };
 
-        self.ensure_fresh_routes(start_epoch).await?;
+        self.ensure_fresh_routes(start_epoch, false).await?;
         let guard = self.session.read().expect("managed session lock poisoned");
         if self.epoch.load(Ordering::SeqCst) != start_epoch {
             return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
@@ -671,7 +649,7 @@ impl ManagedState {
             epoch
         };
 
-        match self.ensure_fresh_routes(start_epoch).await {
+        match self.ensure_fresh_routes(start_epoch, false).await {
             Ok(()) => {
                 let guard = self.session.read().expect("managed session lock poisoned");
                 if self.epoch.load(Ordering::SeqCst) != start_epoch {
@@ -797,7 +775,11 @@ impl ManagedState {
         }
     }
 
-    async fn ensure_fresh_routes(&self, start_epoch: u64) -> Result<(), ManagedError> {
+    async fn ensure_fresh_routes(
+        &self,
+        start_epoch: u64,
+        force_refresh: bool,
+    ) -> Result<(), ManagedError> {
         let _gate = self.refresh_gate.lock().await;
         let (mut access, refresh_token, access_expired) = {
             let guard = self.session.read().expect("managed session lock poisoned");
@@ -807,7 +789,7 @@ impl ManagedState {
             let Some(session) = guard.as_ref() else {
                 return Err(ManagedError::non_retryable(ManagedErrorCode::AuthExpired));
             };
-            if session.routes_are_fresh(Instant::now()) {
+            if !force_refresh && session.routes_are_fresh(Instant::now()) {
                 return Ok(());
             }
             (
@@ -998,8 +980,25 @@ mod tests {
         events
     }
 
+    #[tokio::test]
+    async fn explicit_catalog_refresh_never_passes_off_cached_models_as_live() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = session_at(format!("http://{}", listener.local_addr().unwrap()));
+        drop(listener);
+        let config = runtime_config_json(900, serde_json::json!([]));
+        state
+            .commit_runtime_config(state.epoch(), serde_json::from_str(&config).unwrap())
+            .unwrap();
+        assert!(state.catalog().await.is_ok());
+        assert!(state.refresh_catalog().await.is_err());
+    }
+
     fn state_with_session() -> ManagedState {
-        let state = ManagedState::with_base_url("https://upstream.invalid".to_string());
+        session_at("https://upstream.invalid".to_string())
+    }
+
+    fn session_at(url: String) -> ManagedState {
+        let state = ManagedState::with_base_url(url);
         let tokens = serde_json::from_str(&tokens_json(
             "access",
             "2099-01-01T00:00:00Z",

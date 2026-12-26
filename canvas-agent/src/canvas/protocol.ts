@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { importImagesSchema, workflowToolSchemas, type WorkflowAction } from './workflowSchema.js';
+
 export const CANVAS_AGENT_PROTOCOL_VERSION = 2;
 
 export const canvasAgentToolNames = [
@@ -13,6 +15,11 @@ export const canvasAgentToolNames = [
   'canvas_wait_for_nodes',
   'canvas_get_node_images',
   'canvas_get_action_status',
+  'canvas_list_models',
+  'canvas_build_workflow',
+  'canvas_run_workflow',
+  'canvas_workflow_status',
+  'canvas_select_workflow_image',
 ] as const;
 
 export type CanvasAgentToolName = (typeof canvasAgentToolNames)[number];
@@ -22,12 +29,7 @@ const positionSchema = z.object({
   y: z.number().finite(),
 }).strict();
 
-const nodeDataSchema = z.record(z.unknown());
-
-const imageSourceSchema = z.string().trim().min(1).max(10_000_000).refine(
-  isSupportedImageSource,
-  'source must be an absolute local path, file URL, HTTP(S) URL, or raster image data URL'
-);
+const nodeDataSchema = z.record(z.string(), z.unknown());
 
 export const canvasChangeOperationSchema = z.discriminatedUnion('type', [
   z.object({
@@ -68,12 +70,7 @@ export type CanvasChangeSet = z.infer<typeof canvasChangeSetSchema>;
 export const canvasImportImagesSchema = z.object({
   projectId: z.string().trim().min(1).max(160),
   baseRevision: z.string().trim().min(1).max(160),
-  images: z.array(z.object({
-    clientId: z.string().trim().min(1).max(80),
-    source: imageSourceSchema,
-    fileName: z.string().trim().min(1).max(260).optional(),
-    displayName: z.string().trim().min(1).max(200).optional(),
-  }).strict()).min(1).max(12),
+  images: importImagesSchema,
   position: positionSchema.optional(),
 }).strict();
 
@@ -96,6 +93,7 @@ export const canvasWaitForNodesSchema = z.object({
 }).strict();
 
 export const canvasAgentToolSchemas = {
+  ...workflowToolSchemas,
   canvas_get_state: z.object({}).strict(),
   canvas_get_selection: z.object({}).strict(),
   canvas_get_capabilities: z.object({}).strict(),
@@ -110,9 +108,14 @@ export const canvasAgentToolSchemas = {
   canvas_get_action_status: z.object({
     actionId: z.string().uuid(),
   }).strict(),
-} satisfies Record<CanvasAgentToolName, z.AnyZodObject>;
+} satisfies Record<CanvasAgentToolName, z.ZodObject>;
 
 export const canvasAgentToolDescriptions: Record<CanvasAgentToolName, string> = {
+  canvas_list_models: 'Query live public image and video models, accepted inputs, parameter limits and available pricing before planning shots. Use exact model IDs.',
+  canvas_build_workflow: 'Build up to 24 ordered shot groups in one edit. Import up to 12 images or reuse existing image nodes by ID. Link video references in order (first then last for first-last). No generation or charge. Review resolved settings before running.',
+  canvas_run_workflow: 'Only after explicit user authorization for generation and charges. Pass both image and video generator IDs to run dependencies automatically. A selected image stays pinned. Otherwise the first candidate is used after all succeed. Pass only image generator IDs to review before video. Reuse the same requestId for retries. Use a fresh ID only for an intentional new run.',
+  canvas_workflow_status: 'Read progress and results by requestId, including after reconnecting. Prefer this over resubmission. Inspect ready images with canvas_get_node_images.',
+  canvas_select_workflow_image: 'Choose an existing image candidate for a video node without running it. Read the new revision before using canvas_run_workflow.',
   canvas_get_state: 'Read the live state of the project currently open in Lumina, including nodes, edges, selection, viewport, revision, and selected image previews.',
   canvas_get_selection: 'Read the currently selected Lumina canvas nodes and any explicitly selected compressed image previews.',
   canvas_get_capabilities: 'Read the node types, editable fields, and connection capabilities allowed for external Agents.',
@@ -122,7 +125,7 @@ export const canvasAgentToolDescriptions: Record<CanvasAgentToolName, string> = 
   canvas_run_nodes: 'Run up to 12 existing Lumina image-generation nodes in parallel after validating the active project, canvas revision, prompts, references, and configured models.',
   canvas_wait_for_nodes: 'Wait until any of up to 12 target nodes changes or the timeout expires, then return compact per-node generation progress without the full canvas or capabilities registry.',
   canvas_get_node_images: 'Read status metadata and vision-ready compressed previews for up to 12 image nodes in the active Lumina project. Local paths and original payloads are never returned.',
-  canvas_get_action_status: 'Poll an import, node-run, or node-image read only when its initial tool call returned pending.',
+  canvas_get_action_status: 'Poll a canvas action only when its initial tool call returned pending.',
 };
 
 export type CanvasImportImagesInput = z.infer<typeof canvasImportImagesSchema>;
@@ -131,6 +134,7 @@ export type CanvasWaitForNodesInput = z.infer<typeof canvasWaitForNodesSchema>;
 export type CanvasGetNodeImagesInput = z.infer<typeof canvasGetNodeImagesSchema>;
 
 export type CanvasActionRequest =
+  | WorkflowAction
   | ({ type: 'import_images' } & CanvasImportImagesInput)
   | ({ type: 'run_nodes' } & CanvasRunNodesInput)
   | ({ type: 'get_node_images' } & CanvasGetNodeImagesInput);
@@ -199,11 +203,6 @@ export class CanvasAgentError extends Error {
       ...(this.details === undefined ? {} : { details: this.details }),
     };
   }
-}
-
-function isSupportedImageSource(value: string): boolean {
-  return /^(?:https?:\/\/|file:\/\/|\/|[a-z]:[\\/]|\\\\)/i.test(value)
-    || /^data:image\/(?:png|jpe?g|webp|gif|bmp|tiff|avif);base64,/i.test(value);
 }
 
 export function isCanvasAgentToolName(value: unknown): value is CanvasAgentToolName {

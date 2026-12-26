@@ -1,3 +1,4 @@
+import { publicDiagnostic } from './agentPublicData';
 import { createPreviewDataUrl } from '@/features/canvas/application/imageData';
 import { getNodeSourceDataTypes } from '@/features/canvas/domain/nodeRegistry';
 import type { CanvasNode } from '@/features/canvas/domain/canvasNodes';
@@ -47,7 +48,7 @@ export async function buildCanvasAgentNodeImages({
     } catch (error) {
       return {
         ...metadata,
-        previewError: error instanceof Error ? error.message : String(error),
+        previewError: publicDiagnostic(error instanceof Error ? error.message : String(error)),
       };
     }
   }));
@@ -62,7 +63,7 @@ export async function buildCanvasAgentNodeImages({
 function buildNodeImageMetadata(node: CanvasNode) {
   const data = node.data as Record<string, unknown>;
   const generationError = typeof data.generationError === 'string'
-    ? data.generationError
+    ? publicDiagnostic(data.generationError)
     : null;
   return {
     nodeId: node.id,

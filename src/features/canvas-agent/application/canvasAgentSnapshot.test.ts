@@ -87,3 +87,18 @@ describe('external Agent canvas snapshots', () => {
     }]);
   });
 });
+
+it('keeps secrets and native diagnostics out of agent snapshots', () => {
+  const node = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 }, {
+    extraParams: { quality: 'high', headers: { Authorization: 'Bearer confidential' }, path: '/private/output' },
+  });
+  const result = canvasNodeFactory.createNode(CANVAS_NODE_TYPES.exportImage, { x: 0, y: 0 }, {
+    generationError: 'upload failed /private/output',
+  });
+  const snapshot = buildCanvasAgentSnapshot({
+    projectId: 'p', projectName: 'P', nodes: [node, result], edges: [],
+    selectedNodeIds: [], viewport: { x: 0, y: 0, zoom: 1 },
+  });
+  expect(JSON.stringify(snapshot)).not.toMatch(/private|confidential/);
+  expect(snapshot.nodes[0].data.extraParams).toMatchObject({ quality: 'high' });
+});

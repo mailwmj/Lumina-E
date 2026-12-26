@@ -125,6 +125,30 @@ test('serves an authenticated live canvas and stale proposal lifecycle over loop
       projectId: 'project-1',
       images: [{ nodeId: 'node-1', status: 'empty' }],
     });
+
+    const inFlight = callTool(baseUrl, 'canvas_list_models', { projectId: 'project-1' });
+    const modelRequest = await readSseEvent(eventReader, 'action_request');
+    assert.deepEqual(modelRequest.request, { type: 'list_models', projectId: 'project-1' });
+    await post(baseUrl, '/canvas/state?clientId=client-1', {
+      ...snapshot('revision-3'), projectId: 'project-2',
+    });
+    for (const query of [
+      { name: 'canvas_get_action_status', input: { actionId: actionEvent.actionId } },
+      { name: 'canvas_get_change_status', input: { proposalId: proposal.proposalId } },
+    ]) {
+      const res = await fetch(baseUrl + '/api/tools', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify(query),
+      });
+      assert.equal(res.status, 400);
+      const body = await res.json() as { error: { code: string }; result?: unknown };
+      assert.equal(body.error.code, 'PROJECT_CHANGED');
+      assert.equal(body.result, undefined);
+    }
+    const interrupted = await inFlight as { status: string; error: string };
+    assert.equal(interrupted.status, 'stale');
+    assert.equal(interrupted.error, 'project_changed');
   } finally {
     eventsController.abort();
     server.closeAllConnections();

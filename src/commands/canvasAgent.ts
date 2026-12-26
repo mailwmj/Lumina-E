@@ -5,6 +5,9 @@ export interface CanvasAgentRuntimeInfo {
   running: boolean;
   url: string | null;
   token: string | null;
+  registrationConfig: {
+    mcpServers: { lumina: { command: string; args: string[] } };
+  } | null;
   registrationCommand: string | null;
   error: string | null;
 }

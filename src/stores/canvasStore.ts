@@ -1,6 +1,7 @@
 import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { closedImageViewer, openedImageViewer, navigatedImageViewer, type ImageViewerItem, type ImageViewerState } from '@/features/canvas/application/imageViewerState';
 import { create } from 'zustand';
+import { planCanvasNodeBatch, type BatchNodeInput } from './canvasNodeBatch';
 import { classifyNodeChanges } from './canvasNodeChanges';
 import { logger } from '@/lib/logger';
 import {
@@ -232,6 +233,7 @@ interface CanvasState {
   onEdgesChange: (changes: EdgeChange<CanvasEdge>[]) => void;
   onConnect: (connection: Connection) => void;
   onConnectBatch: (connections: Connection[]) => number;
+  applyWorkflow: (nodes: CanvasNode[], edges: CanvasEdge[]) => void;
   applyAgentChangeSet: (changeSet: CanvasChangeSet) => CanvasChangeApplyResult;
 
   setCanvasData: (nodes: CanvasNode[], edges: CanvasEdge[], history?: CanvasHistoryState) => void;
@@ -240,15 +242,7 @@ interface CanvasState {
     position: { x: number; y: number },
     data?: Partial<CanvasNodeData>
   ) => string;
-  addNodeBatch: (
-    nodes: Array<{
-      type: CanvasNodeType;
-      position: { x: number; y: number };
-      data?: Partial<CanvasNodeData>;
-      width?: number;
-      height?: number;
-    }>
-  ) => string[];
+  addNodeBatch: (nodes: BatchNodeInput[]) => string[];
   addEdge: (
     source: string,
     target: string,
@@ -1112,6 +1106,15 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     return addedCount;
   },
 
+  applyWorkflow: (nodes, edges) => set(state => ({
+    nodes, edges,
+    history: {
+      past: pushSnapshot(state.history.past, createSnapshot(state.nodes, state.edges)),
+      future: [],
+    },
+    dragHistorySnapshot: null,
+  })),
+
   applyAgentChangeSet: (changeSet) => {
     let result: CanvasChangeApplyResult | null = null;
     set((state) => {
@@ -1218,49 +1221,20 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       return [];
     }
     const state = get();
-    let imageNodeOffset = 0;
-    const newNodes = nodeInputs.map(({ type, position, data = {}, width, height }) => {
-      const node = canvasNodeFactory.createNode(
-        type,
-        position,
-        applyDefaultDisplayName(
-          type,
-          applyNodeModelDefaults(type, data),
-          state.nodes,
-          imageNodeOffset
-        )
-      );
-      if (type === CANVAS_NODE_TYPES.imageEdit) {
-        imageNodeOffset += 1;
-      }
-      const hasExplicitSize =
-        typeof width === 'number' && Number.isFinite(width) && width > 1
-        && typeof height === 'number' && Number.isFinite(height) && height > 1;
-      if (!hasExplicitSize) {
-        return node;
-      }
-      const resolvedWidth = Math.round(width);
-      const resolvedHeight = Math.round(height);
-      return {
-        ...node,
-        width: resolvedWidth,
-        height: resolvedHeight,
-        style: {
-          ...(node.style ?? {}),
-          width: resolvedWidth,
-          height: resolvedHeight,
-        },
-      };
-    });
+    const { nodes, ids } = planCanvasNodeBatch(state.nodes, nodeInputs, ({ type, position, data = {} }, offset) =>
+      canvasNodeFactory.createNode(
+        type, position, applyDefaultDisplayName(type, applyNodeModelDefaults(type, data), state.nodes, offset)
+      )
+    );
     set({
-      nodes: [...state.nodes, ...newNodes],
+      nodes,
       history: {
         past: pushSnapshot(state.history.past, createSnapshot(state.nodes, state.edges)),
         future: [],
       },
       dragHistorySnapshot: null,
     });
-    return newNodes.map((node) => node.id);
+    return ids;
   },
 
   addEdge: (source, target, options) => {

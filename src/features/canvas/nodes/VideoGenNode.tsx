@@ -37,6 +37,7 @@ import { VideoReferencePicker, renderPromptWithHighlights } from '../ui/VideoRef
 import { resolveSeedanceVideoGraphInputs } from '@/features/canvas/application/seedanceVideoGraphInputs';
 import { resolveEffectivePromptForNode } from '@/features/canvas/application/textGenerationInputs';
 import {
+  VIDEO_GENERATION_DEFAULT_WIDTH,
   TEXT_GENERATION_MAX_HEIGHT,
   TEXT_GENERATION_MAX_WIDTH,
   resolveTextGenerationLayout,
@@ -62,7 +63,6 @@ type VideoGenNodeProps = NodeProps & {
   selected?: boolean;
 };
 
-const VIDEO_GENERATION_DEFAULT_WIDTH = 680;
 const VIDEO_GENERATION_MIN_WIDTH = 640;
 
 interface ReferencePreview {
@@ -130,15 +130,26 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const generationDisabledReason = plan ? plan.error : t('node.videoGen.validation.video_model_required');
   const estimate = plan?.estimatedSale;
 
+  // The generated image is a visual reservation only. Never submit a placeholder URL.
+  const pendingImage = data.workflowImageNodeId && !media.some(input =>
+    input.type === 'image' && input.sourceNodeId === data.workflowSelectedImageId)
+    ? data.workflowImageNodeId : undefined;
   const referencePreviews = useMemo<ReferencePreview[]>(() => {
     const nextIndexes: Record<SeedanceMediaType, number> = {
       image: 0,
       video: 0,
       audio: 0,
     };
-    return media.flatMap((input) => {
-      const url = input.url?.trim();
-      if (!url) {
+    const inputs = media.map(({ type, url, sourceNodeId }) => ({ type, url, sourceNodeId }));
+    if (pendingImage) {
+      const images = inputs.filter(input => input.type === 'image');
+      const before = images[data.workflowImageOrder ?? 0];
+      inputs.splice(before ? inputs.indexOf(before) : inputs.length, 0,
+        { type: 'image', url: '', sourceNodeId: pendingImage });
+    }
+    return inputs.flatMap((input) => {
+      const url = input.url?.trim() ?? '';
+      if (!url && input.sourceNodeId !== pendingImage) {
         return [];
       }
       nextIndexes[input.type] += 1;
@@ -160,7 +171,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
         referenceIndex,
       }];
     });
-  }, [isFirstLastMode, media, t]);
+  }, [data.workflowImageOrder, isFirstLastMode, media, pendingImage, t]);
 
   const layout = resolveTextGenerationLayout({
     width,
@@ -299,7 +310,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
     }
   };
 
-  const items = useMemo<ReferenceItem[]>(() => referencePreviews.map(({ type, referenceIndex, url }) => ({
+  const items = useMemo<ReferenceItem[]>(() => referencePreviews.filter(item => item.url).map(({ type, referenceIndex, url }) => ({
     type,
     index: referenceIndex,
     label: VIDEO_REFERENCE_LABEL[type] + referenceIndex,
@@ -312,7 +323,11 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   });
   const promptBindings = picker.inputProps(null, Math.max(0, ...items.map(item => item.index)), (textarea, cursor) =>
     resolveTextareaPickerAnchor(promptContainerRef.current, textarea, cursor, flowStore.getState().transform[2], 20));
-  const urls = (type: SeedanceMediaType) => items.flatMap(item => item.type === type && item.previewUrl ? [item.previewUrl] : []);
+  const urls = (type: SeedanceMediaType) => {
+    const values = items.flatMap(item => item.type === type && item.previewUrl ? [item.previewUrl] : []);
+    if (type === 'image' && pendingImage) values.splice(data.workflowImageOrder ?? 0, 0, '');
+    return values;
+  };
 
   const handleReferenceDragStart = useCallback((event: DragEvent<HTMLDivElement>, reference: ReferencePreview) => {
     if (!isFirstLastMode || reference.type !== 'image') {
@@ -366,6 +381,14 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
             style={{ height: layout.referenceImagesHeight }}
           >
             {referencePreviews.map((reference) => {
+              if (!reference.url) return (
+                <div key={reference.sourceNodeId}
+                  className="flex h-16 w-16 shrink-0 flex-col items-center justify-center rounded-md border border-dashed border-[var(--ui-border-strong)] text-[11px] text-text-muted"
+                >
+                  <span>{reference.label}</span>
+                  <span>{t('nodeToolbar.candidates')}</span>
+                </div>
+              );
               const isAudio = reference.type === 'audio';
               return (
                 <div
@@ -473,7 +496,9 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
         </div>
       </section>
 
-      {notice && <NodeInlineError message={notice} />}
+      {notice && (pendingImage && !polishError && model
+        ? <div role="status" className="shrink-0 rounded-md bg-white/5 px-2 py-1 text-node-sm text-text-muted">{notice}</div>
+        : <NodeInlineError message={notice} />)}
 
       {/* Footer (32px) */}
       <div className={`${NODE_CONTROL_FOOTER_CLASS} gap-1`}>
@@ -568,7 +593,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
             variant="muted"
             size="sm"
             className={`nodrag nowheel shrink-0 ${NODE_CONTROL_ICON_BUTTON_CLASS}`}
-            disabled={isPolishing || !model}
+            disabled={isPolishing || !model || !!pendingImage}
           >
             {isPolishing ? (
               <Loader2 className={`${NODE_CONTROL_ICON_CLASS} animate-spin`} strokeWidth={2.8} />

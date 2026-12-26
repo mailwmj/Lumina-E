@@ -3,7 +3,9 @@ import { NodeToolbar as ReactFlowNodeToolbar } from '@xyflow/react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useTranslation } from 'react-i18next';
 
-import { MessageSquarePlus, Check as AgentCheck } from 'lucide-react';
+import { useCanvasStore } from '@/stores/canvasStore';
+import { arrangeWorkflowSelection } from '@/features/canvas-agent/application/workflowLayout';
+import { Rows3, MessageSquarePlus, Check as AgentCheck } from 'lucide-react';
 import { canAddNodeToAgentChat, useAgentCanvasIndex } from '../application/agentCanvasIndex';
 import { canvasEventBus } from '../application/canvasServices';
 import { Check, Download, FolderOpen, Loader2 } from '@/components/ui/icons';
@@ -162,7 +164,12 @@ export const MultiSelectionActionToolbar = memo(({
     }
   }, []);
 
-  if (selectedNodes.length < 2 || (downloadableImages.length === 0 && agentNodeIds.length === 0)) {
+  const canTidy = useCanvasStore(({ nodes }) => {
+    const groups = new Set(nodes.filter(n => n.data.workflowGroup).map(n => n.id));
+    return nodes.some(n => selectedNodeIds.includes(n.id) && (groups.has(n.id) || groups.has(n.parentId ?? '')));
+  });
+
+  if (selectedNodes.length < 2 || (!canTidy && downloadableImages.length === 0 && agentNodeIds.length === 0)) {
     return null;
   }
 
@@ -180,6 +187,20 @@ export const MultiSelectionActionToolbar = memo(({
       className={NODE_TOOLBAR_CLASS}
     >
       <UiPanel className={NODE_TOOLBAR_PANEL_CLASS}>
+        {canTidy && <UiChipButton
+          className={TOOLBAR_CHIP_CLASS}
+          onClick={() => {
+            const state = useCanvasStore.getState();
+            const next = arrangeWorkflowSelection(state.nodes, state.edges, selectedNodeIds);
+            if (next === state.nodes) {
+              void showErrorDialog(t('nodeToolbar.tidyConflict'), t('common.error'));
+              return;
+            }
+            state.applyWorkflow(next, state.edges);
+          }}
+        >
+          <Rows3 className="h-3.5 w-3.5" />{t('nodeToolbar.arrangeSelection')}
+        </UiChipButton>}
         {agentNodeIds.length > 0 && (
           <UiChipButton
             className={TOOLBAR_CHIP_CLASS}

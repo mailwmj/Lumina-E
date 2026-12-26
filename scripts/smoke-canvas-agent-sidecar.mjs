@@ -1,10 +1,14 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repositoryRoot = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const requireAgent = createRequire(new URL('../canvas-agent/package.json', import.meta.url));
+const { Client } = requireAgent('@modelcontextprotocol/client');
+const { StdioClientTransport } = requireAgent('@modelcontextprotocol/client/stdio');
 const cliArgs = process.argv.slice(2);
 const target = readTarget(cliArgs) ?? resolveHostTarget();
 const extension = target.includes('windows') ? '.exe' : '';
@@ -17,6 +21,7 @@ const executable = readOption(cliArgs, '--executable')
     `lumina-canvas-agent-${target}${extension}`
   );
 const expectedTools = [
+  'canvas_build_workflow',
   'canvas_get_action_status',
   'canvas_get_capabilities',
   'canvas_get_change_status',
@@ -24,9 +29,13 @@ const expectedTools = [
   'canvas_get_selection',
   'canvas_get_state',
   'canvas_import_images',
+  'canvas_list_models',
   'canvas_propose_changes',
   'canvas_run_nodes',
+  'canvas_run_workflow',
+  'canvas_select_workflow_image',
   'canvas_wait_for_nodes',
+  'canvas_workflow_status',
 ];
 
 if (!fs.statSync(executable).isFile()) {
@@ -95,7 +104,24 @@ try {
   if (JSON.stringify(actualTools) !== JSON.stringify(expectedTools)) {
     throw new Error(`Unexpected MCP tools: ${JSON.stringify(actualTools)}`);
   }
-  process.stdout.write(`Canvas Agent native MCP smoke passed: ${executable}\n`);
+  const client = new Client({ name: 'lumina-native-smoke', version: '1' }, {
+    versionNegotiation: { mode: 'auto', probe: { timeoutMs: 5_000 } },
+  });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: executable, args: ['mcp', '--config', configFile],
+    }));
+    if (!client.getDiscoverResult()?.supportedVersions.includes('2026-07-28')) {
+      throw new Error('Native MCP server did not advertise the 2026-07-28 protocol.');
+    }
+    const tools = (await client.listTools()).tools.map(tool => tool.name).sort();
+    if (JSON.stringify(tools) !== JSON.stringify(expectedTools)) {
+      throw new Error('Unexpected 2026-07-28 tool list: ' + JSON.stringify(tools));
+    }
+  } finally {
+    await client.close();
+  }
+  process.stdout.write(`Canvas Agent native MCP smoke passed (2025-03-26 and 2026-07-28): ${executable}\n`);
 } finally {
   child.stdin.end();
   child.kill('SIGTERM');

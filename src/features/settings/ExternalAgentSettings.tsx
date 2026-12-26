@@ -28,7 +28,6 @@ export function ExternalAgentSettings({
   const [runtime, setRuntime] = useState<CanvasAgentRuntimeInfo | null>(null);
   const [health, setHealth] = useState<CanvasAgentHealthInfo | null>(null);
   const [runtimeError, setRuntimeError] = useState('');
-  const [commandCopied, setCommandCopied] = useState(false);
 
   useEffect(() => {
     if (!managedByLumina) {
@@ -78,15 +77,6 @@ export function ExternalAgentSettings({
       window.clearInterval(timer);
     };
   }, [managedByLumina]);
-
-  const copyRegistrationCommand = async () => {
-    if (!runtime?.registrationCommand) {
-      return;
-    }
-    await navigator.clipboard.writeText(runtime.registrationCommand);
-    setCommandCopied(true);
-    window.setTimeout(() => setCommandCopied(false), 1_500);
-  };
 
   const readiness = resolveReadiness(value.enabled, runtime, health, runtimeError);
 
@@ -140,34 +130,19 @@ export function ExternalAgentSettings({
             </p>
           )}
 
+          {runtime?.registrationConfig && (
+            <RegistrationSnippet
+              title={t('settings.externalAgentMcpConfig')}
+              description={t('settings.externalAgentMcpConfigDesc')}
+              value={JSON.stringify(runtime.registrationConfig, null, 2)}
+            />
+          )}
           {runtime?.registrationCommand && (
-            <div className="mt-5">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-medium text-text-dark">
-                    {t('settings.externalAgentCodexCommand')}
-                  </h3>
-                  <p className="mt-1 text-xs leading-5 text-text-muted">
-                    {t('settings.externalAgentCodexCommandDesc')}
-                  </p>
-                </div>
-                <UiIconButton
-                  type="button"
-                  className="h-8 w-8 shrink-0"
-                  label={commandCopied
-                    ? t('settings.externalAgentCommandCopied')
-                    : t('settings.externalAgentCopyCommand')}
-                  onClick={() => void copyRegistrationCommand()}
-                >
-                  {commandCopied
-                    ? <Check className="h-3.5 w-3.5" />
-                    : <Copy className="h-3.5 w-3.5" />}
-                </UiIconButton>
-              </div>
-              <pre className="ui-scrollbar mt-3 max-h-36 select-text overflow-auto rounded-lg whitespace-pre-wrap break-all border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-3 py-2.5 font-mono text-[11px] leading-5 text-text-dark">
-                {runtime.registrationCommand}
-              </pre>
-            </div>
+            <RegistrationSnippet
+              title={t('settings.externalAgentCodexCommand')}
+              description={t('settings.externalAgentCodexCommandDesc')}
+              value={runtime.registrationCommand}
+            />
           )}
         </section>
       ) : (
@@ -212,6 +187,62 @@ export function ExternalAgentSettings({
           </section>
         </>
       )}
+    </div>
+  );
+}
+
+function RegistrationSnippet({ title, description, value }: {
+  title: string;
+  description: string;
+  value: string;
+}) {
+  const { t } = useTranslation();
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  useEffect(() => {
+    if (copyStatus === 'idle') return;
+    const timer = window.setTimeout(() => setCopyStatus('idle'), 2_500);
+    return () => window.clearTimeout(timer);
+  }, [copyStatus]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopyStatus('copied');
+    } catch {
+      setCopyStatus('failed');
+    }
+  };
+
+  return (
+    <div className="mt-5">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-medium text-text-dark">
+            {title}
+          </h3>
+          <p className="mt-1 text-xs leading-5 text-text-muted">
+            {description}
+          </p>
+        </div>
+        <UiIconButton
+          type="button"
+          className="h-8 w-8 shrink-0"
+          label={copyStatus === 'copied'
+            ? t('settings.externalAgentCommandCopied')
+            : t('settings.externalAgentCopyCommand')}
+          onClick={() => void copy()}
+        >
+          {copyStatus === 'copied'
+            ? <Check className="h-3.5 w-3.5" />
+            : <Copy className="h-3.5 w-3.5" />}
+        </UiIconButton>
+      </div>
+      {copyStatus === 'failed' && (
+        <p role="alert" className="text-xs text-red-500">{t('settings.externalAgentCopyFailed')}</p>
+      )}
+      <pre className="ui-scrollbar mt-3 max-h-36 select-text overflow-auto rounded-lg whitespace-pre-wrap break-all border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-3 py-2.5 font-mono text-[11px] leading-5 text-text-dark">
+        {value}
+      </pre>
     </div>
   );
 }

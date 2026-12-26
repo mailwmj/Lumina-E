@@ -1,3 +1,4 @@
+import { VIDEO_GENERATION_DEFAULT_WIDTH } from '@/features/canvas/application/textGenerationLayout';
 import type { Viewport } from '@xyflow/react';
 
 import { rectsCollide, type CanvasRect } from '@/features/canvas/application/imageResultPlacement';
@@ -142,6 +143,9 @@ function estimateCanvasAgentNodeSize(nodeType?: CanvasNodeType): {
     || nodeType === CANVAS_NODE_TYPES.storyboardGen
   ) {
     return { width: 520, height: 380 };
+  }
+  if (nodeType === CANVAS_NODE_TYPES.autoVideo) {
+    return { width: VIDEO_GENERATION_DEFAULT_WIDTH, height: 360 };
   }
   if (
     nodeType === CANVAS_NODE_TYPES.videoFrame

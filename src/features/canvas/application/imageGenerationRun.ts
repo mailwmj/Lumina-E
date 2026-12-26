@@ -30,6 +30,7 @@ import {
   markImageOutputNodeFailed,
 } from '@/features/canvas/application/imageOutputBatch';
 import {
+  isPinnedImageSelectionUnavailable,
   resolveConfiguredImageModel,
   type ImageModelDefinition,
 } from '@/features/canvas/models';
@@ -217,7 +218,7 @@ export async function runImageGenerationNode(
     const configuredModel = resolveConfiguredImageModel({
       lastImageModelSelection: settings.lastImageModelSelection,
     }, sourceNode.data.model);
-    if (!configuredModel) {
+    if (!configuredModel || isPinnedImageSelectionUnavailable(sourceNode.data, configuredModel)) {
       throw new ImageGenerationRunError(
         'MODEL_REQUIRED',
         'No configured image model is available.'

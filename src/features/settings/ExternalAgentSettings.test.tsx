@@ -33,6 +33,10 @@ describe('ExternalAgentSettings', () => {
       running: true,
       url: 'http://127.0.0.1:17372',
       token: 'private-token',
+      registrationConfig: { mcpServers: { lumina: {
+        command: '/Applications/Lumina.app/Contents/MacOS/lumina-canvas-agent',
+        args: ['mcp', '--config', '/config/canvas-agent.json'],
+      } } },
       registrationCommand: "codex mcp add lumina -- '/Applications/Lumina.app/Contents/MacOS/lumina-canvas-agent' mcp --config '/config/canvas-agent.json'",
       error: null,
     });
@@ -67,6 +71,8 @@ describe('ExternalAgentSettings', () => {
 
     expect(container.textContent).toContain('当前项目：Project');
     expect(container.textContent).toContain('codex mcp add lumina');
+    const config = JSON.parse(container.querySelector('pre')?.textContent ?? '{}');
+    expect(config.mcpServers.lumina.args).toEqual(['mcp', '--config', '/config/canvas-agent.json']);
     expect(container.textContent).not.toContain('private-token');
     expect(container.querySelector('#external-agent-url')).toBeNull();
     expect(container.querySelector('#external-agent-token')).toBeNull();

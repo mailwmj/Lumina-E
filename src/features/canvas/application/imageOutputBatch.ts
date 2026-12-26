@@ -14,7 +14,7 @@ import {
 } from '@/features/canvas/domain/canvasNodes';
 import { resolveFittedImageNodeSize } from '@/features/canvas/application/imageNodeSizing';
 import {
-  resolveImageResultBatchPositions,
+  resolveGenerationResultPlacements,
 } from '@/features/canvas/application/imageResultPlacement';
 import i18n from '@/i18n';
 import { extractManagedError } from '@/commands/managed';
@@ -68,6 +68,14 @@ export interface ImageOutputNodeFailure {
   generationDebugContext: GenerationDebugContext;
 }
 
+export function resolveImageOutputSize(aspectRatio: string) {
+  return resolveFittedImageNodeSize(
+    aspectRatio,
+    { width: EXPORT_RESULT_NODE_DEFAULT_WIDTH, height: EXPORT_RESULT_NODE_LAYOUT_HEIGHT },
+    { minWidth: EXPORT_RESULT_NODE_MIN_WIDTH, minHeight: EXPORT_RESULT_NODE_MIN_HEIGHT }
+  );
+}
+
 export function createImageOutputBatchNodes({
   sourceNodeId,
   outputCount,
@@ -82,19 +90,9 @@ export function createImageOutputBatchNodes({
   targetResultNodeIds = [],
   updateNodeData,
 }: CreateImageOutputBatchInput): ImageOutputBatchNode[] {
-  const outputSize = resolveFittedImageNodeSize(
-    aspectRatio,
-    {
-      width: EXPORT_RESULT_NODE_DEFAULT_WIDTH,
-      height: EXPORT_RESULT_NODE_LAYOUT_HEIGHT,
-    },
-    {
-      minWidth: EXPORT_RESULT_NODE_MIN_WIDTH,
-      minHeight: EXPORT_RESULT_NODE_MIN_HEIGHT,
-    }
-  );
+  const outputSize = resolveImageOutputSize(aspectRatio);
   const newCount = outputCount - targetResultNodeIds.length;
-  const placements = newCount > 0 ? resolveImageResultBatchPositions({
+  const placements = newCount > 0 ? resolveGenerationResultPlacements({
     sourceNodeId,
     nodes: existingNodes,
     edges: existingEdges,
@@ -134,11 +132,11 @@ export function createImageOutputBatchNodes({
     updateNodeData?.(nodeId, buildData(outputIndex));
   });
   const nodeIds = placements.length > 0 ? addNodeBatch(
-    placements.map((position, index) => ({
+    placements.map((placement, index) => ({
       type: CANVAS_NODE_TYPES.exportImage,
       width: outputSize.width,
       height: outputSize.height,
-      position,
+      ...placement,
       data: buildData(targetResultNodeIds.length + index),
     }))
   ) : [];

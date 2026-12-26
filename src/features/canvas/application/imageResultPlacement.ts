@@ -4,7 +4,7 @@ import {
   type CanvasEdge,
   type CanvasNode,
 } from '@/features/canvas/domain/canvasNodes';
-import { resolveTextGenerationLayout } from './textGenerationLayout';
+import { resolveTextGenerationLayout, VIDEO_GENERATION_DEFAULT_WIDTH } from './textGenerationLayout';
 
 export interface ImageResultBatchSize {
   width: number;
@@ -43,11 +43,15 @@ function resolveNodeSize(node: CanvasNode, hasImageContext: boolean, hasTextCont
   const declaredHeight = typeof node.height === 'number' ? node.height : null;
 
   // A submission can create its outputs before React Flow measures the editor.
-  const initial = node.type === CANVAS_NODE_TYPES.imageEdit
-    ? resolveTextGenerationLayout({ hasImageContext, hasTextContext, hasResult: false })
+  const isVideo = node.type === CANVAS_NODE_TYPES.autoVideo;
+  const initial = node.type === CANVAS_NODE_TYPES.imageEdit || isVideo
+    ? resolveTextGenerationLayout({
+      hasImageContext: hasImageContext || (isVideo && !!node.data.workflowImageNodeId),
+      hasTextContext, hasResult: false,
+    })
     : { width: DEFAULT_NODE_WIDTH, height: 200 };
   return {
-    width: node.measured?.width ?? declaredWidth ?? styleWidth ?? initial.width,
+    width: node.measured?.width ?? declaredWidth ?? styleWidth ?? (isVideo ? VIDEO_GENERATION_DEFAULT_WIDTH : initial.width),
     height: node.measured?.height ?? declaredHeight ?? styleHeight ?? initial.height,
   };
 }
@@ -259,5 +263,71 @@ export function resolveImageResultBatchPositions({
     y: Math.round(
       blockPosition.y + Math.floor(index / columns) * (resultSize.height + IMAGE_RESULT_ITEM_GAP)
     ),
+  }));
+}
+
+export interface ResultPlacement {
+  position: { x: number; y: number };
+  parentId?: string;
+  parentSize?: ImageResultBatchSize;
+}
+
+export function workflowSlot(value: unknown): CanvasRect | undefined {
+  if (!value || typeof value !== 'object') return;
+  const rect = value as CanvasRect;
+  if ([rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)
+    && rect.width > 0 && rect.height > 0) return rect;
+}
+
+/**
+ * Workflow rows reserve output positions in parent coordinates. Use the free slot even
+ * after the editor has been moved. Never resize an ordinary group or move earlier takes.
+ */
+export function resolveGenerationResultPlacements(input: ImageResultBatchPlacementInput): ResultPlacement[] {
+  const { nodes, sourceNodeId, edges, resultCount, resultSize } = input;
+  const source = nodes.find(n => n.id === sourceNodeId);
+  const group = source?.parentId && nodes.find(n => n.id === source.parentId && n.data.workflowGroup === true);
+  if (!group) return resolveImageResultBatchPositions(input).map(position => ({ position }));
+
+  const rects = resolveCanvasNodeRects(nodes, edges);
+  const parent = rects.get(group.id)!;
+  const slot = workflowSlot(source.type === CANVAS_NODE_TYPES.imageEdit
+    ? group.data.workflowImageSlot : group.data.workflowVideoSlot);
+  const { columns, block } = resolveImageResultGrid(resultCount, resultSize);
+  const obstacles = nodes.filter(n => n.id !== group.id).map(n => rects.get(n.id)!);
+  const place = (x: number, y: number, parentSize: ImageResultBatchSize) => Array.from(
+    { length: resultCount },
+    (_, i) => ({
+      parentId: group.id, parentSize,
+      position: {
+        x: x + i % columns * (resultSize.width + IMAGE_RESULT_ITEM_GAP),
+        y: y + Math.floor(i / columns) * (resultSize.height + IMAGE_RESULT_ITEM_GAP),
+      },
+    }),
+  );
+  if (slot && block.width <= slot.width && block.height <= slot.height
+    && slot.x + slot.width <= parent.width && slot.y + slot.height <= parent.height) {
+    const x = Math.round(slot.x + (slot.width - block.width) / 2);
+    const y = Math.round(slot.y + (slot.height - block.height) / 2);
+    if (!obstacles.some(r => rectsCollide(r, { x: parent.x + x, y: parent.y + y, ...block }))) {
+      return place(x, y, { width: parent.width, height: parent.height });
+    }
+  }
+
+  // Reruns extend just this shot. If the extension is blocked, preserve parent-relative
+  // movement outside the frame instead of covering another shot or clamping onto a sibling.
+  const x = parent.width + IMAGE_RESULT_BATCH_GAP;
+  const y = Math.max(68, Math.round((parent.height - block.height) / 2));
+  const expanded = {
+    width: x + block.width + IMAGE_RESULT_BATCH_GAP,
+    height: Math.max(parent.height, y + block.height + IMAGE_RESULT_BATCH_GAP),
+  };
+  const clear = nodes.every(n => n.id === group.id || n.parentId === group.id
+    || !rectsCollide(rects.get(n.id)!, { ...parent, ...expanded }));
+  if (clear && !obstacles.some(r => rectsCollide(r, { x: parent.x + x, y: parent.y + y, ...block }))) {
+    return place(x, y, expanded);
+  }
+  return resolveImageResultBatchPositions(input).map(p => ({
+    position: { x: p.x - parent.x, y: p.y - parent.y }, parentId: group.id,
   }));
 }

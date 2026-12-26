@@ -556,7 +556,7 @@ const autoVideoNodeDefinition: CanvasNodeDefinition<VideoGenNodeData> = {
   },
   agent: {
     creatable: false,
-    readableFields: videoAgentFields,
+    readableFields: [...videoAgentFields, 'workflowImageNodeId', 'workflowImageOrder', 'workflowSelectedImageId'],
     writableFields: videoAgentFields,
   },
   connectivity: {

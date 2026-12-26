@@ -27,6 +27,7 @@ pub struct CanvasAgentRuntimeInfo {
     url: Option<String>,
     token: Option<String>,
     registration_command: Option<String>,
+    registration_config: Option<serde_json::Value>,
     error: Option<String>,
 }
 
@@ -159,9 +160,25 @@ impl CanvasAgentProcess {
             running,
             url: self.config.as_ref().map(|config| config.url.clone()),
             token: self.config.as_ref().map(|config| config.token.clone()),
+            registration_config: registration_command
+                .as_ref()
+                .and_then(|_| self.registration_config()),
             registration_command,
             error: self.last_error.clone(),
         }
+    }
+
+    fn registration_config(&self) -> Option<serde_json::Value> {
+        let binary_path = self.binary_path.as_deref()?.to_str()?;
+        let config_path = self.config_path.as_deref()?.to_str()?;
+        Some(serde_json::json!({
+            "mcpServers": {
+                "lumina": {
+                    "command": binary_path,
+                    "args": ["mcp", "--config", config_path],
+                }
+            }
+        }))
     }
 
     fn registration_command(&self) -> Option<String> {
@@ -228,6 +245,7 @@ impl CanvasAgentManager {
                 url: None,
                 token: None,
                 registration_command: None,
+                registration_config: None,
                 error: Some("Canvas Agent process state is unavailable.".to_string()),
             },
         }
@@ -431,7 +449,38 @@ mod tests {
         manager.stop();
         assert!(manager.runtime_info().error.is_none());
         manager.resume_after_failed_update();
-        assert!(manager.runtime_info().error.unwrap().contains("executable is missing"));
+        assert!(manager
+            .runtime_info()
+            .error
+            .unwrap()
+            .contains("executable is missing"));
+    }
+
+    #[test]
+    fn registration_keeps_local_paths_as_separate_arguments_without_credentials() {
+        let process = CanvasAgentProcess {
+            binary_path: Some(PathBuf::from("Lumina App/sidecar")),
+            config_path: Some(PathBuf::from("Owner's data/config.json")),
+            config: Some(CanvasAgentConfig {
+                url: CANVAS_AGENT_URL.into(),
+                token: Uuid::new_v4().to_string(),
+                origins: vec![],
+            }),
+            child: None,
+            paused_for_update: false,
+            last_error: None,
+        };
+        assert_eq!(
+            process.registration_config().unwrap(),
+            serde_json::json!({
+                "mcpServers": {
+                    "lumina": {
+                        "command": "Lumina App/sidecar",
+                        "args": ["mcp", "--config", "Owner's data/config.json"]
+                    }
+                }
+            })
+        );
     }
 
     #[test]
