@@ -1,7 +1,7 @@
 import { CanvasAgentActionError } from './canvasAgentAction';
 import type { PublicModel } from '@/commands/managed';
 import { isImageEditNode, isVideoGenNode, type CanvasNode } from '@/features/canvas/domain/canvasNodes';
-import { isVideoModel } from '@/features/canvas/application/videoGenerationPlan';
+import { availableVideoDurations, isVideoModel } from '@/features/canvas/application/videoGenerationPlan';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { mapManagedModelToImageDefinition } from '@/features/managed/managedModelMapping';
 
@@ -41,6 +41,7 @@ export function workflowModels(models: readonly PublicModel[]) {
       min_images: o.min_images, max_images: o.max_images, max_total: o.max_total,
       max_videos: o.max_videos, max_audios: o.max_audios,
       reference_landscape_only: o.reference_landscape_only,
+      ...(o.rules && { rules: o.rules }),
       billing_unit: o.billing_unit, price_unit: '0.0001 CNY',
       sale_prices: Object.fromEntries(o.resolutions.filter(key => Number.isFinite(o.sale_prices?.[key]))
         .map(key => [key, o.sale_prices[key]])),
@@ -75,7 +76,7 @@ export function resolveWorkflowModel(
     if (!o.modes.includes(mode) || (mode === 'frames' && (references < 1 || references > 2))
       || references < o.min_images || references > Math.min(o.max_images, o.max_total)
       || (landscape && aspectRatio !== '16:9') || !o.aspect_ratios.includes(aspectRatio)
-      || !o.resolutions.includes(resolution) || !o.durations.includes(duration)) continue;
+      || !o.resolutions.includes(resolution) || !availableVideoDurations(o, references, false).includes(duration)) continue;
     return { model: model.public_model_id, aspectRatio, resolution, duration, inputMode };
   }
   throw new CanvasAgentActionError('INVALID_WORKFLOW', 'No compatible ' + capability + ' model for requested parameters and reference count. Check canvas_list_models.');

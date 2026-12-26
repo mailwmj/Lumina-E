@@ -413,6 +413,19 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_aspect_ratio_survives_video_submission() {
+        let mut req = video_request();
+        req.params = serde_json::from_value(json!({
+            "mode": "text", "aspect_ratio": "adaptive", "resolution": "720p", "seconds": 5
+        }))
+        .unwrap();
+        assert_eq!(
+            video_body(req).unwrap()["params"]["aspect_ratio"],
+            "adaptive"
+        );
+    }
+
+    #[test]
     fn references_keep_order_and_send_contents_without_local_paths() {
         let root = tempfile::tempdir().unwrap();
         let image_path = root.path().join("frame 一.png");

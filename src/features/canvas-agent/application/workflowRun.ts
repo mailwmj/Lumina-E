@@ -157,7 +157,7 @@ export function videoPlan(id: string) {
   const prompt = resolveEffectivePromptForNode(id, node.data.prompt, nodes, edges);
   const plan = resolveVideoPlan(model, node.data, prompt, media, node.data.inputMode === 'first-last', i18n.t);
   if (plan.error) throw new Error('invalid_workflow_video_inputs');
-  return { request: plan.request, modelName: model.display_name };
+  return { request: plan.request, model };
 }
 
 function preflight(nodeId: string, requested: string[]): Step {
@@ -375,8 +375,8 @@ export class WorkflowRuns {
           }
           return result.submissions.length > 0 && result.submissions.every(item => item.status === 'submitted');
         }
-        const { request, modelName } = videoPlan(step.nodeId);
-        await generateVideo(step.nodeId, request, modelName, i18n.t, {
+        const { request, model } = videoPlan(step.nodeId);
+        await generateVideo(step.nodeId, request, model, i18n.t, {
           assertCurrent, onResultCreated: id => created([id]),
         });
         return true;

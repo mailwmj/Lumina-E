@@ -289,6 +289,57 @@ pub enum VideoBillingUnit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicVideoRules {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_max: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub short_seconds_max_images: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_min_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_max_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_min_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_max_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_total_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_total_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_total_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_total_lte_output: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_max_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_cost_warning: Option<bool>,
+}
+
+impl PublicVideoRules {
+    fn is_valid(&self, durations: &[u32]) -> bool {
+        // TranAPI's integer limits also need to round-trip through JavaScript.
+        let valid_limit = |n: u64| (1..=9_007_199_254_740_991).contains(&n);
+        let valid_duration = |min: Option<u64>, max: Option<u64>, total: Option<u64>| {
+            min.is_none_or(valid_limit)
+                && [max, total, self.media_total_ms]
+                    .into_iter()
+                    .flatten()
+                    .all(|n| valid_limit(n) && min.is_none_or(|m| m <= n))
+        };
+        self.prompt_max.is_none_or(|n| (1..=16_000).contains(&n))
+            && self.short_seconds_max_images.is_none_or(|n| {
+                n <= 50
+                    && !durations.contains(&0)
+                    && durations.windows(2).any(|pair| pair[0] != pair[1])
+            })
+            && self.audio_max_bytes.is_none_or(valid_limit)
+            && valid_duration(self.video_min_ms, self.video_max_ms, self.video_total_ms)
+            && valid_duration(self.audio_min_ms, self.audio_max_ms, self.audio_total_ms)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicVideoOptions {
     pub modes: Vec<VideoMode>,
     pub aspect_ratios: Vec<String>,
@@ -304,6 +355,8 @@ pub struct PublicVideoOptions {
     pub min_images: u32,
     pub reference_landscape_only: bool,
     pub billing_unit: VideoBillingUnit,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Box<PublicVideoRules>>,
     pub sale_prices: BTreeMap<String, u64>,
 }
 
@@ -314,6 +367,10 @@ impl PublicVideoOptions {
             && self.resolutions.contains(&self.default_resolution)
             && self.durations.contains(&self.default_duration)
             && self.min_images <= self.max_images.min(self.max_total)
+            && self
+                .rules
+                .as_deref()
+                .is_none_or(|rules| rules.is_valid(&self.durations))
             && self
                 .sale_prices
                 .keys()
@@ -646,6 +703,69 @@ mod tests {
                 ))
             ));
         }
+    }
+
+    #[test]
+    fn video_rules_round_trip_from_runtime_config_to_the_public_catalog() {
+        use serde_json::json;
+
+        let rules = json!({
+            "prompt_max": 15000, "short_seconds_max_images": 0,
+            "video_min_ms": 1000, "video_max_ms": 15000, "video_total_ms": 20000,
+            "audio_min_ms": 500, "audio_max_ms": 30000, "audio_total_ms": 30000,
+            "media_total_ms": 45000, "video_total_lte_output": false,
+            "audio_max_bytes": 10485760, "reference_cost_warning": true
+        });
+        let model = json!({
+            "public_model_id": "movie", "display_name": "Movie",
+            "capability": "video", "delivery": "relay",
+            "options": {
+                "modes": ["text", "reference"], "resolutions": ["720p"],
+                "default_resolution": "720p", "aspect_ratios": ["adaptive", "16:9"],
+                "default_aspect_ratio": "adaptive", "durations": [4,5], "default_duration": 5,
+                "reference_landscape_only": false, "min_images": 0, "max_images": 9,
+                "max_videos": 3, "max_audios": 3, "max_total": 12,
+                "billing_unit": "second", "sale_prices": {"720p": 2500}, "rules": rules
+            }
+        });
+        let mut catalog = vec![model.clone()];
+        catalog[0]["options"]["rules"]["private"] = json!("test-key-SENTINEL-redacted");
+        for invalid in [
+            json!({"prompt_max": 16001}),
+            json!({"short_seconds_max_images": 51}),
+            json!({"audio_max_bytes": 0}),
+            json!({"video_min_ms": 2000, "media_total_ms": 1000}),
+            json!({"audio_min_ms": 10, "audio_max_ms": 9}),
+            json!({"video_total_lte_output": "true"}),
+        ] {
+            let mut bad = model.clone();
+            bad["options"]["rules"] = invalid;
+            catalog.push(bad);
+        }
+        for durations in [json!([5]), json!([0, 5]), json!([5, 5])] {
+            let mut bad = model.clone();
+            bad["options"]["durations"] = durations;
+            catalog.push(bad);
+        }
+        let mut partial = model.clone();
+        partial["options"]["rules"] = json!({"prompt_max": 16000});
+        catalog.push(partial.clone());
+        let wire = json!({"models": catalog}).to_string();
+        let config: RuntimeConfigResponse = serde_json::from_str(&wire).unwrap();
+        let mut published = Vec::new();
+        for entry in config.models {
+            match entry.into_public_and_route() {
+                Ok((public, route)) => {
+                    assert!(route.is_none());
+                    published.push(serde_json::to_value(public.options).unwrap());
+                }
+                Err(err) => assert!(err.skip_model()),
+            }
+        }
+        assert_eq!(
+            published,
+            vec![model["options"].clone(), partial["options"].clone()]
+        );
     }
 
     #[test]

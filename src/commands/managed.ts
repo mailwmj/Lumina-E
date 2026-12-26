@@ -47,7 +47,23 @@ export type ModelCapability = 'image' | 'text' | 'model3d' | 'model3d_split' | '
 
 export type VideoInputMode = 'text' | 'reference' | 'frames';
 
+export interface VideoRules {
+  prompt_max?: number;
+  short_seconds_max_images?: number;
+  video_min_ms?: number;
+  video_max_ms?: number;
+  audio_min_ms?: number;
+  audio_max_ms?: number;
+  video_total_ms?: number;
+  audio_total_ms?: number;
+  media_total_ms?: number;
+  video_total_lte_output?: boolean;
+  audio_max_bytes?: number;
+  reference_cost_warning?: boolean;
+}
+
 export interface PublicVideoOptions {
+  rules?: VideoRules;
   modes: VideoInputMode[];
   aspect_ratios: string[];
   resolutions: string[];

@@ -24,6 +24,7 @@ const itemSchema = z.strictObject({
   model: id, modelName: text.max(500), resolution: text.max(32), aspectRatio: text.max(32),
   count: z.literal(IMAGE_OUTPUT_COUNTS), duration: z.int().nonnegative().optional(),
   transparentBackground: z.boolean().optional(),
+  referenceCostWarning: z.literal(true).optional(),
   estimate: z.number().nonnegative().nullable(), references: z.array(id).max(70),
   dependency: id.optional(), inputMode: z.enum(['first-last', 'automatic']).optional(),
 });
@@ -107,6 +108,7 @@ export function validateWorkflowNodes(
     const { resolution, aspect_ratio, seconds } = plan.request.params;
     return {
       ...common, kind: 'video', prompt: plan.request.prompt, resolution, aspectRatio: aspect_ratio,
+      ...(plan.referenceCostWarning && { referenceCostWarning: true }),
       count: 1, duration: seconds, estimate: plan.estimatedSale, inputMode, dependency,
       references: media.map(item => item.sourceNodeId),
     };

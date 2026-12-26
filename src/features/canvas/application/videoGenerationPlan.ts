@@ -27,7 +27,17 @@ export function videoModelDefaults(model: VideoModel) {
 
 export type VideoRequest = Omit<SubmitVideoJobRequest, 'project_id' | 'client_request_id'>;
 
+export function availableVideoDurations(options: PublicVideoOptions, images: number, hasTimedMedia: boolean) {
+  const limit = options.rules?.short_seconds_max_images;
+  if (limit === undefined || (!hasTimedMedia && images <= limit)) return options.durations;
+  const shortest = Math.min(...options.durations);
+  return options.durations.filter(seconds => seconds !== shortest);
+}
+
 interface VideoPlan {
+  durations: number[];
+  unitSale: number | null;
+  referenceCostWarning: boolean;
   aspectRatios: string[];
   estimatedSale: number | null;
   request: VideoRequest;
@@ -48,8 +58,12 @@ export function resolveVideoPlan(
     : aspectRatios.includes(options.default_aspect_ratio) ? options.default_aspect_ratio : aspectRatios[0];
   const resolution = data.resolution && options.resolutions.includes(data.resolution)
     ? data.resolution : options.default_resolution;
-  const seconds = data.duration !== undefined && options.durations.includes(data.duration)
-    ? data.duration : options.default_duration;
+  const images = media.filter(item => item.type === 'image').length;
+  const durations = availableVideoDurations(options, images, media.length > images);
+  const selected = data.duration ?? options.default_duration;
+  const seconds = durations.includes(selected) ? selected
+    : selected === Math.min(...options.durations) && durations !== options.durations ? Math.min(...durations)
+    : durations.includes(options.default_duration) ? options.default_duration : durations[0];
   const price = options.sale_prices[resolution];
   const estimatedSale = typeof price === 'number' ? (price * (options.billing_unit === 'second' ? seconds : 1)) / 10_000 : null;
   const paths: Record<SeedanceConnectedMedia['type'], string[]> = { image: [], video: [], audio: [] };
@@ -77,12 +91,13 @@ export function resolveVideoPlan(
       if (images > 2) return t('node.videoGen.validation.strict_frame_input_limit');
     }
     if (images < options.min_images) return t('node.videoGen.minimumImages', { count: options.min_images });
-    if (!options.modes.includes(mode) || !aspectRatio) return t('node.videoGen.modelNotSupported');
+    if (!options.modes.includes(mode) || !aspectRatio || !durations.length) return t('node.videoGen.modelNotSupported');
     if (images > options.max_images || videos > options.max_videos || audios > options.max_audios || media.length > options.max_total) {
       return t('node.videoGen.mediaLimits', { ...options });
     }
     if (!request.prompt) return t('node.videoGen.validation.prompt_required');
-    if (request.prompt.length > 16_000) return t('node.videoGen.promptTooLong');
+    const max = options.rules?.prompt_max ?? 16_000;
+    if (request.prompt.length > max) return t('node.videoGen.promptTooLong', { max });
     const counts = { 图片: images, 视频: videos, 音频: audios };
     for (const match of request.prompt.matchAll(/[@＠](图片|视频|音频)(\d+)/gu)) {
       const index = Number(match[2]);
@@ -90,5 +105,9 @@ export function resolveVideoPlan(
     }
     return null;
   };
-  return { request, estimatedSale, aspectRatios, error: validate() };
+  return {
+    request, estimatedSale, aspectRatios, durations, error: validate(),
+    unitSale: typeof price === 'number' ? price / 10_000 : null,
+    referenceCostWarning: !!options.rules?.reference_cost_warning && paths.video.length > 0,
+  };
 }

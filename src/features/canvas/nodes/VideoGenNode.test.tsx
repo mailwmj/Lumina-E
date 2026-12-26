@@ -227,3 +227,37 @@ describe('managed video canvas', () => {
       .toMatchObject({ videoUrl: '/p/out.mp4', isGenerating: false, generationError: null });
   });
 });
+
+describe('published video constraints', () => {
+  it('counts normalized references and limits prompt length per model', () => {
+    const limited = { ...model, options: { ...model.options, rules: { prompt_max: 3 } } };
+    const image = { type: 'image' as const, url: '/image.png', sourceNodeId: 'a' };
+    expect(resolveVideoPlan(limited, data(), '风吹过', [], false, i18n.t).error).toBeNull();
+    expect(resolveVideoPlan(limited, data(), '@图1', [image], false, i18n.t).error).toContain('3');
+  });
+
+  it('switches available durations with the connected media and recalculates the estimate', () => {
+    const limited = { ...model, options: { ...model.options, durations: [4, 5, 10],
+      rules: { short_seconds_max_images: 1 } } };
+    const plan = (types: Array<'video' | 'audio' | 'image'>) => resolveVideoPlan(limited,
+      { ...data(), duration: 4 }, '风吹过', types.map(type => ({ type, sourceNodeId: type, url: '/ref' })), false, i18n.t);
+    expect(plan(['image']).estimatedSale).toBe(1);
+    for (const item of [plan(['audio']), plan(['video']), plan(['image', 'image'])]) {
+      expect(item.durations).toEqual([5, 10]);
+      expect(item.request.params.seconds).toBe(5);
+      expect(item.estimatedSale).toBe(1.25);
+    }
+  });
+
+  it('shows the active unit rate, adaptive ratio and reference charge warning', async () => {
+    useManagedCatalogStore.getState().setModels([{ ...model, options: { ...model.options,
+      aspect_ratios: ['adaptive'], default_aspect_ratio: 'adaptive', reference_landscape_only: false,
+      rules: { reference_cost_warning: true } } }]);
+    canvas().updateNodeData(source, { prompt: '风吹过' });
+    canvas().addEdge(canvas().addNode(types.videoUpload, origin, { videoUrl: '/example.mp4' }), source);
+    await act(async () => root.render(<Harness />));
+    expect(container.textContent).toContain('自适应');
+    expect(container.textContent).toContain('¥0.25/秒');
+    expect(container.textContent).toContain('参考视频可能另计费');
+  });
+});

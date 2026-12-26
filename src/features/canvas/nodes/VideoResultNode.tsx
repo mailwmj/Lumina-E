@@ -70,7 +70,7 @@ function RegenerateVideo({ id, data }: Pick<VideoResultNodeProps, 'id' | 'data'>
         event.stopPropagation();
         setSubmitting(true);
         try {
-          await generateVideo(source.id, plan.request, model.display_name, t);
+          await generateVideo(source.id, plan.request, model, t);
         } catch (failure) {
           void showErrorDialog(failure instanceof Error ? failure.message : t('managed.error.unknown'), t('common.error'));
         } finally {
@@ -80,6 +80,7 @@ function RegenerateVideo({ id, data }: Pick<VideoResultNodeProps, 'id' | 'data'>
     >
       <RefreshCw className="h-3 w-3" />
       {t('node.videoGen.regenerate')}
+      {plan.referenceCostWarning && <span>{t('node.videoGen.referenceWarning')}</span>}
       {plan.estimatedSale != null && (
         <span>{t('node.videoGen.estimate', { amount: plan.estimatedSale })}</span>
       )}

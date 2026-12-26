@@ -88,6 +88,7 @@ function ReviewItem({ item, onLocate }: { item: WorkflowReviewItem; onLocate: (i
           <ChevronDown className="mt-0.5 size-3.5 shrink-0 text-muted-foreground group-open:rotate-180" />
         </summary>
       </details>
+      {item.referenceCostWarning && <p className="text-amber-500">{t('node.videoGen.referenceWarning')}</p>}
       {!image && <p className="font-medium">{item.estimate === null ? t('agent.workflow.unknownVideo')
         : t('node.videoGen.estimate', { amount: item.estimate })}</p>}
     </li>

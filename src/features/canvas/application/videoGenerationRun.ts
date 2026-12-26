@@ -8,7 +8,8 @@ import { flushAllPendingPersists, useProjectStore } from '@/stores/projectStore'
 import { isExportVideoNode, type ExportVideoNodeData } from '../domain/canvasNodes';
 import { flushCanvasPersist } from './canvasPersistFlush';
 import { createVideoOutputNode } from './videoOutput';
-import type { VideoRequest } from './videoGenerationPlan';
+import { validateVideoMedia } from './videoMediaLimits';
+import type { VideoModel, VideoRequest } from './videoGenerationPlan';
 
 function videoError(t: TFunction, error: unknown) {
   const managed = extractManagedError(error);
@@ -34,11 +35,16 @@ export function videoResultData(job: PublicRelayJob, t: TFunction): Partial<Expo
 }
 
 export async function generateVideo(
-  sourceNodeId: string, request: VideoRequest, modelName: string, t: TFunction,
+  sourceNodeId: string, request: VideoRequest, model: VideoModel, t: TFunction,
   guard?: { onResultCreated: (id: string) => Promise<void>; assertCurrent: () => void },
 ): Promise<void> {
   const projectId = useProjectStore.getState().currentProjectId;
   if (!projectId) throw new Error(t('node.videoGen.projectChanged'));
+  if (model.options.rules) {
+    await validateVideoMedia(request, model.options.rules, t);
+    guard?.assertCurrent();
+    if (useProjectStore.getState().currentProjectId !== projectId) throw new Error(t('node.videoGen.projectChanged'));
+  }
   const canvas = useCanvasStore.getState();
   const { resolution, seconds, aspect_ratio } = request.params;
   const videoRequestId = uuidv4();
@@ -47,7 +53,7 @@ export async function generateVideo(
     addNodeBatch: canvas.addNodeBatch, addEdge: canvas.addEdge,
     data: {
       videoRequestId, isGenerating: true, generationStartedAt: Date.now(),
-      generationModelName: modelName, model: request.public_model_id,
+      generationModelName: model.display_name, model: request.public_model_id,
       videoMode: request.params.mode, resolution, duration: seconds, aspectRatio: aspect_ratio, prompt: request.prompt, hasAudio: undefined,
     },
   });

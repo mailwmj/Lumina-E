@@ -30,6 +30,7 @@ import { resolveTextModelSelection } from '@/features/canvas/application/textMod
 import { createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
 import type { SeedanceMediaType } from '../application/seedanceVideoRequestPlan';
 import { isVideoModel, resolveVideoPlan, videoModelDefaults, VIDEO_REFERENCE_LABEL } from '../application/videoGenerationPlan';
+import { VideoRuleSummary } from '../ui/VideoRuleSummary';
 import { generateVideo } from '../application/videoGenerationRun';
 import { shouldSuppressKeyboardCommand } from '../application/compositionInputState';
 import { resolveTextareaPickerAnchor, useReferencePicker, type ReferenceItem } from '../hooks/useReferencePicker';
@@ -301,7 +302,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
     setSubmitting(true);
     try {
       if (!data.model) updateNodeData(id, { model: model.public_model_id });
-      await generateVideo(id, plan.request, model.display_name, t);
+      await generateVideo(id, plan.request, model, t);
     } catch (error) {
       void showErrorDialog(error instanceof Error ? error.message : t('managed.error.unknown'), t('common.error'));
     } finally {
@@ -451,9 +452,22 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
       <section className="min-w-0 flex-1">
         <div className="mb-1 text-[10px] font-medium text-text-muted">
           <span>{t('node.videoGen.promptLabel')}</span>
+          {options && !isFirstLastMode && (
+            <UiTooltip content={<VideoRuleSummary options={options} />}>
+              <button type="button" className="nodrag ml-2 text-text-muted underline decoration-dotted underline-offset-2">
+                {t('node.videoGen.limits')}
+              </button>
+            </UiTooltip>
+          )}
           {isFirstLastMode && <span className="ml-3">{t('node.videoGen.frameHint')}</span>}
           {estimate != null && (
             <span className="float-right font-mono text-text-dark">
+              {plan?.referenceCostWarning && <span className="mr-2 text-amber-500">{t('node.videoGen.referenceWarning')}</span>}
+              {plan?.unitSale != null && (
+                <span className="mr-2 text-text-muted">
+                  {t(options?.billing_unit === 'second' ? 'node.videoGen.perSecond' : 'node.videoGen.perVideo', { amount: plan.unitSale })}
+                </span>
+              )}
               {t('node.videoGen.estimate', { amount: estimate })}
             </span>
           )}
@@ -546,7 +560,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
             compact
           >
             {plan?.aspectRatios.map((ratio) => (
-              <option key={ratio} value={ratio}>{ratio}</option>
+              <option key={ratio} value={ratio}>{ratio === 'adaptive' ? t('node.videoGen.adaptive') : ratio}</option>
             ))}
           </UiSelect>
         </div>
@@ -573,11 +587,11 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
             className={`nodrag nowheel ${NODE_CONTROL_CHIP_CLASS} !h-6 !w-full !min-w-0 !justify-between font-mono text-text-dark`}
             value={selectedDuration ?? ''}
             onChange={event => updateNodeData(id, { duration: Number(event.target.value) })}
-            disabled={!options || options.durations.length < 2}
+            disabled={!plan || plan.durations.length < 2}
             aria-label={t('node.videoGen.duration')}
             compact
           >
-            {options?.durations.map((d) => (
+            {plan?.durations.map((d) => (
               <option key={d} value={d}>
                 {d ? d + t('node.videoGen.durationUnit') : t('node.videoGen.fixed')}
               </option>
