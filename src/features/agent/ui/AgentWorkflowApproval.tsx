@@ -1,3 +1,5 @@
+import { credits } from '@/features/managed/generationCredits';
+import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -88,8 +90,8 @@ function ReviewItem({ item, onLocate }: { item: WorkflowReviewItem; onLocate: (i
           <ChevronDown className="mt-0.5 size-3.5 shrink-0 text-muted-foreground group-open:rotate-180" />
         </summary>
       </details>
-      {!image && <p className="font-medium">{item.estimate === null ? t('agent.workflow.unknownVideo')
-        : t('node.videoGen.estimate', { amount: item.estimate })}</p>}
+      <p className="font-medium">{item.estimate === null ? t('credits.unknown')
+        : t('credits.estimate', { amount: credits(item.estimate) })}</p>
     </li>
   );
 }
@@ -110,8 +112,9 @@ function PendingApproval({ id, input, onLocate, remainingImages, review, onAppro
   const overLimit = plan && plan.imageCount > remainingImages;
   const blocked = typeof input?.reviewError === 'string' ? t(workflowErrorKey(input.reviewError)) : validity === 'stale' ? t('agent.workflow.stale')
     : overLimit ? t('agent.confirm.remaining', { count: remainingImages }) + ' ' + t('agent.workflow.limit') : null;
-  const videos = plan?.items.filter(item => item.kind === 'video') ?? [];
-  const estimate = videos.reduce((sum, item) => sum + (item.estimate ?? 0), 0);
+  const sale = plan?.items.reduce<number | null>((sum, item) =>
+    sum === null || item.estimate === null ? null : sum + item.estimate, 0) ?? null;
+  const label = generationLabel(t, t('agent.workflow.run'), sale);
 
   return (
     <section data-state="pending" data-proposal={id} className="min-w-0 rounded-2xl border border-[var(--ui-border-strong)] bg-[var(--ui-surface-field)] p-3 text-xs">
@@ -123,18 +126,16 @@ function PendingApproval({ id, input, onLocate, remainingImages, review, onAppro
         <ul className="ui-scrollbar-y my-2 max-h-[min(45vh,30rem)] divide-y divide-border overflow-y-auto border-y border-border">
           {plan.items.map(item => <ReviewItem key={item.nodeId} item={item} onLocate={onLocate} />)}
         </ul>
-        <div className="space-y-1 leading-5">
-          {videos.length > 1 && <p className="font-medium">{videos.some(item => item.estimate === null)
-            ? t('agent.workflow.unknownVideo') : t('agent.workflow.videoCost', { amount: Number(estimate.toFixed(4)) })}</p>}
-          {plan.imageCount > 0 && <p>{t('agent.workflow.imageCost', { count: plan.imageCount })}</p>}
-        </div>
       </>}
       {blocked && <p role="alert" className="mt-2 leading-5 text-danger">{blocked}</p>}
       <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
         <button type="button" disabled={!review.canRespond || !!blocked || validity !== 'valid' || review.editingId === id}
           onClick={() => onApproval({ id, approved: true })}
-          className="flex items-center gap-1 rounded-lg bg-accent px-3 py-2 text-accent-foreground hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50">
-          <Play className="size-3.5" />{t('agent.workflow.run')}
+          title={label} aria-label={label}
+          className={`flex items-center gap-1 rounded-lg bg-accent px-3 py-2 text-accent-foreground hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50 ${sale === null ? '' : CREDIT_BUTTON_CLASS}`}>
+          <GenerationPrice sale={sale}>
+            <Play className="size-3.5" />{t('agent.workflow.run')}
+          </GenerationPrice>
         </button>
         <button type="button" onClick={() => review.onEdit(id)} className="rounded-lg border border-border px-2 py-2 hover:bg-muted">
           {t('agent.confirm.requestChanges')}

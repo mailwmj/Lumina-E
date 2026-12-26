@@ -1,3 +1,5 @@
+import { imageSale } from '@/features/managed/generationCredits';
+import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { useTranslation } from 'react-i18next';
 
 import { Check, ChevronDown, Pencil, Sparkles, X } from '@/components/ui/icons';
@@ -60,6 +62,8 @@ export function AgentImagePlan({ part, interactive, stale, count, budgetNotice, 
     );
   }
 
+  const sale = imageSale(imageModel?.imagePrices, resolution, refs.length, count);
+  const label = generationLabel(t, t('agent.confirm.generate'), sale);
   const blocked = missingReference ? t('agent.confirm.missingRef') : !imageModel ? t('agent.image.noImageModel')
     : refs.length && imageModel.supportsEdit === false ? t('node.imageEdit.editUnsupported')
     : imageModel.maxReferenceImages !== undefined && refs.length > imageModel.maxReferenceImages
@@ -103,8 +107,9 @@ export function AgentImagePlan({ part, interactive, stale, count, budgetNotice, 
       <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-3 text-[13px] font-medium">
         <button type="button" disabled={!canRespond || !!blocked || editing}
           onClick={() => onApproval({ id, approved: true })}
-          className="rounded-lg bg-accent px-4 py-2 text-accent-foreground hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50">
-          {t('agent.confirm.generate')}
+          title={label} aria-label={label}
+          className={`inline-flex items-center rounded-lg bg-accent px-4 py-2 text-accent-foreground hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50 ${sale === null ? '' : CREDIT_BUTTON_CLASS}`}>
+          <GenerationPrice sale={sale}>{t('agent.confirm.generate')}</GenerationPrice>
         </button>
         <button type="button" onClick={() => onEdit(id)} className="rounded-lg border border-border px-2.5 py-2 hover:bg-muted">
           {t('agent.confirm.requestChanges')}

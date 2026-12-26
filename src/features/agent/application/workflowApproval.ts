@@ -1,3 +1,4 @@
+import { imageSale } from '@/features/managed/generationCredits';
 import { z } from 'zod';
 import i18n from '@/i18n';
 import { useCanvasStore } from '@/stores/canvasStore';
@@ -69,13 +70,14 @@ export function validateWorkflowNodes(
       const prompt = resolveEffectivePromptForNode(nodeId, local, nodes, edges);
       if (!prompt.trim()) throw new Error('workflow_model_and_prompt_required');
       const definition = mapManagedModelToImageDefinition(model);
+      const count = node.data.outputCount ?? DEFAULT_IMAGE_OUTPUT_COUNT;
       const ratio = node.data.requestAspectRatio ?? AUTO_REQUEST_ASPECT_RATIO;
       return {
         ...common, kind: 'image', prompt, references: imageInputs.map(input => input.nodeId),
         resolution: node.data.size, transparentBackground: definition.supportsTransparentBackground
           && node.data.transparentBackground === true,
         aspectRatio: ratio === AUTO_REQUEST_ASPECT_RATIO && !imageInputs.length ? definition.defaultAspectRatio : ratio,
-        count: node.data.outputCount ?? DEFAULT_IMAGE_OUTPUT_COUNT, estimate: null,
+        count, estimate: imageSale(definition.imagePrices, node.data.size, imageInputs.length, count),
       };
     }
 

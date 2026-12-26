@@ -1,3 +1,4 @@
+import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -59,13 +60,15 @@ function RegenerateVideo({ id, data }: Pick<VideoResultNodeProps, 'id' | 'data'>
   const { params } = plan.request;
   const changed = params.mode !== data.videoMode || params.seconds !== data.duration
     || params.resolution !== data.resolution || params.aspect_ratio !== data.aspectRatio;
+  const label = generationLabel(t, t('node.videoGen.regenerate'), plan.estimatedSale);
   const error = plan.error || (changed ? t('node.videoGen.missingSource') : null);
   return (
     <button
       type="button"
-      className="nodrag absolute left-2 top-2 z-20 flex items-center gap-1 rounded bg-black/60 px-2 py-1 text-xs text-white/90 hover:bg-black/80 disabled:opacity-60"
+      className={`nodrag absolute left-2 top-2 z-20 flex items-center gap-1 rounded bg-black/60 px-2 py-1 text-xs text-white/90 hover:bg-black/80 disabled:opacity-60 ${plan.estimatedSale === null ? '' : CREDIT_BUTTON_CLASS}`}
       disabled={submitting || !!error}
-      title={error || t('node.videoGen.useCurrentReferences')}
+      aria-label={label}
+      title={error || label + ' · ' + t('node.videoGen.useCurrentReferences')}
       onClick={async event => {
         event.stopPropagation();
         setSubmitting(true);
@@ -78,11 +81,10 @@ function RegenerateVideo({ id, data }: Pick<VideoResultNodeProps, 'id' | 'data'>
         }
       }}
     >
-      <RefreshCw className="h-3 w-3" />
-      {t('node.videoGen.regenerate')}
-      {plan.estimatedSale != null && (
-        <span>{t('node.videoGen.estimate', { amount: plan.estimatedSale })}</span>
-      )}
+      <GenerationPrice sale={plan.estimatedSale}>
+        <RefreshCw className="h-3 w-3" />
+        {t('node.videoGen.regenerate')}
+      </GenerationPrice>
     </button>
   );
 }

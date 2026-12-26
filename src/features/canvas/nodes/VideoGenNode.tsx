@@ -1,3 +1,4 @@
+import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
   memo,
@@ -128,7 +129,8 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const selectedDuration = plan?.request.params.seconds;
   const aspectRatio = plan?.request.params.aspect_ratio;
   const generationDisabledReason = plan ? plan.error : t('node.videoGen.validation.video_model_required');
-  const estimate = plan?.estimatedSale;
+  const estimate = plan?.estimatedSale ?? null;
+  const label = generationLabel(t, t('node.videoGen.generateVideo'), estimate);
 
   // The generated image is a visual reservation only. Never submit a placeholder URL.
   const pendingImage = data.workflowImageNodeId && !media.some(input =>
@@ -452,11 +454,6 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
         <div className="mb-1 text-[10px] font-medium text-text-muted">
           <span>{t('node.videoGen.promptLabel')}</span>
           {isFirstLastMode && <span className="ml-3">{t('node.videoGen.frameHint')}</span>}
-          {estimate != null && (
-            <span className="float-right font-mono text-text-dark">
-              {t('node.videoGen.estimate', { amount: estimate })}
-            </span>
-          )}
         </div>
         <div
           className="nodrag nowheel relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
@@ -613,12 +610,15 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
             void handleGenerate();
           }}
           variant="primary"
-          className={`nodrag nowheel shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
+          className={`nodrag nowheel shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS} ${estimate === null ? '' : `min-w-14 ${CREDIT_BUTTON_CLASS}`}`}
           disabled={submitting || !!generationDisabledReason}
-          title={generationDisabledReason ?? undefined}
+          aria-label={label}
+          title={generationDisabledReason ?? label}
         >
-          <Video className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
-          {t('node.videoGen.generateVideo')}
+          <GenerationPrice sale={estimate}>
+            <Video className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
+            {t('node.videoGen.generateVideo')}
+          </GenerationPrice>
         </UiButton>
       </div>
 
