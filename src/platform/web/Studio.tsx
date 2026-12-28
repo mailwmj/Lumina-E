@@ -6,11 +6,13 @@ import { managedRestore } from '@/commands/managed';
 import { TitleBar } from '@/components/TitleBar';
 import { UiButton } from '@/components/ui';
 import { Canvas } from '@/features/canvas/Canvas';
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { ProjectManager } from '@/features/project/ProjectManager';
 import { ProjectRecovery } from '@/features/project/ProjectRecovery';
 import { useProjectStore } from '@/stores/projectStore';
 import { usePromptTemplateStore } from '@/stores/promptTemplateStore';
 import { useAppShell } from '@/useAppShell';
+import { CanvasError } from './http';
 import { connectProjectSync } from './projectSync';
 import { ProjectStatus } from './ProjectStatus';
 import { lockSession, webSession } from './session';
@@ -20,6 +22,30 @@ function updateProjectUrl(id: string | null) {
   if (id) url.searchParams.set('p', id);
   else url.searchParams.delete('p');
   history.replaceState(history.state, '', url);
+}
+
+function CatalogStatus() {
+  const { t } = useTranslation();
+  const ready = useStore(webSession, state => state.status === 'ready');
+  const error = useManagedCatalogStore(state => state.error);
+  async function refresh() {
+    try {
+      await useManagedCatalogStore.getState().load(() => webSession.getState().status === 'ready');
+    } catch (failure) {
+      // The catalog store exposes the failure without unmounting the project.
+      if (!(failure instanceof CanvasError)) throw failure;
+    }
+  }
+  useEffect(() => {
+    if (ready && !useManagedCatalogStore.getState().loading) void refresh();
+  }, [ready]);
+  if (!error || !ready) return null;
+  return (
+    <div role="alert" className="flex items-center justify-center gap-3 py-2 text-sm text-text-dark">
+      {t('studio.catalogFailed')}
+      <UiButton size="sm" onClick={() => void refresh()}>{t('studio.retry')}</UiButton>
+    </div>
+  );
 }
 
 function Workspace() {
@@ -70,6 +96,7 @@ function Workspace() {
           onBackClick={closeProject}
         />
         <ProjectStatus />
+        <CatalogStatus />
         <main className="relative min-h-0 flex-1 overflow-hidden">
           {currentProjectId ? (
             safeMode ? <ProjectRecovery key={currentProjectId} /> : <Canvas key={currentProjectId + version} />

@@ -55,7 +55,7 @@ async function localBlob(source: string) {
   return response.blob();
 }
 
-async function persist(source: string, projectId: string | undefined, kind: Kind) {
+export async function persist(source: string, projectId: string | undefined, kind: Kind) {
   const id = canvasAssetId(source, true);
   if (id) return assetUrl(id);
   const file = await localBlob(source);

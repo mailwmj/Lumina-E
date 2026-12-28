@@ -3,9 +3,11 @@ import { v4 as uuidv4 } from 'uuid';
 import { extractManagedError } from '@/commands/managed';
 import { getRelayJob, recoverVideoJob, submitVideoJob, type PublicRelayJob } from '@/commands/relay';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
+import { isDesktop } from '@/platform/runtime';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { flushAllPendingPersists, useProjectStore } from '@/stores/projectStore';
 import { isExportVideoNode, type ExportVideoNodeData } from '../domain/canvasNodes';
+import { querySubmittedJob, waitForGenerationPoll } from './generationJobRecovery';
 import { flushCanvasPersist } from './canvasPersistFlush';
 import { createVideoOutputNode } from './videoOutput';
 import { validateVideoMedia } from './videoMediaLimits';
@@ -125,14 +127,16 @@ export async function pollVideoResultJob({ nodeId, t, isMounted, pollIntervalMs 
     useCanvasStore.getState().updateNodeDataWithoutHistory(nodeId, data);
   const active = () => isMounted() && useProjectStore.getState().currentProjectId === projectId;
   if (!pending.relayJobId && pending.videoRequestId) {
-    const currentRequest = () => active() && getVideoNode(nodeId)?.videoRequestId === pending.videoRequestId;
+    const requestId = pending.videoRequestId;
+    const currentRequest = () => active() && getVideoNode(nodeId)?.videoRequestId === requestId;
     try {
-      const job = await recoverVideoJob(projectId, pending.videoRequestId);
-      if (!currentRequest()) return;
+      const job = await querySubmittedJob(() => recoverVideoJob(projectId, requestId), currentRequest);
+      if (!job || !currentRequest()) return;
       update(videoResultData(job, t));
+      if (!isDesktop()) flushCanvasPersist();
     } catch (error) {
       if (!currentRequest()) return;
-      if (extractManagedError(error)?.code === 'job_not_found') {
+      if (isDesktop() && extractManagedError(error)?.code === 'job_not_found') {
         update({ isGenerating: false, generationStartedAt: null, videoRequestId: null, generationError: videoError(t, error) });
       } else {
         update({ generationRecoveryState: 'attention_required', generationRetryError: videoError(t, error) });
@@ -162,7 +166,8 @@ export async function pollVideoResultJob({ nodeId, t, isMounted, pollIntervalMs 
       problem = job?.recovery?.last_error ?? problem;
       failures += 1;
       // Never resubmit a paid job. Manual recovery re-queries the saved ID.
-      const pause = failures >= 5 || job?.recovery?.requires_manual_requery || !extractManagedError(problem)?.retryable;
+      const managed = extractManagedError(problem);
+      const pause = (isDesktop() && failures >= 5) || job?.recovery?.requires_manual_requery || !managed?.retryable;
       update({
         generationRecoveryState: pause ? 'attention_required' : 'retrying',
         generationRetryCount: failures, generationRetryError: videoError(t, problem),
@@ -173,6 +178,6 @@ export async function pollVideoResultJob({ nodeId, t, isMounted, pollIntervalMs 
       update({ generationRecoveryState: null, generationRetryCount: 0, generationRetryError: null });
     }
     const delay = Math.min(30_000, Math.max(3_000, pollIntervalMs) * 2 ** failures);
-    await new Promise(resolve => globalThis.setTimeout(resolve, delay));
+    await waitForGenerationPoll(delay);
   }
 }

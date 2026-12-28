@@ -2,7 +2,7 @@ import { isDesktop } from '@/platform/runtime';
 import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { copyCanvasSelection, handleCanvasPasteShortcut, handleCanvasImagePaste } from './application/canvasClipboard';
 import { CanvasImageClipboardSession, isCanvasTypingTarget } from './application/imageClipboard';
-import { registerCanvasPersistFlush } from './application/canvasPersistFlush';
+import { flushCanvasPersist, registerCanvasPersistFlush } from './application/canvasPersistFlush';
 import { pollVideoResultJob } from './application/videoGenerationRun';
 import { pollExportImageGenerationJob } from './application/imageGenerationPoll';
 import {
@@ -46,7 +46,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import '@xyflow/react/dist/style.css';
 
 import { useCanvasStore } from '@/stores/canvasStore';
-import { useProjectStore } from '@/stores/projectStore';
+import { flushAllPendingPersists, useProjectStore } from '@/stores/projectStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { canvasEventBus } from '@/features/canvas/application/canvasServices';
 import {
@@ -643,6 +643,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         return false;
       }
       const data = node.data as Record<string, unknown>;
+      if (!isDesktop() && data.generationRecoveryState === 'attention_required') return false;
       return data.isGenerating === true && typeof data.generationJobId === 'string' && data.generationJobId.length > 0;
     });
 
@@ -655,6 +656,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       void (async () => {
         try {
           const projectId = getCurrentProject()?.id;
+          if (!isDesktop()) {
+            flushCanvasPersist();
+            void flushAllPendingPersists();
+          }
           await pollExportImageGenerationJob({
             nodeId: pendingNode.id,
             projectId,

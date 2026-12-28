@@ -2,12 +2,17 @@ import type { TFunction } from 'i18next';
 import { embedStoryboardImageMetadata } from '@/commands/image';
 import { extractManagedError, type ManagedError } from '@/commands/managed';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
+import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { logger } from '@/lib/logger';
 import { useCanvasStore } from '@/stores/canvasStore';
+import { flushCanvasPersist } from './canvasPersistFlush';
 import { canvasAiGateway } from './canvasServices';
 import { completeImageGenerationResult } from './completeImageGenerationResult';
 import { isGenerationJobCurrent } from './generationJobGuard';
 import {
+  PendingJobLookup,
+  querySubmittedJob,
+  waitForGenerationPoll,
   resolveGenerationPollDelay,
   resolveImageGenerationRecoveryState,
 } from './generationJobRecovery';
@@ -76,10 +81,9 @@ export async function pollExportImageGenerationJob({
   t,
   isMounted,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
-  sleep = (delayMs) => new Promise<void>((resolve) => {
-    window.setTimeout(resolve, delayMs);
-  }),
+  sleep = waitForGenerationPoll,
 }: PollExportImageJobOptions): Promise<void> {
+  let failures = 0;
   while (true) {
     if (!isMounted()) {
       break;
@@ -99,13 +103,20 @@ export async function pollExportImageGenerationJob({
     }
 
     const shouldRetryAfterManualIntervention = currentData.generationRecoveryState === 'retry_requested';
+    const current = () => isMounted() && (isDesktop() || isGenerationJobCurrent(nodeId, jobId));
     let status;
     try {
-      status = shouldRetryAfterManualIntervention
-        ? await canvasAiGateway.retryGenerateImageJob(jobId)
-        : await canvasAiGateway.getGenerateImageJob(jobId);
+      status = await querySubmittedJob(() => shouldRetryAfterManualIntervention
+        ? canvasAiGateway.retryGenerateImageJob(jobId)
+        : canvasAiGateway.getGenerateImageJob(jobId), current);
     } catch (error) {
-      if (!isMounted()) {
+      if (!current()) {
+        break;
+      }
+      if (error instanceof PendingJobLookup) {
+        store.updateNodeDataWithoutHistory(nodeId, {
+          generationRecoveryState: 'attention_required', generationRetryError: getManagedErrorMessage(t, error),
+        });
         break;
       }
       const managedError = extractManagedError(error);
@@ -128,11 +139,19 @@ export async function pollExportImageGenerationJob({
       continue;
     }
 
-    if (!isMounted()) {
-      break;
-    }
-
+    if (!status || !current()) break;
     if (status.status === 'running') {
+      if (!isDesktop() && status.job_id !== jobId) {
+        store.updateNodeDataWithoutHistory(nodeId, { generationJobId: status.job_id });
+        flushCanvasPersist();
+      }
+      if (!isDesktop() && status.recovery) {
+        failures++;
+        status.recovery.retry_count = failures;
+        status.recovery.next_retry_at = Date.now() + Math.min(30_000, pollIntervalMs * 2 ** failures);
+      } else {
+        failures = 0;
+      }
       const recoveryState = resolveImageGenerationRecoveryState(status.recovery);
       const recoveryRetryCount = status.recovery?.retry_count ?? 0;
       const recoveryNextRetryAt = status.recovery?.next_retry_at ?? null;
@@ -160,7 +179,8 @@ export async function pollExportImageGenerationJob({
     }
 
     if (status.status === 'succeeded' && typeof status.local_path === 'string' && status.local_path.trim()) {
-      if (!isGenerationJobCurrent(nodeId, jobId)) {
+      const ownsResult = () => (isDesktop() || isMounted()) && isGenerationJobCurrent(nodeId, jobId);
+      if (!ownsResult()) {
         break;
       }
 
@@ -173,7 +193,7 @@ export async function pollExportImageGenerationJob({
         && Array.isArray(storyboardMetadataRaw.frameNotes)
       );
       let imageWithMetadata = localImagePath;
-      if (hasStoryboardMetadata && storyboardMetadataRaw) {
+      if (hasStoryboardMetadata && storyboardMetadataRaw && supportsCommand('embed_storyboard_image_metadata')) {
         imageWithMetadata = await embedStoryboardImageMetadata(localImagePath, {
           gridRows: Math.max(1, Math.round(storyboardMetadataRaw.gridRows)),
           gridCols: Math.max(1, Math.round(storyboardMetadataRaw.gridCols)),
@@ -186,7 +206,7 @@ export async function pollExportImageGenerationJob({
           return localImagePath;
         });
 
-        if (!isGenerationJobCurrent(nodeId, jobId)) {
+        if (!ownsResult()) {
           break;
         }
       }
@@ -203,7 +223,7 @@ export async function pollExportImageGenerationJob({
         return null;
       });
 
-      if (!isGenerationJobCurrent(nodeId, jobId)) {
+      if (!ownsResult()) {
         break;
       }
 

@@ -1,0 +1,471 @@
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { SeedanceConnectedMedia } from '@/features/canvas/application/seedanceVideoRequestPlan';
+import { FakeCanvas } from './fakeCanvas';
+
+const nativeFetch = fetch;
+let api: FakeCanvas;
+const cleanups: (() => void)[] = [];
+const jobs = () => api.requests.filter(r => r.url.endsWith('/jobs') && r.method === 'POST');
+const queries = () => api.requests.filter(r => r.url.includes('/jobs/') && r.method === 'GET');
+const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const content = /^\/api\/canvas\/assets\/[\da-f-]+\/content$/;
+
+beforeEach(() => {
+  api = new FakeCanvas();
+  vi.useFakeTimers();
+  vi.stubGlobal('fetch', (url, init) => /^(blob|data):/.test(url) ? nativeFetch(url, init) : api.fetch(url, init));
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: { getItem: () => null, setItem: vi.fn() }, setTimeout, clearTimeout }));
+  vi.stubGlobal('document', new EventTarget());
+});
+afterEach(() => {
+  cleanups.splice(0).forEach(stop => stop());
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+async function tab(projectId?: string) {
+  vi.resetModules();
+  vi.doMock('@/platform/runtime', () => ({
+    isDesktop: () => false, supportsCommand: (name: string) => name !== 'embed_storyboard_image_metadata',
+    preferenceKey: (key: string) => 'studio:' + key,
+  }));
+  vi.doMock('@tauri-apps/api/core', () => import('@/platform/web/core'));
+  const session = await import('@/platform/web/session');
+  await session.restoreSession();
+  const { useProjectStore, flushAllPendingPersists } = await import('@/stores/projectStore');
+  const { useCanvasStore } = await import('@/stores/canvasStore');
+  const { useManagedCatalogStore } = await import('@/features/managed/managedCatalogStore');
+  const { connectProjectSync } = await import('@/platform/web/projectSync');
+  const { generateVideo, pollVideoResultJob } = await import('@/features/canvas/application/videoGenerationRun');
+  const { isVideoModel, resolveVideoPlan, videoModelDefaults } = await import('@/features/canvas/application/videoGenerationPlan');
+  const { runImageGenerationNode } = await import('@/features/canvas/application/imageGenerationRun');
+  const { pollExportImageGenerationJob } = await import('@/features/canvas/application/imageGenerationPoll');
+  const { default: i18n } = await import('@/i18n');
+  await i18n.changeLanguage('zh');
+  const t = i18n.t.bind(i18n);
+  const state = useProjectStore.getState;
+  const canvas = useCanvasStore.getState;
+  const catalog = useManagedCatalogStore.getState;
+  await state().hydrate();
+  cleanups.push(connectProjectSync());
+  if (projectId) {
+    await state().openProject(projectId);
+    const { nodes, edges, history } = state().currentProject!;
+    canvas().setCanvasData(nodes, edges, history);
+  }
+  const data = (id: string) => canvas().nodes.find(n => n.id === id)!.data;
+  const result = () => canvas().nodes.filter(n => n.type === 'exportVideoNode').at(-1)!;
+  const video = async (prompt = 'clip', media: SeedanceConnectedMedia[] = [], frames = false) => {
+    const model = catalog().models.find(isVideoModel)!;
+    const defaults = videoModelDefaults(model);
+    const nodeId = canvas().addNode('autoVideoNode', { x: 0, y: 0 }, defaults);
+    const plan = resolveVideoPlan(model, { ...defaults, prompt, videoUrl: null }, prompt, media, frames, t);
+    expect(plan.error).toBeNull();
+    await generateVideo(nodeId, plan.request, model, t);
+    return result().id;
+  };
+  const image = async (prompt = '画一棵树', outputCount: 1 | 4 = 1) => {
+    const source = canvas().addNode('imageNode', { x: 0, y: 0 }, { model: 'mock-image', prompt, outputCount, size: '1K' });
+    const run = await runImageGenerationNode(source);
+    expect(run.submissions.map(s => s.status)).toEqual(Array(outputCount).fill('submitted'));
+    return run.resultNodeIds;
+  };
+  const poll = (nodeId: string) => {
+    const options = { nodeId, projectId: state().currentProjectId!, isMounted: () => true, t, pollIntervalMs: 1400 };
+    return canvas().nodes.find(n => n.id === nodeId)!.type === 'exportVideoNode'
+      ? pollVideoResultJob(options) : pollExportImageGenerationJob(options);
+  };
+  return { state, data, catalog, video, result, image, poll, canvas, flushAllPendingPersists, ...session };
+}
+
+async function project() {
+  const a = await tab();
+  await a.catalog().load();
+  const id = a.state().createProject('Generation');
+  expect(await a.flushAllPendingPersists()).toBe(true);
+  return { ...a, id };
+}
+
+it('can retry the catalog on the open canvas and holds both text-only submits until PUT succeeds', async () => {
+  const a = await tab();
+  const gate = api.hold('PUT /projects/*');
+  const projectId = a.state().createProject('First');
+  await gate.started;
+  api.next('GET /models', { status: 503 });
+  await expect(a.catalog().load()).rejects.toMatchObject({ retryable: true });
+  expect(a.state().currentProjectId).toBe(projectId);
+  await a.catalog().load();
+  const both = Promise.all([a.image(), a.video()]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(jobs()).toHaveLength(0);
+  gate.release();
+  await both;
+  expect((await Promise.all(jobs().map(r => r.json()))).map(b => b.kind).sort()).toEqual(['image', 'video']);
+});
+
+it('gives four outputs distinct keys, jobs and assets', async () => {
+  const a = await project();
+  const nodes = await a.image('四张', 4);
+  expect(new Set((await Promise.all(jobs().map(r => r.json()))).map(b => b.clientRequestId)).size).toBe(4);
+  const ids = nodes.map(n => a.data(n).generationJobId as string);
+  expect(new Set(ids).size).toBe(4);
+  ids.forEach(id => api.finish(id));
+  await Promise.all(nodes.map(a.poll));
+  const urls = nodes.map(n => a.data(n).imageUrl);
+  urls.forEach(url => expect(url).toMatch(content));
+  expect(new Set(urls).size).toBe(4);
+});
+
+it.each(['image', 'video'])('%s replays at most three identical POSTs including the first, then only looks up the key', async kind => {
+  const a = await project();
+  for (let i = 0; i < 3; i++) api.next('POST /jobs', { loseResponse: true });
+  const start = kind === 'video' ? a.video() : a.image().then(ids => ids[0]);
+  await vi.advanceTimersByTimeAsync(10000);
+  const node = await start;
+  const done = a.poll(node);
+  await vi.advanceTimersByTimeAsync(5000);
+  await done;
+  expect(jobs()).toHaveLength(3);
+  const bodies = await Promise.all(jobs().map(r => r.text()));
+  expect(new Set(bodies).size).toBe(1);
+  expect(api.jobCount).toBe(1);
+  expect(queries()[0].url).toContain('/by-request/' + JSON.parse(bodies[0]).clientRequestId);
+  expect(a.data(node)[kind + 'Url']).toMatch(content);
+});
+
+it('reloads the saved video key before POST commits, survives 404 then 503, and never submits again', async () => {
+  const a = await project();
+  const post = api.hold('POST /jobs');
+  const submitting = a.video();
+  await post.started;
+  const key = (await jobs()[0].json()).clientRequestId;
+  const b = await tab(a.id);
+  const node = b.result().id;
+  expect(b.data(node)).toMatchObject({ videoRequestId: key, generationRecoveryState: 'retry_requested' });
+  const path = 'GET /jobs/by-request/' + key;
+  const first = api.hold(path);
+  const second = api.hold(path, { status: 503 });
+  const third = api.hold(path);
+  const done = b.poll(node);
+  await first.started;
+  first.release();
+  await vi.advanceTimersByTimeAsync(30000);
+  await second.started;
+  expect(b.data(node).videoRequestId).toBe(key);
+  second.release();
+  await vi.advanceTimersByTimeAsync(30000);
+  await third.started;
+  expect(b.data(node).videoRequestId).toBe(key);
+  post.release();
+  await submitting;
+  api.finish(a.result().data.relayJobId as string);
+  third.release();
+  await done;
+  expect(queries()).toHaveLength(3);
+  expect(jobs()).toHaveLength(1);
+  expect(b.data(node).videoUrl).toMatch(content);
+});
+
+it.each(['image', 'video'])('%s keeps a known id through six network/503 failures and 429 including manual query', async kind => {
+  const a = await project();
+  const node = kind === 'video' ? await a.video() : (await a.image())[0];
+  const field = kind === 'video' ? 'relayJobId' : 'generationJobId';
+  const id = a.data(node)[field] as string;
+  const path = 'GET /jobs/' + id;
+  for (let i = 0; i < 6; i++) api.next(path, i % 2 ? { status: 503 } : { disconnect: true });
+  api.next(path, { status: 429 });
+  const last = api.hold(path);
+  api.finish(id);
+  a.canvas().updateNodeDataWithoutHistory(node, { generationRecoveryState: 'retry_requested' });
+  const done = a.poll(node);
+  await vi.advanceTimersByTimeAsync(220000);
+  expect(queries()).toHaveLength(8);
+  await last.started;
+  expect(a.data(node)).toMatchObject({ [field]: id, isGenerating: true });
+  last.release();
+  await done;
+  expect(a.data(node)[kind + 'Url']).toMatch(content);
+  expect(jobs()).toHaveLength(1);
+});
+
+it.each(['image', 'video'])('%s treats known-id 404 as terminal', async kind => {
+  const a = await project();
+  const node = kind === 'video' ? await a.video() : (await a.image())[0];
+  api.next('GET /jobs/*', { status: 404 });
+  await a.poll(node);
+  expect(a.data(node)).toMatchObject({ isGenerating: false, generationError: '找不到任务' });
+  expect(jobs()).toHaveLength(1);
+});
+
+it('keeps an unconfirmed key for manual lookup after two minutes', async () => {
+  const a = await project();
+  const post = api.hold('POST /jobs');
+  const submitting = a.video();
+  await post.started;
+  const b = await tab(a.id);
+  const { id, data } = b.result();
+  const poll = b.poll(id);
+  await vi.advanceTimersByTimeAsync(150000);
+  await poll;
+  expect(b.data(id)).toMatchObject({ videoRequestId: data.videoRequestId, generationRecoveryState: 'attention_required' });
+  post.release();
+  await submitting;
+  api.finish(a.result().data.relayJobId as string);
+  b.canvas().updateNodeDataWithoutHistory(id, { generationRecoveryState: 'retry_requested' });
+  await b.poll(id);
+  expect(b.data(id).videoUrl).toMatch(content);
+  expect(jobs()).toHaveLength(1);
+});
+
+it('a failed preview preparation still exposes the original as the lowest display tier', async () => {
+  const a = await project();
+  const [node] = await a.image();
+  api.finish(a.data(node).generationJobId as string);
+  api.next('GET /assets/*', { status: 503 });
+  await a.poll(node);
+  const { resolveCanvasImageLowestDisplayUrl } = await import('@/features/canvas/application/canvasImageRenderPolicy');
+  expect(a.data(node).imageUrl).toMatch(content);
+  expect(resolveCanvasImageLowestDisplayUrl(a.data(node))).toBe(a.data(node).imageUrl);
+});
+
+it('uploads storyboard grid and blob just once across lost response and polls the resulting image', async () => {
+  const a = await project();
+  const { canvasAiGateway } = await import('@/features/canvas/application/canvasServices');
+  const blob = URL.createObjectURL(await (await nativeFetch(png)).blob());
+  try {
+    api.next('POST /jobs', { loseResponse: true });
+    const submitting = canvasAiGateway.submitGenerateImageJob({
+      publicModelId: 'mock-image', prompt: '分镜', resolution: '1K', aspectRatio: '1:1',
+      referenceImages: [blob, png], outputScope: { type: 'project', project_id: a.id },
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    const id = await submitting;
+    const node = a.canvas().addNode('exportImageNode', { x: 0, y: 0 }, {
+      generationJobId: id, isGenerating: true, generationSourceType: 'storyboardGen',
+      generationStoryboardMetadata: { gridRows: 1, gridCols: 1, frameNotes: ['第一格'] },
+    });
+    api.finish(id);
+    await a.poll(node);
+    expect(a.data(node).imageUrl).toMatch(content);
+    expect(api.requests.filter(r => r.url.endsWith('/assets'))).toHaveLength(2);
+    const bodies = await Promise.all(jobs().map(r => r.json()));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toEqual(bodies[1]);
+    expect(new Set(bodies[0].referenceAssetIds).size).toBe(2);
+    expect(api.jobCount).toBe(1);
+  } finally {
+    URL.revokeObjectURL(blob);
+  }
+});
+
+it('validates the catalog video duration rule and preserves the order of every reference kind and both frames', async () => {
+  const a = await project();
+  const { uploadAsset } = await import('@/platform/web/commands/assets');
+  const { assetUrl } = await import('@/platform/assetUrl');
+  // 1 second of 8-bit mono PCM silence at 8 kHz.
+  const wav = new Blob([Buffer.from('52494646641f000057415645666d74201000000001000100401f0000401f00000100080064617461401f0000', 'hex'),
+    new Uint8Array(8000).fill(128)], { type: 'audio/wav' });
+  const refs: SeedanceConnectedMedia[] = [];
+  const ids = { image: [], video: [], audio: [] } as Record<string, string[]>;
+  for (const type of ['image', 'video', 'audio', 'video', 'image', 'audio'] as const) {
+    const file = type === 'image' ? await (await nativeFetch(png)).blob()
+      : type === 'video' ? new Blob([readFileSync(new URL('mock.mp4', import.meta.url))]) : wav;
+    const { id } = await uploadAsset(a.id, type, file);
+    refs.push({ sourceNodeId: id, type, url: assetUrl(id) });
+    ids[type].push(id);
+  }
+  await a.video('文字');
+  await a.video('参考', refs);
+  await a.video('首尾帧', refs.filter(r => r.type === 'image').reverse(), true);
+  const bodies = await Promise.all(jobs().map(r => r.json()));
+  expect(bodies.map(b => b.mode)).toEqual(['text', 'reference', 'frames']);
+  expect(bodies[1]).toMatchObject({ imageAssetIds: ids.image, videoAssetIds: ids.video, audioAssetIds: ids.audio });
+  expect(bodies[2].imageAssetIds).toEqual([...ids.image].reverse());
+  expect(api.jobCount).toBe(3);
+});
+
+it('rejects nonproject scope and nonempty extra params before any submit', async () => {
+  const a = await project();
+  const { submitGenerateImageJob } = await import('@/commands/ai');
+  const input = { public_model_id: 'mock-image', prompt: '图', resolution: '1K', aspect_ratio: '1:1', reference_images: [] };
+  await expect(submitGenerateImageJob({ ...input, output_scope: { type: 'batch_crop', batch_id: a.id } }))
+    .rejects.toMatchObject({ code: 'invalid_input' });
+  await expect(submitGenerateImageJob({ ...input, output_scope: { type: 'project', project_id: a.id }, extra_params: { a: 1 } }))
+    .rejects.toMatchObject({ code: 'invalid_input' });
+  expect(jobs()).toHaveLength(0);
+});
+
+it('reports retryable failure, cancels both kinds and respects a completion that won the cancel race', async () => {
+  const a = await project();
+  const { cancelGenerateImageJob } = await import('@/commands/ai');
+  const { cancelRelayJob } = await import('@/commands/relay');
+  const [failed] = await a.image('[mock:fail]');
+  const [image] = await a.image();
+  const video = await a.video();
+  const won = await a.video();
+  api.finish(a.data(failed).generationJobId as string);
+  api.finish(a.data(won).relayJobId as string);
+  await cancelGenerateImageJob(a.data(image).generationJobId as string);
+  await cancelRelayJob(a.data(video).relayJobId as string);
+  await cancelRelayJob(a.data(won).relayJobId as string);
+  await Promise.all([failed, image, video, won].map(a.poll));
+  expect(a.data(failed)).toMatchObject({ generationError: '任务失败', generationErrorRetryable: true, isGenerating: false });
+  for (const node of [image, video]) {
+    expect(a.data(node).isGenerating).toBe(false);
+    expect(a.data(node).generationError).toBeTruthy();
+    expect(a.data(node).videoUrl || a.data(node).imageUrl).toBeFalsy();
+  }
+  expect(a.data(won).videoUrl).toMatch(content);
+  expect(api.jobCount).toBe(4);
+});
+
+it('wakes immediately on visibility, waits for the same actor after 401 and stops when the actor changes', async () => {
+  const a = await project();
+  const [image] = await a.image();
+  const video = await a.video();
+  const done = a.poll(image);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(queries()).toHaveLength(1);
+  api.finish(a.data(image).generationJobId as string);
+  api.next('GET /jobs/*', { status: 401 });
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(a.webSession.getState().status).toBe('expired');
+  await vi.advanceTimersByTimeAsync(90000);
+  expect(queries()).toHaveLength(2);
+  await a.restoreSession();
+  await done;
+  expect(a.data(image).imageUrl).toMatch(content);
+  api.session.organization.id = 'other';
+  await a.restoreSession();
+  void a.poll(video);
+  await vi.advanceTimersByTimeAsync(90000);
+  expect(queries()).toHaveLength(3);
+  expect(jobs()).toHaveLength(2);
+});
+
+it('stops a replay after a lost response if the user changes', async () => {
+  const a = await project();
+  const gate = api.hold('POST /jobs', { loseResponse: true });
+  const video = a.video();
+  await gate.started;
+  gate.release();
+  await vi.advanceTimersByTimeAsync(0);
+  api.session.user.id = 'other';
+  await a.restoreSession();
+  await vi.advanceTimersByTimeAsync(30000);
+  await video;
+  expect(jobs()).toHaveLength(1);
+});
+
+it('stops unconfirmed video lookup when its node is removed mid-backoff', async () => {
+  const a = await project();
+  const post = api.hold('POST /jobs');
+  const submitting = a.video();
+  await post.started;
+  const b = await tab(a.id);
+  const done = b.poll(b.result().id);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(queries()).toHaveLength(1);
+  b.canvas().setCanvasData([], []);
+  await vi.advanceTimersByTimeAsync(30000);
+  post.release();
+  await submitting;
+  expect(queries()).toHaveLength(1);
+  await done;
+  expect(jobs()).toHaveLength(1);
+});
+
+it('recovers a video from an unreadable success body without clearing its key or creating a second job', async () => {
+  const a = await project();
+  let corrupt = true;
+  vi.stubGlobal('fetch', async (url, init) => {
+    const response = await api.fetch(url, init);
+    if (url.endsWith('/jobs') && corrupt) {
+      corrupt = false;
+      return Response.json({}, { status: 202 });
+    }
+    return response;
+  });
+  const start = a.video();
+  await vi.advanceTimersByTimeAsync(10000);
+  const node = await start;
+  const done = a.poll(node);
+  await vi.advanceTimersByTimeAsync(5000);
+  await done;
+  expect(a.data(node).videoUrl).toMatch(content);
+  expect(api.jobCount).toBe(1);
+  expect(new Set(await Promise.all(jobs().map(r => r.text()))).size).toBe(1);
+});
+
+it('does not silently ignore video extra_params', async () => {
+  const a = await project();
+  const { invoke } = await import('@/platform/web/core');
+  const req = { project_id: a.id, client_request_id: crypto.randomUUID(), public_model_id: 'mock-video',
+    prompt: 'clip', images: [], videos: [], audios: [], extra_params: { seed: 42 },
+    params: { mode: 'text', seconds: 5, resolution: '720p', aspect_ratio: '16:9' } };
+  await expect(invoke('submit_video_job', { req })).rejects.toMatchObject({ code: 'invalid_input' });
+  expect(jobs()).toHaveLength(0);
+});
+
+it('a manual image lookup after a 404 window keeps the same key and never posts again', async () => {
+  const a = await project();
+  for (let i = 0; i < 3; i++) api.next('POST /jobs', { loseResponse: true });
+  const start = a.image();
+  await vi.advanceTimersByTimeAsync(4000);
+  const [node] = await start;
+  const key = (await jobs()[0].clone().json()).clientRequestId;
+  const lookup = '/jobs/by-request/' + key;
+  const fetch = api.fetch;
+  vi.stubGlobal('fetch', (url, init) => {
+    if (url.includes(lookup)) api.next('GET ' + lookup, { status: 404 });
+    return fetch(url, init);
+  });
+  const done = a.poll(node);
+  await vi.advanceTimersByTimeAsync(125000);
+  await done;
+  expect(a.data(node)).toMatchObject({ generationRecoveryState: 'attention_required', isGenerating: true });
+  expect(queries().every(r => r.url.includes(lookup))).toBe(true);
+  vi.stubGlobal('fetch', fetch);
+  a.canvas().updateNodeDataWithoutHistory(node, { generationRecoveryState: 'retry_requested' });
+  await a.poll(node);
+  expect(a.data(node).imageUrl).toMatch(content);
+  expect(queries().at(-1)!.url).toContain(lookup);
+  expect(jobs()).toHaveLength(3);
+  expect(api.jobCount).toBe(1);
+});
+
+it('only a deliberate retry of a confirmed failure creates a new image task', async () => {
+  const a = await project();
+  const [node] = await a.image('[mock:fail]');
+  api.finish(a.data(node).generationJobId as string);
+  await a.poll(node);
+  expect(a.data(node)).toMatchObject({ isGenerating: false, generationErrorRetryable: true });
+  expect(jobs()).toHaveLength(1);
+  const { retryImageGenerationResult, findImageGenerationSource } = await import('@/features/canvas/application/imageGenerationRetry');
+  const source = findImageGenerationSource(node, a.canvas().nodes, a.canvas().edges)!;
+  a.canvas().updateNodeData(source, { prompt: '日出' });
+  await retryImageGenerationResult(node);
+  api.finish(a.data(node).generationJobId as string);
+  await a.poll(node);
+  expect(a.data(node).imageUrl).toMatch(content);
+  expect(api.jobCount).toBe(2);
+  expect(jobs()).toHaveLength(2);
+});
+
+it.each([['image', 503], ['image', 0], ['video', 503], ['video', 0]] as const)(
+  '%s finishes automatically after six consecutive failures (0 = offline, status %i)', async (kind, status) => {
+    const a = await project();
+    const node = kind === 'image' ? (await a.image())[0] : await a.video();
+    const id = a.data(node)[kind === 'image' ? 'generationJobId' : 'relayJobId'] as string;
+    for (let i = 0; i < 6; i++) api.next('GET /jobs/' + id, status ? { status } : { disconnect: true });
+    api.finish(id);
+    const done = a.poll(node);
+    await vi.advanceTimersByTimeAsync(180000);
+    expect(queries().map(q => q.url.split('/').at(-1))).toEqual(Array(7).fill(id));
+    await done;
+    expect(a.data(node)[kind + 'Url']).toMatch(content);
+    expect(jobs()).toHaveLength(1);
+  }
+);

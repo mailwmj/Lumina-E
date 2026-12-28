@@ -63,3 +63,51 @@ it('rejects payloads outside the canvas schema and models the three video modes'
   api.finish(id);
   expect(await (await api.fetch(lookup, { headers })).json()).toMatchObject({ status: 'cancelled', output: null });
 });
+
+it('returns missing for unreadable inputs and reports lost delivery on lookup, replay and cancel', async () => {
+  const api = new FakeCanvas();
+  const projectId = crypto.randomUUID();
+  const send = async (method: string, path: string, body?: object) => api.fetch('/api/canvas' + path, {
+    method, headers: { 'X-Canvas-Actor': api.actor }, body: JSON.stringify(body),
+  });
+  await send('PUT', '/projects/' + projectId, { baseRevision: null, name: 'a', nodeCount: 0, nodesJson: '[]',
+    edgesJson: '[]', historyJson: '{}', viewportJson: '{}', thumbnailUrl: null });
+  const request = { kind: 'image', modelId: 'mock-image', prompt: 'test', aspectRatio: '1:1', resolution: '1K',
+    referenceAssetIds: [], transparentBackground: false, clientRequestId: crypto.randomUUID(), projectId };
+  expect((await send('POST', '/jobs', { ...request, referenceAssetIds: [crypto.randomUUID()] })).status).toBe(404);
+  const { id } = await (await send('POST', '/jobs', request)).json();
+  api.finish(id);
+  await send('DELETE', '/projects/' + projectId);
+  for (const response of [await send('GET', '/jobs/' + id), await send('POST', '/jobs', request),
+    await send('POST', '/jobs/' + id + '/cancel')]) {
+    expect(await response.json()).toMatchObject({ id, status: 'failed', output: null, error: { code: 'source_not_found', retryable: false } });
+  }
+});
+
+it('matches P1 lookup validation and its two-second video fixture', async () => {
+  const api = new FakeCanvas();
+  const projectId = crypto.randomUUID();
+  const send = async (method: string, path: string, body?: object) => api.fetch('/api/canvas' + path, {
+    method, headers: { 'X-Canvas-Actor': api.actor }, body: JSON.stringify(body),
+  });
+  await send('PUT', '/projects/' + projectId, { baseRevision: null, name: 'p', nodeCount: 0,
+    nodesJson: '[]', edgesJson: '[]', historyJson: '{}', viewportJson: '{}', thumbnailUrl: null });
+  const clientRequestId = crypto.randomUUID();
+  const { id } = await (await send('POST', '/jobs', {
+    kind: 'video', modelId: 'mock-video', prompt: 'clip', mode: 'text', seconds: 5,
+    aspectRatio: '16:9', resolution: '720p', imageAssetIds: [], videoAssetIds: [], audioAssetIds: [], projectId, clientRequestId,
+  })).json();
+  api.finish(id);
+  const { output } = await (await send('GET', '/jobs/' + id)).json();
+  const file = await (await send('GET', '/assets/' + output.assetId + '/content')).blob();
+  const { Input, BlobSource, MP4 } = await import('mediabunny');
+  const input = new Input({ source: new BlobSource(file), formats: [MP4] });
+  try {
+    expect(await input.computeDuration()).toBe(2);
+  } finally {
+    input.dispose();
+  }
+  const lookup = '/jobs/by-request/' + clientRequestId + '?kind=video&projectId=' + projectId;
+  expect((await send('GET', lookup + '&unknown=true')).status).toBe(404);
+  expect((await send('GET', '/jobs/' + id + '/cancel')).status).toBe(404);
+});

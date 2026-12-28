@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { showErrorDialog } from '@/features/canvas/application/errorDialog';
 import { findWorkflowVideo, selectWorkflowImage } from '@/features/canvas-agent/application/workflowSelection';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
@@ -246,6 +247,10 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
           <CanvasNodeImage
             src={imageSource ?? ''}
             alt={isExportResultNode ? t('node.imageNode.resultAlt') : t('node.imageNode.generatedAlt')}
+            onError={isDesktop() ? undefined : event => {
+              const image = event.currentTarget;
+              if (originalImageUrl && image.getAttribute('src')?.endsWith('/preview')) image.src = originalImageUrl;
+            }}
             viewerSourceUrl={originalImageUrl}
             viewerImageList={viewerImages}
             viewerNodeId={id}

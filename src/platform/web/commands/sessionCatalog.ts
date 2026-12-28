@@ -1,3 +1,5 @@
+import type { PublicModel } from '@/commands/managed';
+import { canvasRequest } from '../http';
 import { restoreSession, webSession } from '../session';
 
 export const sessionCatalog = {
@@ -9,5 +11,5 @@ export const sessionCatalog = {
   },
   managed_logout: 'desktopOnly',
   managed_change_password: 'desktopOnly',
-  managed_catalog: 'pending',
+  managed_catalog: async () => (await canvasRequest<{ items: PublicModel[] }>('/models')).items,
 } as const;
