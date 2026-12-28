@@ -15,13 +15,15 @@ async function download(source: string, name = 'image') {
   const stem = sanitizePathSegment(name.replace(/\.(png|jpe?g|webp|gif|avif|bmp|tiff?|mp4|mov|webm)$/i, ''), 'download');
   const anchor = document.createElement('a');
   anchor.download = stem + '.' + extension;
-  anchor.href = URL.createObjectURL(file);
+  const url = URL.createObjectURL(file);
+  anchor.href = url;
   try {
     anchor.click();
     return anchor.download;
   } finally {
-    // Give the browser a turn to start consuming the object URL.
-    setTimeout(() => URL.revokeObjectURL(anchor.href), 0);
+    // Browsers may open a large video well after click() returns. Each download
+    // keeps its own URL for a minute so later clicks cannot interrupt it.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 }
 
