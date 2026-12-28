@@ -118,7 +118,7 @@ body:has(.project-library) .fixed.top-10 { top: 0; }
 }
 .studio-dialog p { color: var(--ui-secondary-text); }
 .studio-dialog::backdrop { background: var(--ui-backdrop); backdrop-filter: var(--ui-backdrop-filter); }
-.session-notice::backdrop { background: var(--bg); }
+.session-notice::backdrop { background: var(--surface); }
 .session-notice a { font-weight: 500; }
 .appearance-control { display: flex; }
 .appearance-control .ui-checkbox { margin-right: calc((18px - var(--ui-check-size)) / 2); }

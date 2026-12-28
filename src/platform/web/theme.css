@@ -154,6 +154,9 @@ html:root.dark {
   --ui-thumb-shadow: 0 0 0 0.5px rgb(0 0 0 / 30%), 0 1px 2px rgb(0 0 0 / 35%), 0 2px 6px rgb(0 0 0 / 20%);
 }
 
+/* The boot background in index.html shows through rounded iframe edges when a session dialog hides the workspace. */
+html:root, html #root { background-color: var(--bg); }
+
 html body {
   font-size: var(--ui-font-size);
   line-height: var(--ui-line-height);
