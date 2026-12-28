@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
 
-const entry = "open_project: 'pending'";
+const entry = "open_project: 'desktopOnly'";
 const call = "invoke('open_project')";
 
 function check(source, entries) {
@@ -20,7 +20,10 @@ function check(source, entries) {
   }
 }
 
-it('lists pending commands', () => expect(check(call, entry)).toMatch(/pending.*open_project/));
+it('rejects even one pending command', () => {
+  expect(() => check(call, "open_project: 'pending'")).toThrow(/pending.*open_project/);
+});
+it('accepts complete coverage', () => expect(check(call, entry)).toContain('pending (0)'));
 it.each([
   [call, '', /登记.*open_project/],
   [call + ";invoke('x')", entry, /登记.*x/],
