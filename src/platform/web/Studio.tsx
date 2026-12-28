@@ -10,6 +10,7 @@ import { ProjectManager } from '@/features/project/ProjectManager';
 import { ProjectRecovery } from '@/features/project/ProjectRecovery';
 import { useProjectStore } from '@/stores/projectStore';
 import { usePromptTemplateStore } from '@/stores/promptTemplateStore';
+import { listenForThemeChanges } from '@/stores/themeStore';
 import { useAppShell } from '@/useAppShell';
 import { connectProjectSync } from './projectSync';
 import { ProjectStatus } from './ProjectStatus';
@@ -22,9 +23,8 @@ function updateProjectUrl(id: string | null) {
   history.replaceState(history.state, '', url);
 }
 
-function Workspace() {
+function Workspace({ openSettings, dialogs }: ReturnType<typeof useAppShell>) {
   const { t } = useTranslation();
-  const { openSettings, dialogs } = useAppShell();
   const version = useProjectStore(state => state.canvasVersion);
   const initial = useRef(false);
   const currentProjectId = useProjectStore(state => state.currentProjectId);
@@ -119,6 +119,8 @@ function SessionNotice() {
 }
 
 export default function Studio() {
+  const shell = useAppShell();
+  useEffect(listenForThemeChanges, []);
   const { session, organizationId, status } = useStore(webSession);
   const [initialized, setInitialized] = useState(false);
 
@@ -152,7 +154,7 @@ export default function Studio() {
 
   return (
     <>
-      {initialized && <div className="h-full" hidden={status !== 'ready'}><Workspace /></div>}
+      {initialized && <div className="h-full" hidden={status !== 'ready'}><Workspace {...shell} /></div>}
       {status !== 'ready' && <SessionNotice />}
     </>
   );

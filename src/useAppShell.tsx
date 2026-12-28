@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import type { UpdateSettings } from '@/features/app-update/AppUpdateSettings';
 import { SettingsDialog } from './components/SettingsDialog';
 import { GlobalErrorDialog } from './components/GlobalErrorDialog';
 import { useThemeStore } from './stores/themeStore';
-import { useSettingsStore } from './stores/settingsStore';
+import { isDesktop } from './platform/runtime';
+import { useAccentColor } from './features/settings/useAccentColor';
 import {
   subscribeOpenGlobalErrorDialog,
   type GlobalErrorDialogDetail,
@@ -15,34 +16,33 @@ import {
 import {
   getAccentForeground,
   hexToRgbChannels,
-  normalizeAccentColor,
 } from './features/settings/application/accentColor';
 
 export function useAppShell(appUpdate?: UpdateSettings) {
   const { theme } = useThemeStore();
-  const accentColor = useSettingsStore((state) => state.accentColor);
+  const accentColor = useAccentColor();
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<OpenSettingsEventDetail>({});
   const [globalError, setGlobalError] = useState<GlobalErrorDialogDetail | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
   useEffect(() => {
     const root = document.documentElement;
+    if (!isDesktop()) return;
     const isMac =
       typeof navigator !== 'undefined'
       && /(Mac|iPhone|iPad|iPod)/i.test(`${navigator.platform} ${navigator.userAgent}`);
     root.dataset.platform = isMac ? 'macos' : 'default';
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
-    const normalized = normalizeAccentColor(accentColor);
-    root.style.setProperty('--accent', normalized);
-    root.style.setProperty('--accent-rgb', hexToRgbChannels(normalized));
-    root.style.setProperty('--accent-foreground', getAccentForeground(normalized));
+    root.style.setProperty('--accent', accentColor);
+    root.style.setProperty('--accent-rgb', hexToRgbChannels(accentColor));
+    root.style.setProperty('--accent-foreground', getAccentForeground(accentColor));
   }, [accentColor]);
 
   useEffect(() => {

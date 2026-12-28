@@ -11,7 +11,10 @@ export default defineConfig(({ mode }) => {
   const webRoot = path.resolve(__dirname, "src/platform/web");
   const origin = web && loadEnv(mode, __dirname, "PIC_AGENT_").PIC_AGENT_ORIGIN;
   return {
-    plugins: [react(), !web && {
+    plugins: [react(), web && {
+      name: "studio-title",
+      transformIndexHtml: html => html.replace("<title>Lumina</title>", "<title>画布</title>"),
+    }, !web && {
       name: "desktop-module-boundary",
       apply: "build",
       moduleParsed({ id }) {
