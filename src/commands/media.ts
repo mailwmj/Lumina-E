@@ -1,5 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 
+export const MEDIA_FILE_MAX_MB = 35;
+
 function ensureTauriRuntime() {
   if (!isTauri()) {
     throw new Error('当前不是 Tauri 环境，请使用 `npm run tauri dev` 启动');
@@ -40,7 +42,7 @@ export async function importVideoReference(
   if (typeof source === 'string') {
     return invoke('import_video_reference', { sourcePath: source, projectId, kind });
   }
-  if (source.size > 35 * 1024 * 1024) throw new RangeError('Video reference exceeds 35 MiB');
+  if (source.size > MEDIA_FILE_MAX_MB * 1024 * 1024) throw new RangeError(`Video reference exceeds ${MEDIA_FILE_MAX_MB} MiB`);
   return invoke('import_video_reference_bytes', new Uint8Array(await source.arrayBuffer()), {
     headers: { 'x-project-id': projectId, 'x-kind': kind },
   });

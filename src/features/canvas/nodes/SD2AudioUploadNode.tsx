@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
   memo,
@@ -23,7 +24,12 @@ import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceSt
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useProjectStore } from '@/stores/projectStore';
 import { useSettingsStore } from '@/stores/settingsStore';
-import { prepareCanvasMediaImportBatch, formatCanvasMediaImportFailures } from '../application/canvasMediaImport';
+import {
+  canImportIntoNode,
+  canvasMediaInputAccept,
+  formatCanvasMediaImportFailures,
+  prepareCanvasMediaImportBatch,
+} from '../application/canvasMediaImport';
 import { showErrorDialog } from '../application/errorDialog';
 
 type AudioUploadNodeProps = NodeProps & {
@@ -74,7 +80,7 @@ export const AudioUploadNode = memo(({ id, data, selected, width, height }: Audi
     async (file: File) => {
       const projectId = getCurrentProject()?.id;
       const { items, failures } = await prepareCanvasMediaImportBatch(
-        [file], projectId, useUploadFilenameAsNodeTitle,
+        [file], projectId, useUploadFilenameAsNodeTitle, 1, 'audio',
       );
       if (projectId !== getCurrentProject()?.id) return;
       if (failures.length) {
@@ -88,11 +94,12 @@ export const AudioUploadNode = memo(({ id, data, selected, width, height }: Audi
 
   const handleDrop = useCallback(
     async (event: DragEvent<HTMLElement>) => {
+      setIsDragOver(false);
+      if (!isDesktop() && event.dataTransfer.files.length > 1) return;
       event.preventDefault();
       event.stopPropagation();
-      setIsDragOver(false);
       const file = resolveDroppedAudioFile(event);
-      if (!file || !file.type.startsWith('audio/')) {
+      if (!canImportIntoNode(file, 'audio')) {
         return;
       }
 
@@ -121,7 +128,7 @@ export const AudioUploadNode = memo(({ id, data, selected, width, height }: Audi
   const handleFileChange = useCallback(
     async (event: ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0];
-      if (!file || !file.type.startsWith('audio/')) {
+      if (!canImportIntoNode(file, 'audio')) {
         return;
       }
 
@@ -257,7 +264,7 @@ export const AudioUploadNode = memo(({ id, data, selected, width, height }: Audi
       <input
         ref={inputRef}
         type="file"
-        accept="audio/*"
+        accept={canvasMediaInputAccept('audio')}
         className="hidden"
         onChange={handleFileChange}
       />

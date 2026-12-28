@@ -1,3 +1,5 @@
+import { isDesktop } from '@/platform/runtime';
+import { formatWebMediaFailures, validateWebMediaFile, webMediaExtensions } from './webMediaImport';
 import { trackCanvasImport } from './canvasPersistFlush';
 import { importVideoReference } from '@/commands/media';
 import type { TFunction } from 'i18next';
@@ -41,15 +43,23 @@ const DEFAULT_IMPORT_CONCURRENCY = 2;
 
 export type CanvasMediaType = 'image' | 'video' | 'audio';
 
+export function canvasMediaInputAccept(kind: CanvasMediaType) {
+  return isDesktop() ? kind + '/*' : webMediaExtensions(kind).map(ext => '.' + ext).join(',');
+}
+
+export function canImportIntoNode(file: File | null | undefined, kind: CanvasMediaType): file is File {
+  return !!file && (!isDesktop() || file.type.startsWith(kind + '/'));
+}
+
 export function createCanvasMediaImportDialogFilters(labels: {
   images: string;
   videos: string;
   audio: string;
 }): Array<{ name: string; extensions: string[] }> {
   return [
-    { name: labels.images, extensions: IMAGE_EXTENSIONS },
-    { name: labels.videos, extensions: VIDEO_EXTENSIONS },
-    { name: labels.audio, extensions: AUDIO_EXTENSIONS },
+    { name: labels.images, extensions: isDesktop() ? IMAGE_EXTENSIONS : webMediaExtensions('image') },
+    { name: labels.videos, extensions: isDesktop() ? VIDEO_EXTENSIONS : webMediaExtensions('video') },
+    { name: labels.audio, extensions: isDesktop() ? AUDIO_EXTENSIONS : webMediaExtensions('audio') },
   ];
 }
 
@@ -63,6 +73,7 @@ export interface PreparedCanvasMediaImport {
 
 export interface CanvasMediaImportFailure {
   path: string;
+  mime?: string;
   error: unknown;
 }
 
@@ -70,6 +81,7 @@ export function formatCanvasMediaImportFailures(
   t: TFunction,
   failures: readonly CanvasMediaImportFailure[]
 ): string {
+  if (!isDesktop()) return formatWebMediaFailures(t, failures);
   const names = failures.map(({ path }) => getCanvasMediaFileName(path)).join('、');
   const summary = t('canvas.mediaImport.failed', { count: failures.length, names });
   return failures.some(({ error }) => isImageResourceLimit(error))
@@ -111,13 +123,21 @@ export function classifyCanvasMediaPath(path: string): CanvasMediaType | null {
   return null;
 }
 
+export async function prepareUploadNodeImage(file: File, projectId?: string) {
+  if (!isDesktop()) await validateWebMediaFile(file, 'image');
+  return prepareNodeImageFromFile(file, CANVAS_IMAGE_PREVIEW_MAX_DIMENSION, projectId);
+}
+
 async function prepareCanvasMediaImport(
   source: string | File,
   projectId: string | undefined,
   useFileNameAsNodeTitle: boolean,
+  expectedType?: CanvasMediaType,
 ): Promise<PreparedCanvasMediaImport> {
   const path = typeof source === 'string' ? source : source.name;
-  const mediaType = typeof source !== 'string' && source.type.startsWith('image/') ? 'image' : classifyCanvasMediaPath(path);
+  const mediaType = !isDesktop() && typeof source !== 'string'
+    ? await validateWebMediaFile(source, expectedType)
+    : typeof source !== 'string' && source.type.startsWith('image/') ? 'image' : classifyCanvasMediaPath(path);
   const fileName = getCanvasMediaFileName(path);
   if (!mediaType) {
     throw new Error(`Unsupported media file: ${fileName}`);
@@ -164,6 +184,7 @@ export async function prepareCanvasMediaImportBatch(
   projectId: string | undefined,
   useFileNameAsNodeTitle: boolean,
   concurrency = DEFAULT_IMPORT_CONCURRENCY,
+  expectedType?: CanvasMediaType,
 ): Promise<CanvasMediaImportBatchResult> {
   const results: Array<PreparedCanvasMediaImport | CanvasMediaImportFailure | undefined> = new Array(sources.length);
   let nextIndex = 0;
@@ -175,9 +196,11 @@ export async function prepareCanvasMediaImportBatch(
       nextIndex += 1;
       const source = sources[index];
       try {
-        results[index] = await prepareCanvasMediaImport(source, projectId, useFileNameAsNodeTitle);
+        results[index] = await prepareCanvasMediaImport(source, projectId, useFileNameAsNodeTitle, expectedType);
       } catch (error) {
-        results[index] = { path: typeof source === 'string' ? source : source.name, error };
+        results[index] = typeof source === 'string'
+          ? { path: source, error }
+          : { path: source.name, mime: source.type, error };
       }
     }
   };

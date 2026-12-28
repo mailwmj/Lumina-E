@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { UiButton, UiModal } from '@/components/ui';
 import { useTranslation } from 'react-i18next';
 import { useCallback, useState } from 'react';
@@ -61,7 +62,9 @@ export function GlobalErrorDialog({
       )}
     >
       <div className="space-y-3">
-        <p className="text-sm text-text-dark">{message}</p>
+        <p className={isDesktop() ? 'text-sm text-text-dark' : 'text-sm text-text-dark whitespace-pre-line break-words'}>
+          {message}
+        </p>
         {details && (
           <div className="rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-3">
             <div className="mb-2 text-xs font-medium text-text-muted">{t('errorDialog.detailsTitle')}</div>
