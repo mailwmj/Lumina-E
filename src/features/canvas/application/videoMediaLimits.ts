@@ -1,3 +1,5 @@
+import { canvasAssetId } from '@/platform/assetUrl';
+import { isDesktop } from '@/platform/runtime';
 import type { TFunction } from 'i18next';
 import type { VideoRules } from '@/commands/managed';
 import type { VideoRequest } from './videoGenerationPlan';
@@ -6,7 +8,8 @@ import { resolveAudioDisplayUrl, resolveVideoDisplayUrl } from './imageData';
 class ReferenceSizeError extends Error {}
 
 async function readReference(url: string, remaining: number, tooLarge: string) {
-  if (!/^(?:asset:|https?:\/\/asset\.localhost\/|data:)/i.test(url)) throw new Error('Expected local media');
+  const local = isDesktop() ? /^(?:asset:|https?:\/\/asset\.localhost\/|data:)/i.test(url) : canvasAssetId(url);
+  if (!local) throw new Error('Expected local media');
   const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
   if (!response.ok || !response.body) throw new Error('Unreadable local media');
   const reader = response.body.getReader();

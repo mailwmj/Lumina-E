@@ -191,11 +191,13 @@ export async function persistImageSource(source: string, projectId?: string): Pr
 
 export async function persistImageBinary(
   bytes: Uint8Array,
-  extension = 'png'
+  extension = 'png',
+  projectId?: string
 ): Promise<string> {
   return await invoke('persist_image_binary', {
     bytes: Array.from(bytes),
     extension,
+    ...(projectId ? { projectId } : {}),
   });
 }
 

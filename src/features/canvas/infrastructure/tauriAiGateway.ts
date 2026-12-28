@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import {
   cancelGenerateImageJob,
   getGenerateImageJob,
@@ -53,6 +54,7 @@ async function normalizeReferenceImages(payload: GenerateImagePayload): Promise<
   return await Promise.all(
     rawImages.map(async (source) => {
       const trimmed = source.trim();
+      if (!isDesktop()) return persistImageLocally(trimmed, projectId);
       if (!trimmed || isRemoteOrDisallowedReferenceUrl(trimmed)) {
         const error: ManagedError = { code: 'invalid_input', retryable: false };
         throw error;

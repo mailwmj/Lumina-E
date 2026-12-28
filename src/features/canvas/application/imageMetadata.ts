@@ -1,3 +1,6 @@
+import { canvasAssetId } from '@/platform/assetUrl';
+import { isDesktop } from '@/platform/runtime';
+
 function decodePathSegment(value: string): string {
   try {
     return decodeURIComponent(value);
@@ -22,6 +25,7 @@ export function resolveImageFileName(source: string | null | undefined, fallback
   const normalizedFallback = decodePathSegment(fallback.trim());
   const normalizedSource = typeof source === 'string' ? source.trim() : '';
 
+  if (!isDesktop() && canvasAssetId(normalizedSource, true)) return normalizedFallback;
   if (!normalizedSource || /^(?:blob|data):/iu.test(normalizedSource)) {
     return normalizedFallback;
   }

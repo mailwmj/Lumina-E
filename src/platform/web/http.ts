@@ -12,10 +12,16 @@ export async function canvasRequest<T>(path: `/${string}`, options: RequestOptio
   try {
     return await request<T>('/api/canvas' + path, { ...options, headers });
   } catch (error) {
-    if (error instanceof CanvasError && session === webSession.getState().session) {
+    // Focus checks replace the session object, but the page's actor is fixed.
+    if (error instanceof CanvasError && webSession.getState().status === 'ready') {
       if (error.status === 401) lockSession();
       if (error.status === 403) lockSession('unavailable');
     }
     throw error;
   }
+}
+
+// Allow for a slow uplink (32 KiB/s) in addition to the normal response deadline.
+export function transferTimeout(bytes: number) {
+  return 30000 + Math.ceil(bytes / 32768) * 1000;
 }
