@@ -461,6 +461,10 @@
     "processFailed": "Processing failed",
     "processing": "Processing...",
     "apply": "Apply",
+    "annotationColor": "Annotation color",
+    "lineThickness": "Line thickness",
+    "fontSizePercent": "Font size (%)",
+    "splitThickness": "Divider thickness",
     "cropResultTitle": "Crop Result",
     "annotateResultTitle": "Annotation Result"
   },

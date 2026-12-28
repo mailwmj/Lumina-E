@@ -1,5 +1,6 @@
 import { resolveMaxLineThicknessPx, splitSizes } from '../../application/splitGrid';
 import { useCallback, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
 import { UiInput } from '@/components/ui';
@@ -219,6 +220,7 @@ function NumberStepper({ label, value, min, max, onChange }: NumberStepperProps)
 }
 
 export function SplitStoryboardToolEditor({ sourceImageUrl, options, onOptionsChange }: VisualToolEditorProps) {
+  const { t } = useTranslation();
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const displaySourceImageUrl = useMemo(() => resolveImageDisplayUrl(sourceImageUrl), [sourceImageUrl]);
 
@@ -433,7 +435,7 @@ export function SplitStoryboardToolEditor({ sourceImageUrl, options, onOptionsCh
             </span>
           </div>
           <input
-            aria-label="分割线粗细"
+            aria-label={t('toolDialog.splitThickness')}
             type="range"
             min={0}
             max={Math.max(0, maxLineThicknessPercent)}
@@ -443,7 +445,7 @@ export function SplitStoryboardToolEditor({ sourceImageUrl, options, onOptionsCh
             className="h-2 w-full cursor-pointer appearance-none rounded-full bg-[var(--ui-border-strong)] accent-accent"
           />
           <UiInput
-            aria-label="分割线粗细 (%)"
+            aria-label={`${t('toolDialog.splitThickness')} (%)`}
             type="number"
             value={lineThicknessPercent}
             min={0}

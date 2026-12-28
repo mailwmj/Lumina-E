@@ -1,16 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ArrowRight, Brush, Circle, Redo2, Square, Type, Undo2, Trash2 } from '@/components/ui/icons';
 import {
-  Arrow,
-  Ellipse,
-  Group,
-  Image as KonvaImage,
-  Layer,
-  Line,
-  Rect,
-  Stage,
-  Text,
-  Transformer,
+  Arrow, Ellipse, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Text, Transformer,
 } from 'react-konva';
 import type { KonvaEventObject } from 'konva/lib/Node';
 import type Konva from 'konva';
@@ -198,6 +190,7 @@ function pruneUndefinedToolOptionsPatch(patch: Partial<ToolOptions>): Partial<To
 }
 
 export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }: VisualToolEditorProps) {
+  const { t } = useTranslation();
   const accentColor = useAccentColor();
   const accentForeground = getAccentForeground(accentColor);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
@@ -1006,7 +999,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
           <>
             <input
               type="color"
-              aria-label="标注颜色"
+              aria-label={t('toolDialog.annotationColor')}
               value={color}
               onChange={(event) => handleStyleInputChange({ color: event.target.value })}
               className="h-9 w-10 cursor-pointer rounded-md border border-[var(--ui-border-strong)] bg-[var(--ui-surface-field)] p-1"
@@ -1015,7 +1008,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
               <>
                 <input
                   type="range"
-                  aria-label="线条粗细"
+                  aria-label={t('toolDialog.lineThickness')}
                   min={MIN_LINE_WIDTH_PERCENT}
                   max={MAX_LINE_WIDTH_PERCENT}
                   step={0.1}
@@ -1029,7 +1022,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
               <div className="flex items-center gap-1">
                 <input
                   type="number"
-                  aria-label="字号 (%)"
+                  aria-label={t('toolDialog.fontSizePercent')}
                   min={MIN_TEXT_SIZE_PERCENT}
                   max={MAX_TEXT_SIZE_PERCENT}
                   step={0.5}

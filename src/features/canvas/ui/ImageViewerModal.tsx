@@ -140,6 +140,11 @@ export function ImageViewerModal({
 
   if (!isVisible) return null;
 
+  const viewerHeight = isDesktop() ? '95vh' : 'var(--viewer-height)';
+  const alphaWidth = alphaRatio
+    ? (isDesktop() ? `${95 * alphaRatio}vh` : `calc(${viewerHeight} * ${alphaRatio})`)
+    : undefined;
+
   return (
     <div
       ref={modalRef}
@@ -169,7 +174,7 @@ export function ImageViewerModal({
           className={`relative transition-opacity duration-300 ${alphaRatio ? 'checkerboard-surface' : ''}`}
           style={{
             opacity: viewerOpacity * overlayOpacity,
-            width: alphaRatio ? `calc(var(--viewer-height, 95vh) * ${alphaRatio})` : undefined,
+            width: alphaWidth,
             maxWidth: '95vw',
           }}
         >
@@ -180,7 +185,7 @@ export function ImageViewerModal({
             className="select-none"
             style={{
               width: alphaRatio ? '100%' : '95vw',
-              height: alphaRatio ? 'auto' : 'var(--viewer-height, 95vh)',
+              height: alphaRatio ? 'auto' : viewerHeight,
               objectFit: 'contain',
             }}
             onLoad={(event) => {

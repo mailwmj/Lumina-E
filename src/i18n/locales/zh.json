@@ -451,6 +451,10 @@
     "processFailed": "处理失败",
     "processing": "处理中...",
     "apply": "应用",
+    "annotationColor": "标注颜色",
+    "lineThickness": "线条粗细",
+    "fontSizePercent": "字号 (%)",
+    "splitThickness": "分割线粗细",
     "cropResultTitle": "裁剪结果",
     "annotateResultTitle": "标注结果"
   },
