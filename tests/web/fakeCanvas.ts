@@ -1,0 +1,295 @@
+import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { crc32, deflateSync } from 'node:zlib';
+import sizeOf from 'buffer-image-size';
+import type { Route } from 'playwright-core';
+import type { PublicModel } from '../../src/commands/managed';
+import type { ProjectRecord } from '../../src/commands/projectState';
+
+const ratios = ['1:1', '16:9', '9:16', '4:3', '3:4'];
+const models = [
+  { public_model_id: 'mock-image', capability: 'image', display_name: '模拟图片', sort_order: 1,
+    supports_edit: true, max_reference_images: 8, options: {
+      aspect_ratios: ratios, resolutions: ['1K', '2K'], default_aspect_ratio: '1:1', default_resolution: '1K',
+      supports_transparent_background: true, image_prices: { generate: { '1K': 0, '2K': 0 }, edit: { '1K': 0, '2K': 0 } },
+    } },
+  { public_model_id: 'mock-video', capability: 'video', display_name: '模拟视频', sort_order: 2,
+    options: { modes: ['text', 'reference', 'frames'], aspect_ratios: ratios, resolutions: ['720p', '1080p'],
+      durations: [5, 10], default_duration: 5, default_resolution: '720p', default_aspect_ratio: '16:9',
+      max_images: 8, max_videos: 3, max_audios: 3, max_total: 12, min_images: 0, reference_landscape_only: false,
+      billing_unit: 'second', sale_prices: { '720p': 0, '1080p': 0 }, rules: { video_max_ms: 15000 } } },
+] satisfies PublicModel[];
+
+type Project = ProjectRecord & { revision: number };
+type Kind = 'image' | 'audio' | 'video';
+interface Asset {
+  bytes: Buffer;
+  projects: Set<string>;
+  info: { id: string; kind: Kind; mime: string; sizeBytes: number; width: number | null; height: number | null; hasAlpha: boolean | null };
+}
+interface Job {
+  input: Record<string, any>;
+  due: number;
+  result: { id: string; clientRequestId: string; kind: 'image' | 'video'; status: string;
+    error: { code: string; retryable: boolean } | null;
+    output: { assetId: string; mime: string; width: number | null; height: number | null } | null };
+}
+interface Fault {
+  delayMs?: number;
+  disconnect?: boolean;
+  loseResponse?: boolean;
+  status?: number;
+  message?: string;
+  wait?: () => Promise<void>;
+}
+
+const codes: Record<number, string> = {
+  401: 'unauthenticated', 403: 'forbidden', 404: 'not_found', 409: 'version_conflict',
+  413: 'payload_too_large', 422: 'validation_failed',
+};
+function fail(status: number, code = codes[status] ?? 'unavailable', message = 'Fake API error') {
+  return Response.json({ code, message }, { status });
+}
+const empty = () => new Response(null, { status: 204 });
+
+function generatedPng(input: Job['input']) {
+  const [w, h] = input.aspectRatio.split(':').map(Number);
+  const scale = parseInt(input.resolution) * 1024 / Math.max(w, h);
+  const width = Math.round(w * scale);
+  const height = Math.round(h * scale);
+  const chunk = (type: string, data: Buffer) => {
+    const bytes = Buffer.concat([Buffer.alloc(4), Buffer.from(type), data, Buffer.alloc(4)]);
+    bytes.writeUInt32BE(data.length);
+    bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
+    return bytes;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = input.transparentBackground ? 6 : 2;
+  const pixel = Buffer.from(input.clientRequestId.replaceAll('-', '').slice(0, 6), 'hex');
+  const row = Buffer.alloc(width * (input.transparentBackground ? 4 : 3) + 1);
+  row.fill(input.transparentBackground ? Buffer.concat([pixel, Buffer.from([192])]) : pixel, 1);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc(row.length * height, row))), chunk('IEND', Buffer.alloc(0))]);
+}
+
+function identify(bytes: Buffer) {
+  if (bytes.toString('ascii', 4, 8) === 'ftyp') return 'video/mp4';
+  if (bytes.toString('ascii', 8, 12) === 'WAVE') return 'audio/wav';
+  if (bytes.toString('ascii', 0, 3) === 'ID3' || (bytes[0] === 255 && (bytes[1] & 224) === 224)) return 'audio/mpeg';
+  if (bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  if (bytes.readUInt8(0) === 137 && bytes.toString('ascii', 1, 4) === 'PNG') return 'image/png';
+  if (bytes[0] === 255 && bytes[1] === 216) return 'image/jpeg';
+}
+
+function content(asset: Asset, headers: Headers) {
+  const { bytes, info } = asset;
+  const responseHeaders = new Headers({ 'content-type': info.mime, 'x-content-type-options': 'nosniff',
+    'cache-control': 'private, no-cache', 'accept-ranges': 'bytes', etag: '"' + info.id + '"' });
+  if (headers.get('if-none-match') === responseHeaders.get('etag')) return new Response(null, { status: 304, headers: responseHeaders });
+  const range = headers.get('range');
+  if (!range) return new Response(new Uint8Array(bytes), { headers: responseHeaders });
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+  const start = match?.[1] ? Number(match[1]) : Math.max(0, bytes.length - Number(match?.[2]));
+  const end = match?.[1] && match[2] ? Math.min(bytes.length - 1, Number(match[2])) : bytes.length - 1;
+  if (!match || start > end) {
+    responseHeaders.set('content-range', 'bytes */' + bytes.length);
+    return new Response(null, { status: 416, headers: responseHeaders });
+  }
+  responseHeaders.set('content-range', `bytes ${start}-${end}/${bytes.length}`);
+  return new Response(new Uint8Array(bytes.subarray(start, end + 1)), { status: 206, headers: responseHeaders });
+}
+
+export class FakeCanvas {
+  session = { user: { id: 'alice', account: 'alice', name: '甲' }, organization: { id: 'studio', name: '设计部' }, role: 'artist', canvas: true };
+  get actor() { return this.session.organization.id + ':' + this.session.user.id; }
+  requests: Request[] = [];
+  private faults: { key: string; fault: Fault }[] = [];
+  private owners = new Map<string, { projects: Map<string, Project>; assets: Map<string, Asset>; jobs: Map<string, Job> }>();
+  private get data() {
+    if (!this.owners.has(this.actor)) this.owners.set(this.actor, { projects: new Map(), assets: new Map(), jobs: new Map() });
+    return this.owners.get(this.actor)!;
+  }
+
+  next(key: string, fault: Fault) { this.faults.push({ key, fault }); }
+
+  hold(key: string) {
+    let start!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { start = resolve; });
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    this.next(key, { wait: () => { start(); return waiting; } });
+    return { started, release };
+  }
+
+  fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const req = new Request(input instanceof Request ? input : new URL(input, 'http://localhost'), init);
+    this.requests.push(req.clone());
+    const url = new URL(req.url);
+    const path = url.pathname.replace(/^\/api\/canvas/, '');
+    const key = req.method + ' ' + path;
+    const index = this.faults.findIndex(item => item.key === key || item.key === key + url.search);
+    const fault = index < 0 ? undefined : this.faults.splice(index, 1)[0].fault;
+    if (fault?.wait || fault?.delayMs) {
+      await Promise.race([fault.wait?.() ?? new Promise(resolve => setTimeout(resolve, fault.delayMs)),
+        new Promise((_, reject) => req.signal.addEventListener('abort', () => reject(req.signal.reason), { once: true }))]);
+    }
+    if (fault?.disconnect) throw new TypeError('Disconnected');
+    if (fault?.status) return fail(fault.status, undefined, fault.message);
+    if (path === '/api/auth/session') return Response.json(this.session);
+    if (!this.session.canvas) return fail(404);
+    const actor = req.headers.get('x-canvas-actor');
+    if (actor !== this.actor && (actor !== null || !/^\/assets\/[^/]+\/(content|preview)$/.test(path))) return fail(401);
+    const response = await this.handle(req, path, url.searchParams);
+    if (fault?.loseResponse) throw new TypeError('Response lost');
+    return response;
+  };
+
+  route = async (route: Route) => {
+    const req = route.request();
+    try {
+      const res = await this.fetch(req.url(), { method: req.method(), headers: req.headers(), body: req.postDataBuffer() });
+      await route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer()) });
+    } catch (error) {
+      if (!(error instanceof TypeError && ['Disconnected', 'Response lost'].includes(error.message))) throw error;
+      await route.abort('failed');
+    }
+  };
+
+  private addAsset(project: string, bytes: Buffer, kind: Kind, mime: string) {
+    const id = crypto.randomUUID();
+    const dimensions = kind === 'image' ? sizeOf(bytes) : null;
+    const hasAlpha = kind !== 'image' ? null : mime === 'image/png' ? [4, 6].includes(bytes[25]) || bytes.includes('tRNS')
+      : mime === 'image/webp' && (bytes.includes('ALPH') || Boolean(bytes[24] & 16));
+    const info = { id, kind, mime, sizeBytes: bytes.length, width: dimensions?.width ?? null, height: dimensions?.height ?? null, hasAlpha };
+    this.data.assets.set(id, { projects: new Set([project]), bytes, info });
+    return info;
+  }
+
+  private async handle(req: Request, path: string, query: URLSearchParams) {
+    const { projects, assets, jobs } = this.data;
+    const [, resource, id, part, assetId] = path.split('/');
+    const method = req.method;
+    if (path === '/models') return Response.json({ items: models });
+    if (resource === 'jobs') {
+      if (method === 'POST' && !id) return this.submit(await req.json());
+      const job = id === 'by-request'
+        ? [...jobs.values()].find(j => j.input.clientRequestId === part && j.input.projectId === query.get('projectId') && j.input.kind === query.get('kind'))
+        : jobs.get(id);
+      if (!job) return fail(404);
+      if (Date.now() >= job.due) this.finish(job.result.id);
+      if (part === 'cancel' && job.result.status === 'running') job.result.status = 'cancelled';
+      return Response.json(job.result);
+    }
+    if (resource === 'assets') {
+      const asset = assets.get(id);
+      if (!asset) return fail(404);
+      if (!part) return Response.json(asset.info);
+      if (part === 'content') return content(asset, req.headers);
+      if (part === 'preview' && asset.info.kind === 'image') return new Response(readFileSync(new URL('preview.webp', import.meta.url)), {
+        headers: { 'content-type': 'image/webp', 'x-content-type-options': 'nosniff' },
+      });
+      return fail(404);
+    }
+    if (resource !== 'projects') return fail(404);
+    if (!id) {
+      const items = [...projects.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+        .map(({ nodesJson, edgesJson, historyJson, viewportJson, ...item }) => item);
+      return Response.json({ items });
+    }
+    const project = projects.get(id);
+    if (method === 'DELETE') {
+      if (!assetId) {
+        projects.delete(id);
+        for (const { input, result } of jobs.values()) {
+          if (input.projectId === id && result.status === 'running') result.status = 'cancelled';
+        }
+      }
+      for (const [key, asset] of assets) {
+        if (!assetId || assetId === key) asset.projects.delete(id);
+        if (!asset.projects.size) assets.delete(key);
+      }
+      return empty();
+    }
+    if (method === 'PUT') {
+      const { baseRevision, ...body } = await req.json();
+      const previous = projects.get(id);
+      if ((previous?.revision ?? null) !== baseRevision) return fail(409);
+      const json = [body.nodesJson, body.edgesJson, body.historyJson, body.viewportJson];
+      if (Buffer.byteLength(json.join('')) > 12 * 1024 * 1024) return fail(413);
+      try { json.forEach(text => JSON.parse(text)); } catch { return fail(422); }
+      const missing = new Set<string>();
+      const refs = [body.nodesJson, body.historyJson, body.thumbnailUrl].join(' ');
+      for (const [, key] of refs.matchAll(/\/api\/canvas\/assets\/([\da-f-]{36})\//gi)) {
+        const asset = assets.get(key);
+        if (asset) asset.projects.add(id);
+        else missing.add(key);
+      }
+      const updatedAt = Date.now();
+      const revision = (baseRevision ?? 0) + 1;
+      projects.set(id, { ...body, id, revision, updatedAt, createdAt: previous?.createdAt ?? updatedAt });
+      return Response.json({ revision, updatedAt, missingAssetIds: [...missing] });
+    }
+    if (!project) return fail(404);
+    if (part === 'assets' && method === 'POST') {
+      const form = await req.formData();
+      const file = form.get('file');
+      const kind = form.get('kind') as Kind;
+      if (!(file instanceof Blob) || !file.size) return fail(422);
+      if (file.size > (kind === 'image' ? 20 : 35) * 1024 * 1024) return fail(413);
+      const bytes = Buffer.from(await file.arrayBuffer());
+      const mime = identify(bytes);
+      if (!mime || !mime.startsWith(kind + '/')) return fail(422);
+      return Response.json(this.addAsset(id, bytes, kind, mime));
+    }
+    if (method === 'PATCH') {
+      const patch = await req.json();
+      if ('name' in patch) Object.assign(project, { name: patch.name, updatedAt: Date.now() });
+      else project.viewportJson = patch.viewportJson;
+      return empty();
+    }
+    return Response.json(project);
+  }
+
+  private submit(input: Job['input']) {
+    const { jobs, projects, assets } = this.data;
+    const { clientRequestId, kind, modelId, projectId, aspectRatio, resolution, prompt } = input;
+    const prior = [...jobs.values()].find(j => j.input.clientRequestId === clientRequestId);
+    if (prior) return isDeepStrictEqual(input, prior.input) ? Response.json(prior.result) : fail(409, 'idempotency_conflict');
+    if (!projects.has(projectId)) return fail(404);
+    const model = models.find(m => m.public_model_id === modelId && m.capability === kind);
+    if (!model || !prompt || !model.options.aspect_ratios.includes(aspectRatio) || !model.options.resolutions.includes(resolution)) return fail(422);
+    const valid = (ids: string[], type: Kind, max: number) => Array.isArray(ids) && ids.length <= max && ids.every(key => assets.get(key)?.info.kind === type);
+    if (model.capability === 'video') {
+      const { mode, imageAssetIds: images, videoAssetIds: videos, audioAssetIds: audio } = input;
+      const options = model.options;
+      if (!options.modes.includes(mode) || !options.durations.includes(input.seconds)
+        || !valid(images, 'image', options.max_images) || !valid(videos, 'video', options.max_videos) || !valid(audio, 'audio', options.max_audios)
+        || images.length + videos.length + audio.length > options.max_total
+        || (mode === 'text' && (images.length || videos.length || audio.length))
+        || (mode === 'frames' && (!images.length || images.length > 2 || videos.length || audio.length))) return fail(422);
+    } else if (!valid(input.referenceAssetIds, 'image', model.max_reference_images)) return fail(422);
+    const id = crypto.randomUUID();
+    const result = { id, clientRequestId, kind, status: 'running', output: null, error: null };
+    jobs.set(id, { input, result, due: Date.now() + (prompt.includes('[mock:slow]') ? 10000 : 1500) });
+    return Response.json(result, { status: 202 });
+  }
+
+  finish(id: string) {
+    const { input, result } = this.data.jobs.get(id)!;
+    if (result.status !== 'running') return;
+    if (input.prompt.includes('[mock:fail]')) {
+      result.status = 'failed';
+      result.error = { code: 'upstream_failed', retryable: true };
+      return;
+    }
+    const video = result.kind === 'video';
+    const bytes = video ? readFileSync(new URL('mock.mp4', import.meta.url)) : generatedPng(input);
+    const asset = this.addAsset(input.projectId, bytes, result.kind, video ? 'video/mp4' : 'image/png');
+    result.output = { assetId: asset.id, mime: asset.mime, width: asset.width, height: asset.height };
+    result.status = 'succeeded';
+  }
+}

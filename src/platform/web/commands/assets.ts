@@ -1,0 +1,16 @@
+export const assets = {
+  read_image_dimensions: 'pending',
+  prepare_node_image_source: 'pending',
+  prepare_node_image_binary: 'pending',
+  create_image_preview: 'pending',
+  create_image_display_tiers: 'pending',
+  load_image: 'pending',
+  persist_image_source: 'pending',
+  persist_image_binary: 'pending',
+  auto_save_video_to_project: 'pending',
+  auto_save_image_to_project: 'pending',
+  delete_project_upload_file: 'pending',
+  persist_media_bytes_to_project: 'pending',
+  import_video_reference: 'pending',
+  import_video_reference_bytes: 'pending',
+} as const;
