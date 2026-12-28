@@ -57,11 +57,13 @@ export default {
         'node-xs': ['10px', '14px'],
         'node-sm': ['11px', '16px'],
       },
+      transitionDuration: { DEFAULT: 'var(--ui-duration-fast)' },
       transitionTimingFunction: {
+        DEFAULT: 'var(--ui-ease-control, cubic-bezier(0.4, 0, 0.2, 1))',
         'ui-out': 'var(--ui-ease-out)',
       },
       fontFamily: {
-        sans: ['Geist Variable', 'Noto Sans SC', 'PingFang SC', 'system-ui', 'sans-serif'],
+        sans: ['var(--ui-sans, "Geist Variable", "Noto Sans SC", "PingFang SC", system-ui, sans-serif)'],
         mono: ['Geist Mono Variable', 'SFMono-Regular', 'Consolas', 'monospace'],
       },
       opacity: {

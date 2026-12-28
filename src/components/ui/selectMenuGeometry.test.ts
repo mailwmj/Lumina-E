@@ -37,21 +37,28 @@ describe('resolveSelectMenuHorizontalGeometry', () => {
 
 describe('resolveSelectMenuVerticalGeometry', () => {
   it('shows all eight reasoning options when they fit below the trigger', () => {
-    expect(resolveSelectMenuVerticalGeometry(620, 644, 8, 968)).toEqual({
+    expect(resolveSelectMenuVerticalGeometry(620, 644, 298, 968)).toEqual({
       maxHeight: 298,
       top: 652,
     });
   });
 
   it('opens above a low trigger and still shows all eight options', () => {
-    expect(resolveSelectMenuVerticalGeometry(573, 597, 8, 633)).toEqual({
+    expect(resolveSelectMenuVerticalGeometry(573, 597, 298, 633)).toEqual({
       maxHeight: 298,
       top: 267,
     });
   });
 
+  it('positions a measured three-row menu above the trigger including its padding', () => {
+    expect(resolveSelectMenuVerticalGeometry(420, 458, 128, 500)).toEqual({
+      maxHeight: 128,
+      top: 284,
+    });
+  });
+
   it('uses the larger available side when neither side fits the full menu', () => {
-    expect(resolveSelectMenuVerticalGeometry(100, 124, 8, 220)).toEqual({
+    expect(resolveSelectMenuVerticalGeometry(100, 124, 298, 220)).toEqual({
       maxHeight: 92,
       top: 8,
     });

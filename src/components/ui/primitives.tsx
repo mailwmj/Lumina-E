@@ -99,26 +99,6 @@ interface UiModalProps {
   closeOnBackdrop?: boolean;
 }
 
-function resolveButtonVariant(variant: ButtonVariant): string {
-  if (variant === 'primary') {
-    return 'bg-accent text-accent-foreground enabled:hover:ring-2 enabled:hover:ring-accent/30 disabled:bg-[var(--ui-hover)] disabled:text-text-muted disabled:opacity-100';
-  }
-
-  if (variant === 'ghost') {
-    return 'bg-transparent text-text-dark enabled:hover:bg-[var(--ui-hover)]';
-  }
-
-  if (variant === 'danger') {
-    return 'bg-red-700 text-white enabled:hover:bg-red-800';
-  }
-
-  return 'border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] text-text-dark enabled:hover:border-[var(--ui-border-strong)] enabled:hover:bg-[var(--ui-hover)]';
-}
-
-function resolveButtonSize(size: ButtonSize): string {
-  return size === 'sm' ? 'h-8 px-3 text-xs' : 'h-10 px-4 text-sm';
-}
-
 export function UiButton({
   className = '',
   variant = 'muted',
@@ -128,8 +108,10 @@ export function UiButton({
   return (
     <button
       className={cn(
-        'inline-flex items-center justify-center rounded-lg font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
-        resolveButtonVariant(variant), resolveButtonSize(size), className,
+        'inline-flex items-center justify-center ui-button font-medium transition-colors disabled:cursor-not-allowed',
+        { primary: 'ui-primary', muted: 'ui-secondary', danger: 'ui-danger', ghost: 'ui-ghost' }[variant],
+        size === 'sm' && 'ui-small',
+        className,
       )}
       {...props}
     />
@@ -150,7 +132,7 @@ export function UiIconButton({
         type={type}
         aria-label={label}
         className={cn(
-          'inline-flex h-10 w-10 items-center justify-center border ui-field transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+          'inline-flex ui-icon-button items-center justify-center border ui-field transition-colors disabled:cursor-not-allowed disabled:opacity-50',
           active ? 'border-accent/45 bg-accent/18 text-accent-ink' : 'text-text-muted enabled:hover:bg-[var(--ui-hover)] enabled:hover:text-text-dark',
           className,
         )}
@@ -164,7 +146,7 @@ export const UiChipButton = forwardRef<HTMLButtonElement, UiChipButtonProps>(
   ({ className = '', active = false, ...props }, ref) => (
     <button
       ref={ref}
-      className={`inline-flex h-10 items-center gap-2 border ui-field px-3 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${active ? 'border-accent/45 bg-accent/15 text-text-dark' : 'text-text-dark hover:bg-[var(--ui-hover)]'} ${className}`}
+      className={`inline-flex ui-chip items-center gap-2 border ui-field transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${active ? 'border-accent/45 bg-accent/15 text-text-dark' : 'text-text-dark hover:bg-[var(--ui-hover)]'} ${className}`}
       {...props}
     />
   )
@@ -184,7 +166,7 @@ export function UiPanel({ className = '', ...props }: HTMLAttributes<HTMLDivElem
 export function UiTextArea({ className = '', ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (
     <textarea
-      className={`w-full resize-none border ui-field px-3 py-2 text-sm text-text-dark outline-none transition-colors placeholder:text-text-muted ${className}`}
+      className={`w-full resize-none border ui-field ui-input text-text-dark outline-none transition-colors placeholder:text-text-muted ${className}`}
       {...props}
     />
   );
@@ -194,7 +176,7 @@ export const UiTextAreaField = forwardRef<HTMLTextAreaElement, TextareaHTMLAttri
   ({ className = '', ...props }, ref) => (
     <textarea
       ref={ref}
-      className={`w-full resize-none border ui-field px-3 py-2 text-sm text-text-dark outline-none transition-colors placeholder:text-text-muted ${className}`}
+      className={`w-full resize-none border ui-field ui-input text-text-dark outline-none transition-colors placeholder:text-text-muted ${className}`}
       {...props}
     />
   )
@@ -206,7 +188,7 @@ export const UiInput = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInpu
   ({ className = '', ...props }, ref) => (
     <input
       ref={ref}
-      className={cn('w-full border ui-field px-3 py-2 text-sm text-text-dark outline-none transition-colors placeholder:text-text-muted', className)}
+      className={cn('w-full border ui-field ui-input text-text-dark outline-none transition-colors placeholder:text-text-muted', className)}
       {...props}
     />
   )
@@ -221,7 +203,7 @@ export const UiCheckbox = forwardRef<HTMLButtonElement, UiCheckboxProps>(
       type="button"
       role="checkbox"
       aria-checked={checked}
-      className={`inline-flex h-5 w-5 items-center justify-center rounded border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+      className={`ui-checkbox inline-flex items-center justify-center border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
         checked
           ? 'border-accent bg-accent text-accent-foreground'
           : 'border-[var(--ui-border-strong)] bg-[var(--ui-surface-field)] text-transparent hover:border-accent/45'
@@ -257,7 +239,7 @@ export const UiSwitch = forwardRef<HTMLButtonElement, UiSwitchProps>(
           onCheckedChange(!checked);
         }
       }}
-      className={`nodrag nowheel relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${
+      className={`nodrag nowheel relative inline-flex ui-switch shrink-0 items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
         checked
           ? 'border-accent bg-accent'
           : 'border-[var(--ui-border-strong)] bg-[var(--ui-surface-field)] hover:border-text-muted/60'
@@ -265,10 +247,10 @@ export const UiSwitch = forwardRef<HTMLButtonElement, UiSwitchProps>(
       {...props}
     >
       <span
-        className={`pointer-events-none block h-3 w-3 rounded-full transition-transform duration-150 ${
+        className={`pointer-events-none block ui-thumb rounded-full transition-transform ${
           checked
-            ? 'translate-x-[15px] bg-[var(--accent-foreground)]'
-            : 'translate-x-[2px] bg-text-muted/80'
+            ? 'translate-x-[var(--ui-thumb-on)] bg-[var(--ui-glyph)]'
+            : 'translate-x-[var(--ui-thumb-off)] bg-[var(--ui-thumb-color)]'
         }`}
       />
     </button>
@@ -291,7 +273,7 @@ export function UiSlider({
   const pct = `${(ratio * 100).toFixed(2)}%`;
   return (
     <div
-      className={`nodrag nowheel relative flex h-5 flex-1 items-center ${disabled ? 'opacity-50' : ''} ${className}`}
+      className={`ui-slider nodrag nowheel relative flex h-5 flex-1 items-center ${disabled ? 'opacity-50' : ''} ${className}`}
       onClick={(event) => event.stopPropagation()}
     >
       <div className="relative h-1 w-full rounded-full bg-[var(--ui-border-strong)]">
@@ -330,6 +312,7 @@ export function UiSelect({ className = '', children, menuMinWidth, compact = fal
     ...selectProps
   } = props;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const hiddenSelectRef = useRef<HTMLSelectElement | null>(null);
   const listboxIdRef = useRef(`ui-select-${Math.random().toString(36).slice(2, 10)}`);
   const [isOpen, setIsOpen] = useState(false);
@@ -397,7 +380,8 @@ export function UiSelect({ className = '', children, menuMinWidth, compact = fal
 
     const updatePosition = () => {
       const trigger = triggerRef.current;
-      if (!trigger) {
+      const menu = menuRef.current;
+      if (!trigger || !menu) {
         return;
       }
 
@@ -408,10 +392,11 @@ export function UiSelect({ className = '', children, menuMinWidth, compact = fal
         window.innerWidth,
         menuMinWidth
       );
+      // scrollHeight includes padding but excludes the border, even when the list is clipped.
       const verticalGeometry = resolveSelectMenuVerticalGeometry(
         rect.top,
         rect.bottom,
-        parsedOptions.length,
+        menu.scrollHeight + menu.offsetHeight - menu.clientHeight,
         window.innerHeight
       );
       setMenuStyle({
@@ -429,7 +414,7 @@ export function UiSelect({ className = '', children, menuMinWidth, compact = fal
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [isOpen, menuMinWidth, parsedOptions.length]);
+  }, [isOpen, shouldRenderMenu, menuMinWidth, parsedOptions.length]);
 
   usePopoverDismiss({
     isOpen,
@@ -507,7 +492,7 @@ export function UiSelect({ className = '', children, menuMinWidth, compact = fal
         aria-controls={listboxIdRef.current}
         disabled={disabled}
         className={cn(
-          'group inline-flex h-8 w-full items-center justify-between rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-3 text-left text-xs font-medium text-text-dark transition-colors enabled:hover:border-[var(--ui-border-strong)] aria-expanded:border-[var(--ui-focus)] disabled:cursor-not-allowed disabled:opacity-55',
+          'group ui-select inline-flex w-full items-center justify-between border text-left text-text-dark transition-colors disabled:cursor-not-allowed',
           className,
         )}
         onClick={() => {
@@ -526,17 +511,17 @@ export function UiSelect({ className = '', children, menuMinWidth, compact = fal
           <UiIcon
             icon={ChevronDownIcon}
             className={`h-3.5 w-3.5 transition-transform ${isOpen ? 'rotate-180' : ''}`}
-            style={{ transitionDuration: `${UI_POPOVER_TRANSITION_MS}ms` }}
           />
         </span>
       </button>
       {shouldRenderMenu && typeof document !== 'undefined'
         ? createPortal(
             <div
+              ref={menuRef}
               id={listboxIdRef.current}
               role="listbox"
               aria-label={ariaLabel}
-              className={`fixed z-[140] overflow-hidden rounded-lg border border-[color:var(--ui-border-soft)] bg-[var(--ui-surface-panel)] p-1 shadow-[var(--ui-shadow-panel)] transition-[opacity,transform] ease-out ${
+              className={`ui-listbox ui-scrollbar fixed z-[140] overflow-x-hidden overflow-y-auto border transition-[opacity,transform] ease-out ${
                 isMenuVisible ? 'opacity-100 translate-y-0' : 'pointer-events-none opacity-0 -translate-y-1'
               }`}
               style={{
@@ -544,13 +529,9 @@ export function UiSelect({ className = '', children, menuMinWidth, compact = fal
                 top: menuStyle.top,
                 width: menuStyle.width,
                 maxHeight: menuStyle.maxHeight,
-                transitionDuration: `${UI_POPOVER_TRANSITION_MS}ms`,
               }}
             >
-              <div
-                className="ui-scrollbar overflow-x-hidden overflow-y-auto"
-                style={{ maxHeight: Math.max(0, menuStyle.maxHeight - 10) }}
-              >
+              <div>
                 {parsedOptions.map((option) => {
                   const isSelected = option.value === selectedValue;
                   const optionButton = (
@@ -561,11 +542,11 @@ export function UiSelect({ className = '', children, menuMinWidth, compact = fal
                       aria-selected={isSelected}
                       aria-disabled={option.disabled || undefined}
                       tabIndex={option.disabled ? -1 : undefined}
-                      className={`flex w-full items-center justify-between rounded-[4px] px-3 py-2 text-sm transition-colors ${
+                      className={`ui-option flex w-full items-center justify-between transition-colors ${
                         option.disabled
                           ? 'cursor-not-allowed opacity-40'
                           : isSelected
-                            ? 'bg-accent/15 text-text-dark'
+                            ? 'bg-[var(--ui-option-selected)] text-text-dark'
                             : 'text-text-dark hover:bg-[var(--ui-hover)]'
                       }`}
                       onClick={() => {
@@ -602,7 +583,7 @@ export function UiModal({
   onClose,
   children,
   footer,
-  widthClassName = 'w-[460px]',
+  widthClassName = 'w-[var(--ui-dialog-width)]',
   containerClassName = '',
   closeLabel = 'Close',
   closeOnBackdrop = true,
@@ -619,7 +600,7 @@ export function UiModal({
     <div className={`fixed ${UI_CONTENT_OVERLAY_INSET_CLASS} z-50 flex items-center justify-center p-3 ${!isOpen ? 'pointer-events-none' : ''} ${containerClassName}`} {...(!isOpen ? { inert: '' } : {})}>
       <div
         data-testid="ui-modal-backdrop"
-        className={`absolute inset-0 bg-black/55 transition-opacity duration-200 ${isVisible ? 'opacity-100' : 'opacity-0'}`}
+        className={`absolute inset-0 ui-backdrop transition-opacity ${isVisible ? 'opacity-100' : 'opacity-0'}`}
         onClick={closeOnBackdrop ? onClose : undefined}
       />
       <div
@@ -628,19 +609,19 @@ export function UiModal({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className={`border ui-panel relative flex max-h-full max-w-full flex-col outline-none transition-opacity duration-200 ${isVisible ? 'opacity-100' : 'opacity-0'} ${widthClassName}`}
+        className={`border ui-panel ui-dialog relative flex max-h-full max-w-full flex-col outline-none transition-opacity ${isVisible ? 'opacity-100' : 'opacity-0'} ${widthClassName}`}
       >
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--ui-border-soft)] px-4 py-3">
-          <h2 id={titleId} className="min-w-0 break-words text-base font-semibold leading-tight text-text-dark">{title}</h2>
+        <div className="ui-dialog-header flex shrink-0 justify-between gap-3">
+          <h2 id={titleId} className="ui-dialog-title min-w-0 break-words text-text-dark">{title}</h2>
           <UiIconButton label={closeLabel} className="h-8 w-8" onClick={onClose}>
             <UiIcon icon={Cancel01Icon} className="h-4 w-4" />
           </UiIconButton>
         </div>
 
-        <div className="ui-scrollbar min-h-0 overflow-y-auto px-4 py-4">{children}</div>
+        <div className="ui-dialog-body ui-scrollbar min-h-0 overflow-y-auto">{children}</div>
 
         {footer && (
-          <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-[var(--ui-border-soft)] px-4 py-3">
+          <div className="ui-dialog-footer flex shrink-0 flex-wrap justify-end gap-2">
             {footer}
           </div>
         )}
