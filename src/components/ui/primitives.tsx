@@ -154,14 +154,12 @@ export const UiChipButton = forwardRef<HTMLButtonElement, UiChipButtonProps>(
 
 UiChipButton.displayName = 'UiChipButton';
 
-export function UiPanel({ className = '', ...props }: HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      className={`border ui-panel ${className}`}
-      {...props}
-    />
-  );
-}
+export const UiPanel = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(
+  ({ className = '', ...props }, ref) => (
+    <div ref={ref} className={`border ui-panel ${className}`} {...props} />
+  )
+);
+UiPanel.displayName = 'UiPanel';
 
 export function UiTextArea({ className = '', ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (

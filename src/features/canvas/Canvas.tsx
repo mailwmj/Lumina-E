@@ -1321,7 +1321,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     scheduleCanvasPersist,
   ]);
 
-  const openNodeMenuAtClientPosition = useCallback((clientX: number, clientY: number, origin: 'pointer' | 'firstNode') => {
+  const openNodeMenuAtClientPosition = useCallback((clientX: number, clientY: number, origin: 'pointer' | 'firstNode', anchor?: DOMRect) => {
     const containerRect = wrapperRef.current?.getBoundingClientRect();
     if (!containerRect) {
       return;
@@ -1330,7 +1330,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     setFlowPosition(reactFlowInstance.screenToFlowPosition(
       { x: clientX, y: clientY }, { snapToGrid: snapToGridEnabled }
     ));
-    setMenuPosition({ x: clientX - containerRect.left, y: clientY - containerRect.top });
+    setMenuPosition({
+      x: (anchor?.left ?? clientX) - containerRect.left,
+      y: (anchor ? anchor.top - 12 : clientY) - containerRect.top,
+    });
     setMenuAllowedTypes(undefined);
     setPendingConnectStart(null);
     setPendingMultiConnectSourceNodeIds(null);
@@ -1779,7 +1782,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       setNodeContextMenu({
         id: nodeContextMenuSequenceRef.current += 1,
         nodeIds: targetNodeIds,
-        position: {
+        position: !isDesktop() ? { x: event.clientX - containerRect.left, y: event.clientY - containerRect.top } : {
           x: Math.min(
             Math.max(NODE_CONTEXT_MENU_INSET, event.clientX - containerRect.left),
             Math.max(
@@ -2230,10 +2233,15 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     [connectNodes, pendingConnectStart, reactFlowInstance, scheduleCanvasPersist, snapToGridEnabled]
   );
 
-  const handleAddFirstNode = useCallback(() => {
+  const handleAddNode = useCallback((event?: ReactMouseEvent<HTMLButtonElement>) => {
     const bounds = wrapperRef.current?.getBoundingClientRect();
-    if (bounds) openNodeMenuAtClientPosition(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2, 'firstNode');
-  }, [openNodeMenuAtClientPosition]);
+    if (!bounds) return;
+    openNodeMenuAtClientPosition(
+      bounds.left + bounds.width / 2, bounds.top + bounds.height / 2,
+      nodes.length ? 'pointer' : 'firstNode',
+      nodes.length ? event?.currentTarget.getBoundingClientRect() : undefined
+    );
+  }, [nodes.length, openNodeMenuAtClientPosition]);
 
   return (
     <div ref={interactionContainerRef} className="h-full w-full">
@@ -2344,10 +2352,11 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       <CanvasToolbar
         interactionMode={interactionMode}
         onInteractionModeChange={setInteractionMode}
+        onAddNode={!isDesktop() && nodes.length > 0 ? handleAddNode : undefined}
         trailingActions={toolbarActions}
       />
 
-      {nodes.length === 0 && !nodeMenuOrigin && <CanvasEmptyState onAddNode={handleAddFirstNode} />}
+      {nodes.length === 0 && (!nodeMenuOrigin || !isDesktop()) && <CanvasEmptyState onAddNode={handleAddNode} />}
       {nodeMenuOrigin && previewConnectionVisual && (
         <svg
           className="pointer-events-none absolute z-40 overflow-visible"
@@ -2373,6 +2382,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
       {nodeMenuOrigin && (
         <NodeSelectionMenu
+          centered={nodeMenuOrigin === 'firstNode'}
           position={menuPosition}
           allowedTypes={menuAllowedTypes}
           onSelect={handleNodeSelect}

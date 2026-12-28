@@ -42,6 +42,21 @@ describe('ProjectManager project discovery and recovery', () => {
     vi.unstubAllGlobals();
   });
 
+  it('distinguishes loading, failure and an empty web library', async () => {
+    vi.stubEnv('MODE', 'web');
+    try {
+      await act(async () => useProjectStore.setState({ projects: [], isHydrated: false, projectActionError: false }));
+      expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+      await act(async () => useProjectStore.setState({ projectActionError: true }));
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('没能读取项目列表');
+      await act(async () => useProjectStore.setState({ isHydrated: true, projectActionError: false }));
+      expect(container.textContent).toContain('暂无项目');
+      expect(container.querySelector('header button.ui-primary')?.textContent).toContain('新建项目');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('starts with recently edited projects and supports trimmed case-insensitive search', async () => {
     expect(container.querySelector('article button')?.getAttribute('aria-label')).toBe('打开项目：春日品牌');
     await search('  ALPHA  ');

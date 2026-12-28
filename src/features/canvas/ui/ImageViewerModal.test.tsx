@@ -12,6 +12,21 @@ describe('image viewer result actions', () => {
   beforeEach(async () => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.clearAllMocks(); await i18n.changeLanguage('zh'); container = document.createElement('div'); document.body.append(container); root = createRoot(container); });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
   const render = async (nodeId?: string) => act(async () => root.render(<ImageViewerModal open imageUrl="/second.png" imageList={['/first.png', '/second.png']} currentIndex={1} nodeId={nodeId} onClose={mocks.close} onNavigate={mocks.navigate} />));
+  it('moves focus into the web viewer and restores it on close', async () => {
+    vi.stubEnv('MODE', 'web');
+    const trigger = document.createElement('button');
+    container.before(trigger);
+    try {
+      trigger.focus();
+      await render();
+      expect(container.querySelector('[role="dialog"]')?.contains(document.activeElement)).toBe(true);
+      await act(async () => root.render(null));
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+      vi.unstubAllEnvs();
+    }
+  });
   it('shows the batch count and continues from the current node before closing', async () => {
     mocks.continue.mockReturnValue({ nodeId: 'new-generator', edgeId: 'edge' }); await render('second-node');
     expect(container.textContent).toContain(i18n.t('viewer.position', { index: 2, total: 2 }));

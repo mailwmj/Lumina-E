@@ -1,16 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ArrowRight, Brush, Circle, Redo2, Square, Type, Undo2, Trash2 } from '@/components/ui/icons';
 import {
-  Arrow,
-  Ellipse,
-  Group,
-  Image as KonvaImage,
-  Layer,
-  Line,
-  Rect,
-  Stage,
-  Text,
-  Transformer,
+  Arrow, Ellipse, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Text, Transformer,
 } from 'react-konva';
 import type { KonvaEventObject } from 'konva/lib/Node';
 import type Konva from 'konva';
@@ -198,6 +190,7 @@ function pruneUndefinedToolOptionsPatch(patch: Partial<ToolOptions>): Partial<To
 }
 
 export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }: VisualToolEditorProps) {
+  const { t } = useTranslation();
   const accentColor = useAccentColor();
   const accentForeground = getAccentForeground(accentColor);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
@@ -972,13 +965,14 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="editor-tools flex flex-wrap items-center gap-2">
         {TOOL_BUTTONS.map((button) => {
           const Icon = button.icon;
           const active = tool === button.type;
           return (
             <button
               key={button.type}
+              aria-pressed={active}
               type="button"
               onClick={() => {
                 setTool(button.type);
@@ -1000,11 +994,12 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
 
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="editor-tools flex flex-wrap items-center gap-2">
         {activeStyleKind && (
           <>
             <input
               type="color"
+              aria-label={t('toolDialog.annotationColor')}
               value={color}
               onChange={(event) => handleStyleInputChange({ color: event.target.value })}
               className="h-9 w-10 cursor-pointer rounded-md border border-[var(--ui-border-strong)] bg-[var(--ui-surface-field)] p-1"
@@ -1013,6 +1008,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
               <>
                 <input
                   type="range"
+                  aria-label={t('toolDialog.lineThickness')}
                   min={MIN_LINE_WIDTH_PERCENT}
                   max={MAX_LINE_WIDTH_PERCENT}
                   step={0.1}
@@ -1026,6 +1022,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
               <div className="flex items-center gap-1">
                 <input
                   type="number"
+                  aria-label={t('toolDialog.fontSizePercent')}
                   min={MIN_TEXT_SIZE_PERCENT}
                   max={MAX_TEXT_SIZE_PERCENT}
                   step={0.5}
@@ -1085,7 +1082,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
 
       <div
         ref={viewportRef}
-        className="relative h-[min(62vh,640px)] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
+        className="editor-stage relative h-[min(62vh,640px)] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
       >
         <div
           ref={stageHostRef}

@@ -33,8 +33,8 @@ function Conflict({ deleted, importing }: { deleted: boolean; importing: boolean
   return (
     <dialog ref={dialog} aria-labelledby="conflict-title" onCancel={event => event.preventDefault()}
       onKeyDown={event => event.stopPropagation()} onPaste={event => event.stopPropagation()}
-      className="ui-panel m-auto max-w-md rounded-2xl border p-6 text-sm leading-relaxed text-text-dark backdrop:bg-black/50">
-      <h2 id="conflict-title" className="mb-3 text-base font-semibold">{t(deleted ? 'studio.deleted' : 'studio.conflict')}</h2>
+      className="ui-panel ui-dialog studio-dialog">
+      <h2 id="conflict-title" className="ui-dialog-title mb-3">{t(deleted ? 'studio.deleted' : 'studio.conflict')}</h2>
       {!deleted && <p>{t('studio.choices')}</p>}
       {failed && <p className="mt-3 text-danger" role="alert">{t('studio.loadFailed')}</p>}
       {importing && <p role="status">{t('studio.importing')}</p>}
@@ -59,7 +59,7 @@ export function ProjectStatus() {
   if (!error && !missing && !actionError && !importing) return null;
   const failure = error?.status === 413 ? 'studio.tooLarge' : error?.retryable ? 'studio.retrying' : 'studio.saveFailed';
   return (
-    <div role="alert" className="flex items-center justify-center gap-3 bg-surface-dark px-4 py-2 text-sm text-text-dark">
+    <div role="alert" className="studio-notice">
       {error ? (
         <>
           <span>{t(failure)}</span>

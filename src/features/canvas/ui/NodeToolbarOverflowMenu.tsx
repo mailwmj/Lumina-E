@@ -1,8 +1,9 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { UiChipButton, UiTooltip } from '@/components/ui';
 import { MoreHorizontal } from '@/components/ui/icons';
 import { usePopoverDismiss } from '@/components/ui/usePopoverDismiss';
+import { moveMenuFocus } from './useCanvasMenu';
 import type { NodeToolbarActionId } from './nodeToolbarConfig';
 
 export interface NodeToolbarAction {
@@ -44,18 +45,6 @@ export function NodeToolbarOverflowMenu({
     if (isOpen) menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
   }, [isOpen]);
 
-  const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-    event.preventDefault();
-    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
-    if (items.length === 0) return;
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = current === -1
-      ? (event.key === 'ArrowDown' ? 0 : items.length - 1)
-      : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-    items[next].focus();
-  };
-
   const label = t('nodeToolbar.more');
   return <>
     <UiTooltip content={label}>
@@ -81,8 +70,8 @@ export function NodeToolbarOverflowMenu({
         ref={menuRef}
         role="menu"
         aria-label={label}
-        onKeyDown={moveFocus}
-        className="nodrag nowheel absolute right-0 top-full z-[60] mt-2 min-w-44 rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-1 shadow-[var(--ui-shadow-panel)]"
+        onKeyDown={moveMenuFocus}
+        className="canvas-menu node-more nodrag nowheel absolute right-0 top-full z-[60] mt-2 min-w-44 rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-1 shadow-[var(--ui-shadow-panel)]"
       >
         {sections.map((section, index) => (
           <Fragment key={section[0].id}>
@@ -93,6 +82,7 @@ export function NodeToolbarOverflowMenu({
                   type="button"
                   role="menuitem"
                   disabled={action.disabled}
+                  data-danger={action.danger}
                   className={`${MENU_ITEM_CLASS} ${action.danger ? 'hover:!bg-amber-500/15 hover:text-amber-200' : ''}`}
                   onClick={(event) => {
                     event.stopPropagation();

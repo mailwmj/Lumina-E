@@ -317,6 +317,7 @@ export function NodeToolDialog() {
     if (activePlugin.editor === 'split' && sourceImageUrl) {
       return (
         <SplitStoryboardToolEditor
+          key={sourceImageUrl}
           plugin={activePlugin}
           sourceImageUrl={sourceImageUrl}
           options={options}
@@ -355,9 +356,9 @@ export function NodeToolDialog() {
         </>
       }
     >
-      <div className="space-y-3 max-h-[82vh] overflow-y-auto pr-1">
+      <div className="image-editor space-y-3 max-h-[82vh] overflow-y-auto pr-1">
         {editorContent}
-        {error && <div className="text-xs text-red-400">{error}</div>}
+        {error && <div role="alert" className="text-xs text-red-400">{error}</div>}
       </div>
     </UiModal>
   );

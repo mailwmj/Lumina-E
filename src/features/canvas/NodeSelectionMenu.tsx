@@ -1,4 +1,6 @@
-import { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useMemo, useCallback, useEffect, useState } from 'react';
+import { isDesktop } from '@/platform/runtime';
+import { moveMenuFocus, useCanvasMenu } from './ui/useCanvasMenu';
 import { useTranslation } from 'react-i18next';
 import { Blocks, Cube, Image, Upload, Sparkles, LayoutGrid, Type, Video } from '@/components/ui/icons';
 import { UI_POPOVER_TRANSITION_MS } from '@/components/ui/motion';
@@ -10,6 +12,7 @@ import type { MenuIconKey } from '@/features/canvas/domain/nodeRegistry';
 interface NodeSelectionMenuProps {
   position: { x: number; y: number };
   allowedTypes?: CanvasNodeType[];
+  centered?: boolean;
   onSelect: (type: CanvasNodeType) => void;
   onClose: () => void;
 }
@@ -26,18 +29,16 @@ const iconMap: Record<MenuIconKey, typeof Upload> = {
 
 export function NodeSelectionMenu({
   position,
+  centered = false,
   allowedTypes,
   onSelect,
   onClose,
 }: NodeSelectionMenuProps) {
   const { t } = useTranslation();
-  const menuRef = useRef<HTMLDivElement>(null);
   const [isVisible, setIsVisible] = useState(false);
-  const [boundedPosition, setBoundedPosition] = useState(position);
 
-  // Double-column layout for double-click menu (no allowedTypes filter),
-  // single-column for drag-connect menu (with allowedTypes filter)
-  const isDoubleColumn = !allowedTypes;
+  const isDoubleColumn = isDesktop() && !allowedTypes;
+  const { menuRef, boundedPosition } = useCanvasMenu(position, isDesktop() ? isDoubleColumn : centered);
 
   const menuItems = useMemo(() => {
     const candidates = !allowedTypes
@@ -72,25 +73,7 @@ export function NodeSelectionMenu({
       menuRef.current?.querySelector('button')?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, []);
-
-  useLayoutEffect(() => {
-    const updatePosition = () => {
-      const menu = menuRef.current;
-      const parent = menu?.parentElement;
-      if (!menu || !parent) return;
-      const left = isDoubleColumn ? position.x - menu.offsetWidth / 2 : position.x;
-      setBoundedPosition({
-        x: Math.max(8, Math.min(left, parent.clientWidth - menu.offsetWidth - 8)),
-        y: Math.max(8, Math.min(position.y, parent.clientHeight - menu.offsetHeight - 8)),
-      });
-    };
-    updatePosition();
-    const observer = new ResizeObserver(updatePosition);
-    if (menuRef.current) observer.observe(menuRef.current);
-    if (menuRef.current?.parentElement) observer.observe(menuRef.current.parentElement);
-    return () => observer.disconnect();
-  }, [position.x, position.y, menuItems.length, isDoubleColumn]);
+  }, [menuRef]);
 
   const handleClose = useCallback(() => {
     setIsVisible(false);
@@ -110,21 +93,22 @@ export function NodeSelectionMenu({
     return () => {
       document.removeEventListener('mousedown', onPointerDown, true);
     };
-  }, [handleClose]);
+  }, [handleClose, menuRef]);
 
   return (
     <div
       ref={menuRef}
-      role="group"
+      role={isDesktop() ? 'group' : 'menu'}
       aria-label={t('canvas.addNode')}
       onKeyDown={(event) => {
+        moveMenuFocus(event);
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.stopPropagation();
           handleClose();
         }
       }}
       className={`
-        ui-scrollbar absolute z-50 overflow-y-auto rounded-[var(--ui-radius-panel)] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-2 shadow-[var(--ui-shadow-panel)]
+        canvas-menu node-picker ui-scrollbar absolute z-50 overflow-y-auto rounded-[var(--ui-radius-panel)] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-2 shadow-[var(--ui-shadow-panel)]
         transition-[opacity,transform] duration-150 ease-ui-out
         ${isVisible ? 'translate-y-0 opacity-100' : '-translate-y-1 opacity-0'}
       `}
@@ -144,6 +128,7 @@ export function NodeSelectionMenu({
               return (
                 <button
                   key={item.type}
+                  role={isDesktop() ? undefined : 'menuitem'}
                   type="button"
                   className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-sm leading-normal transition-colors hover:bg-[var(--ui-hover)] focus-visible:bg-[var(--ui-hover)]"
                   onClick={() => {
