@@ -55,6 +55,12 @@ export function waitForGenerationPoll(delay: number): Promise<void> {
   });
 }
 
+export class VideoPreparationError extends Error {
+  constructor(readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+  }
+}
+
 // Request-key lookups may race a POST that has not committed yet.
 export class PendingJobLookup extends Error {
   readonly retryable = true;

@@ -104,6 +104,23 @@ it('can retry the catalog on the open canvas and holds both text-only submits un
   expect((await Promise.all(jobs().map(r => r.json()))).map(b => b.kind).sort()).toEqual(['image', 'video']);
 });
 
+it.each([
+  { reason: 'offline', fault: { disconnect: true }, url: png, message: '无法连接服务，请稍后重试' },
+  { reason: '503', fault: { status: 503 }, url: png, message: '无法连接服务，请稍后重试' },
+  { reason: 'external URL', fault: null, url: 'https://example.org/photo.png', message: '不支持外站素材，请先将文件保存到本机再导入。' },
+])('ends video generation before submission on reference failure ($reason)', async ({ fault, url, message }) => {
+  const a = await project();
+  if (fault) api.next('POST /projects/' + a.id + '/assets', fault);
+  const node = await a.video('参考', [{ sourceNodeId: 'ref', type: 'image', url }]);
+  expect(api.requests.filter(r => r.url.endsWith('/assets'))).toHaveLength(fault ? 1 : 0);
+  expect(a.data(node)).toMatchObject({
+    isGenerating: false, generationStartedAt: null, videoRequestId: null, generationError: message,
+  });
+  expect(a.data(node).generationRecoveryState).toBeFalsy();
+  await a.poll(node);
+  expect(api.requests.filter(r => r.url.includes('/jobs'))).toHaveLength(0);
+});
+
 it('gives four outputs distinct keys, jobs and assets', async () => {
   const a = await project();
   const nodes = await a.image('四张', 4);

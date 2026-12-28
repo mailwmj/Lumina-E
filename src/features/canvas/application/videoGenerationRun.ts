@@ -7,7 +7,7 @@ import { isDesktop } from '@/platform/runtime';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { flushAllPendingPersists, useProjectStore } from '@/stores/projectStore';
 import { isExportVideoNode, type ExportVideoNodeData } from '../domain/canvasNodes';
-import { querySubmittedJob, waitForGenerationPoll } from './generationJobRecovery';
+import { querySubmittedJob, VideoPreparationError, waitForGenerationPoll } from './generationJobRecovery';
 import { flushCanvasPersist } from './canvasPersistFlush';
 import { createVideoOutputNode } from './videoOutput';
 import { validateVideoMedia } from './videoMediaLimits';
@@ -96,6 +96,13 @@ export async function generateVideo(
     const job = await submitVideoJob({ ...request, client_request_id: videoRequestId, project_id: projectId });
     update = videoResultData(job, t);
   } catch (error) {
+    if (error instanceof VideoPreparationError) {
+      if (!isCurrent()) return;
+      const managed = extractManagedError(error.cause);
+      failBeforeSubmit(managed ? getManagedErrorMessage(t, managed) : error.message);
+      flushCanvasPersist();
+      return;
+    }
     const managed = extractManagedError(error);
     const uncertain = !managed || managed.code === 'control_plane_unavailable' || managed.code === 'upstream_timeout';
     update = uncertain

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { v4 as uuid, validate } from 'uuid';
 import type { ImageJobInput, PublicJob } from '@/commands/ai';
 import type { PublicRelayJob, SubmitVideoJobRequest } from '@/commands/relay';
-import { PendingJobLookup } from '@/features/canvas/application/generationJobRecovery';
+import { PendingJobLookup, VideoPreparationError } from '@/features/canvas/application/generationJobRecovery';
 import { assetUrl, canvasAssetId } from '@/platform/assetUrl';
 import type { Handler } from '../commands';
 import { CanvasError, canvasRequest } from '../http';
@@ -89,10 +89,15 @@ function relay(job: Job): PublicRelayJob {
 async function submitVideo(req: SubmitVideoJobRequest & Pick<ImageJobInput, 'extra_params'>) {
   if (Object.keys(req.extra_params ?? {}).length) invalidInput();
   const { project_id: projectId, params } = req;
-  await waitForProject(projectId);
-  const [imageAssetIds, videoAssetIds, audioAssetIds] = await Promise.all([
-    assetIds(projectId, req.images, 'image'), assetIds(projectId, req.videos, 'video'), assetIds(projectId, req.audios, 'audio'),
-  ]);
+  let imageAssetIds, videoAssetIds, audioAssetIds;
+  try {
+    await waitForProject(projectId);
+    [imageAssetIds, videoAssetIds, audioAssetIds] = await Promise.all([
+      assetIds(projectId, req.images, 'image'), assetIds(projectId, req.videos, 'video'), assetIds(projectId, req.audios, 'audio'),
+    ]);
+  } catch (error) {
+    throw new VideoPreparationError(error);
+  }
   const job = await submit({
     projectId, clientRequestId: req.client_request_id, kind: 'video', modelId: req.public_model_id,
     prompt: req.prompt, aspectRatio: params.aspect_ratio, resolution: params.resolution,
