@@ -1,15 +1,27 @@
 {
   "studio": {
     "back": "Back to Pic Agent",
-    "preview": "Preview canvas",
-    "previewTitle": "Canvas preview (not saved)",
-    "previewHint": "Try a blank canvas. Changes in this preview will not be saved.",
     "unavailable": "Canvas is unavailable for this account.",
     "error": "We could not verify your session. Please try again.",
-    "expired": "Editing is paused. Sign back in with the same account in a new tab, then return here.",
+    "expired": "Your session expired. Keep this tab open. Sign back in to the same account and organization in a new tab, then return here to save automatically.",
     "changed": "Your account or organization has changed. Reload to open the current account’s canvas. Unsaved changes will be lost.",
     "reload": "Reload",
-    "retry": "Retry"
+    "retry": "Retry",
+    "conflict": "Another tab saved a newer version",
+    "choices": "Loading the latest version discards your changes in this tab. Saving a new project keeps both canvases. Results still being generated will stay in the original project.",
+    "deleted": "The original project was deleted. You can still save your changes as a new project.",
+    "load": "Load latest version",
+    "copy": "Save as new project",
+    "copyName": "{{name}} (copy)",
+    "missing": "Canvas saved, but {{count}} image or media file(s) could not be read. Please import them again.",
+    "loadFailed": "Could not load the latest version. Your edits are still here. Retry or save a new project.",
+    "actionFailed": "Could not complete this project action. Check your connection and try again.",
+    "importing": "Importing files. Please wait before leaving.",
+    "externalAsset": "External files are not supported. Save the file to your device and import it.",
+    "unreadable": "Cannot read this file. Please import it again.",
+    "saveFailed": "Changes are only in this tab. Keep it open and retry saving.",
+    "retrying": "Could not save. We’ll retry automatically. Keep this tab open.",
+    "tooLarge": "This canvas is too large to save. Keep this tab open and reduce its size before retrying."
   },
   "credits": {
     "estimate": "Estimated cost {{amount}} credits",

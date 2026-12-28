@@ -178,7 +178,7 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
         <span className="min-w-0 truncate text-sm font-medium text-text-dark" title={titleText}>
           {titleText}
         </span>
-        {persistError && (
+        {isDesktop() && persistError && (
           <div role="alert" data-no-drag="true" className="ml-3 flex min-w-0 items-center gap-2 text-xs text-danger">
             <span className="truncate" title={t('project.saveFailed')}>{t('project.saveFailed')}</span>
             <UiButton size="sm" variant="muted" className="shrink-0" onClick={retryPersist}>

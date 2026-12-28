@@ -1,4 +1,4 @@
-import { isDesktop, supportsCommand } from '@/platform/runtime';
+import { isDesktop } from '@/platform/runtime';
 import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { copyCanvasSelection, handleCanvasPasteShortcut, handleCanvasImagePaste } from './application/canvasClipboard';
 import { CanvasImageClipboardSession, isCanvasTypingTarget } from './application/imageClipboard';
@@ -406,25 +406,31 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     updateNodeDataWithoutHistory,
   });
 
+  const previousSnapshot = useRef<ReturnType<typeof useCanvasStore.getState> | null>(null);
+  const mountedVersion = useRef(useProjectStore.getState().canvasVersion);
+  const mountedProject = useRef(currentProjectId);
   const persistCanvasSnapshot = useCallback(() => {
-    if (isRestoringCanvasRef.current) {
+    if (isDesktop() && isRestoringCanvasRef.current) {
       return;
     }
 
     const currentProject = getCurrentProject();
-    if (!currentProject) {
-      return;
-    }
+    if (!currentProject || (!isDesktop() && currentProject.id !== mountedProject.current)) return;
 
-    const currentNodes = useCanvasStore.getState().nodes;
-    const currentEdges = useCanvasStore.getState().edges;
-    const currentHistory = useCanvasStore.getState().history;
-    saveCurrentProject(
-      currentNodes,
-      currentEdges,
-      reactFlowInstance.getViewport(),
-      currentHistory
-    );
+    const state = useCanvasStore.getState();
+    if (!isDesktop()) {
+      const previous = previousSnapshot.current;
+      if (!previous || mountedVersion.current !== useProjectStore.getState().canvasVersion) return;
+      previousSnapshot.current = state;
+      // React Flow measures nodes on mount. Measurement alone isn't a user edit.
+      if (previous.history === state.history && previous.edges === state.edges
+        && previous.nodes.length === state.nodes.length && state.nodes.every((node, index) => {
+          const old = previous.nodes[index];
+          return node === old || (node.id === old.id && node.data === old.data && node.position === old.position
+            && node.width === old.width && node.height === old.height && node.parentId === old.parentId);
+        })) return;
+    }
+    saveCurrentProject(state.nodes, state.edges, reactFlowInstance.getViewport(), state.history);
   }, [getCurrentProject, reactFlowInstance, saveCurrentProject]);
 
   const scheduleCanvasPersist = useCallback(
@@ -442,10 +448,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   );
 
   const flushScheduledCanvasPersist = useCallback(() => {
-    if (!saveTimerRef.current) {
+    if (isDesktop() && !saveTimerRef.current) {
       return;
     }
-    clearTimeout(saveTimerRef.current);
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = null;
     persistCanvasSnapshot();
   }, [persistCanvasSnapshot]);
@@ -577,10 +583,12 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   useEffect(() => {
     isRestoringCanvasRef.current = true;
     const project = getCurrentProject();
+    let frame: number | undefined;
     if (project) {
       setCanvasData(project.nodes, project.edges, project.history);
       setViewportState(project.viewport ?? DEFAULT_VIEWPORT);
-      requestAnimationFrame(() => {
+      if (!isDesktop()) previousSnapshot.current = useCanvasStore.getState();
+      frame = requestAnimationFrame(() => {
         reactFlowInstance.setViewport(project.viewport ?? DEFAULT_VIEWPORT, { duration: 0 });
       });
     } else {
@@ -593,12 +601,13 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
     return () => {
       clearTimeout(restoreTimer);
+      if (!isDesktop() && frame !== undefined) cancelAnimationFrame(frame);
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
       closeImageViewer();
-      persistCanvasSnapshot();
+      if (isDesktop()) persistCanvasSnapshot();
     };
   }, [
     closeImageViewer,
@@ -1331,12 +1340,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
   const addCanvasMedia = useCallback(async (sources: (string | File)[], position: { x: number; y: number }) => {
     const projectId = getCurrentProject()?.id;
-    if (!supportsCommand('prepare_node_image_binary')) {
-      void showErrorDialog(t('studio.previewHint'), t('studio.preview'));
-      return;
-    }
     const { items, failures } = await prepareCanvasMediaImportBatch(sources, projectId, useUploadFilenameAsNodeTitle);
-    if (projectId !== getCurrentProject()?.id) return;
+    if (projectId !== getCurrentProject()?.id || (!isDesktop() && !isCanvasMountedRef.current)) return;
     if (items.length > 0) {
       addNodeBatch(layoutCanvasMediaImportNodes(items, position));
       fitFirstNodes();
@@ -1455,7 +1460,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     (type: CanvasNodeType) => {
       const batchSourceNodeIds = pendingMultiConnectSourceNodeIds;
       if (
-        type === CANVAS_NODE_TYPES.upload
+        isDesktop() && type === CANVAS_NODE_TYPES.upload
         && !pendingConnectStart
         && (!batchSourceNodeIds || batchSourceNodeIds.length === 0)
       ) {

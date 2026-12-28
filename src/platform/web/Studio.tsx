@@ -11,39 +11,70 @@ import { ProjectRecovery } from '@/features/project/ProjectRecovery';
 import { useProjectStore } from '@/stores/projectStore';
 import { usePromptTemplateStore } from '@/stores/promptTemplateStore';
 import { useAppShell } from '@/useAppShell';
-import { supportsCommand } from '@/platform/runtime';
+import { connectProjectSync } from './projectSync';
+import { ProjectStatus } from './ProjectStatus';
 import { lockSession, webSession } from './session';
 
-const projectsEnabled = supportsCommand('list_project_summaries');
+function updateProjectUrl(id: string | null) {
+  const url = new URL(location.href);
+  if (id) url.searchParams.set('p', id);
+  else url.searchParams.delete('p');
+  history.replaceState(history.state, '', url);
+}
 
 function Workspace() {
   const { t } = useTranslation();
   const { openSettings, dialogs } = useAppShell();
-  const [preview, setPreview] = useState(false);
+  const version = useProjectStore(state => state.canvasVersion);
+  const initial = useRef(false);
   const currentProjectId = useProjectStore(state => state.currentProjectId);
   const safeMode = useProjectStore(state => state.safeMode);
   const closeProject = useProjectStore(state => state.closeProject);
   const isHydrated = useProjectStore(state => state.isHydrated);
   const hydrate = useProjectStore(state => state.hydrate);
+  const actionError = useProjectStore(state => state.projectActionError);
+  useEffect(connectProjectSync, []);
   useEffect(() => {
-    if (projectsEnabled) void hydrate();
+    if (initial.current) return;
+    initial.current = true;
+    void hydrate().then(() => {
+      const state = useProjectStore.getState();
+      const id = new URLSearchParams(location.search).get('p');
+      if (!id || !state.isHydrated) return;
+      if (state.projects.some(project => project.id === id)) {
+        void state.openProject(id).then(() => {
+          if (!useProjectStore.getState().currentProjectId) useProjectStore.setState({ projectActionError: true });
+        });
+      } else {
+        updateProjectUrl(null);
+      }
+    });
   }, [hydrate]);
+  useEffect(() => useProjectStore.subscribe((state, prev) => {
+    if (state.currentProjectId === prev.currentProjectId) return;
+    updateProjectUrl(state.currentProjectId);
+  }), []);
 
-  if (projectsEnabled && !isHydrated) return <div role="status">{t('common.loading')}</div>;
+  if (!isHydrated) return actionError ? (
+    <div className="flex h-full items-center justify-center gap-3" role="alert">
+      {t('studio.actionFailed')}
+      <UiButton onClick={() => location.reload()}>{t('studio.reload')}</UiButton>
+    </div>
+  ) : <div role="status">{t('common.loading')}</div>;
   return (
     <ReactFlowProvider>
       <div className="flex h-full w-full flex-col bg-bg-dark">
         <TitleBar
           onSettingsClick={openSettings}
-          showBackButton={preview || Boolean(currentProjectId)}
-          onBackClick={preview ? () => setPreview(false) : closeProject}
-          contextTitle={preview ? t('studio.previewTitle') : undefined}
+          showBackButton={Boolean(currentProjectId)}
+          onBackClick={closeProject}
         />
+        <ProjectStatus />
         <main className="relative min-h-0 flex-1 overflow-hidden">
-          {currentProjectId || preview ? (
-            safeMode ? <ProjectRecovery key={currentProjectId} /> : <Canvas key={currentProjectId} />
+          {currentProjectId ? (
+            safeMode ? <ProjectRecovery key={currentProjectId} /> : <Canvas key={currentProjectId + version} />
           ) : (
-            <ProjectManager onPreview={projectsEnabled ? undefined : () => setPreview(true)} />
+            <ProjectManager />
           )}
         </main>
         {dialogs}
