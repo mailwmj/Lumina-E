@@ -1006,6 +1006,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
           <>
             <input
               type="color"
+              aria-label="标注颜色"
               value={color}
               onChange={(event) => handleStyleInputChange({ color: event.target.value })}
               className="h-9 w-10 cursor-pointer rounded-md border border-[var(--ui-border-strong)] bg-[var(--ui-surface-field)] p-1"
@@ -1014,6 +1015,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
               <>
                 <input
                   type="range"
+                  aria-label="线条粗细"
                   min={MIN_LINE_WIDTH_PERCENT}
                   max={MAX_LINE_WIDTH_PERCENT}
                   step={0.1}
@@ -1027,6 +1029,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
               <div className="flex items-center gap-1">
                 <input
                   type="number"
+                  aria-label="字号 (%)"
                   min={MIN_TEXT_SIZE_PERCENT}
                   max={MAX_TEXT_SIZE_PERCENT}
                   step={0.5}

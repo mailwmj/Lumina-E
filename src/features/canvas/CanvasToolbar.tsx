@@ -1,4 +1,4 @@
-import { memo, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { memo, type ButtonHTMLAttributes, type MouseEventHandler, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Hand,
@@ -18,7 +18,7 @@ interface CanvasToolbarProps {
   interactionMode: CanvasInteractionMode;
   onInteractionModeChange: (mode: CanvasInteractionMode) => void;
   trailingActions?: ReactNode;
-  onAddNode?: () => void;
+  onAddNode?: MouseEventHandler<HTMLButtonElement>;
 }
 
 export type CanvasInteractionMode = 'select' | 'pan';

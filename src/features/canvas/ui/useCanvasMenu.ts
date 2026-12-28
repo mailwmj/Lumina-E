@@ -37,7 +37,7 @@ export function useCanvasMenu(position: { x: number; y: number }, centered: bool
     const parent = menu.parentElement!;
     const update = () => {
       const { offsetWidth: width, offsetHeight: height } = menu;
-      if (!isDesktop()) {
+      if (!isDesktop() && !centered) {
         setBoundedPosition({
           x: fitMenu(position.x, width, parent.clientWidth),
           y: fitMenu(position.y, height, parent.clientHeight),
@@ -47,7 +47,7 @@ export function useCanvasMenu(position: { x: number; y: number }, centered: bool
       const left = centered ? position.x - width / 2 : position.x;
       setBoundedPosition({
         x: Math.max(8, Math.min(left, parent.clientWidth - width - 8)),
-        y: Math.max(8, Math.min(position.y, parent.clientHeight - height - 8)),
+        y: Math.max(8, Math.min(isDesktop() ? position.y : position.y - height / 2, parent.clientHeight - height - 8)),
       });
     };
     update();

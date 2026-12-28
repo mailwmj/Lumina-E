@@ -55,7 +55,7 @@ export function NodeContextMenu({
       target?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frameId);
-  }, []);
+  }, [menuRef]);
 
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent) => {
@@ -66,7 +66,7 @@ export function NodeContextMenu({
 
     document.addEventListener('pointerdown', handlePointerDown, true);
     return () => document.removeEventListener('pointerdown', handlePointerDown, true);
-  }, [close]);
+  }, [close, menuRef]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

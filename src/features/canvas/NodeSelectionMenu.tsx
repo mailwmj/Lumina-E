@@ -12,6 +12,7 @@ import type { MenuIconKey } from '@/features/canvas/domain/nodeRegistry';
 interface NodeSelectionMenuProps {
   position: { x: number; y: number };
   allowedTypes?: CanvasNodeType[];
+  centered?: boolean;
   onSelect: (type: CanvasNodeType) => void;
   onClose: () => void;
 }
@@ -28,6 +29,7 @@ const iconMap: Record<MenuIconKey, typeof Upload> = {
 
 export function NodeSelectionMenu({
   position,
+  centered = false,
   allowedTypes,
   onSelect,
   onClose,
@@ -36,7 +38,7 @@ export function NodeSelectionMenu({
   const [isVisible, setIsVisible] = useState(false);
 
   const isDoubleColumn = isDesktop() && !allowedTypes;
-  const { menuRef, boundedPosition } = useCanvasMenu(position, isDoubleColumn);
+  const { menuRef, boundedPosition } = useCanvasMenu(position, isDesktop() ? isDoubleColumn : centered);
 
   const menuItems = useMemo(() => {
     const candidates = !allowedTypes
@@ -71,7 +73,7 @@ export function NodeSelectionMenu({
       menuRef.current?.querySelector('button')?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [menuRef]);
 
   const handleClose = useCallback(() => {
     setIsVisible(false);
@@ -91,7 +93,7 @@ export function NodeSelectionMenu({
     return () => {
       document.removeEventListener('mousedown', onPointerDown, true);
     };
-  }, [handleClose]);
+  }, [handleClose, menuRef]);
 
   return (
     <div

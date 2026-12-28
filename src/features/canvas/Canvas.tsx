@@ -1321,7 +1321,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     scheduleCanvasPersist,
   ]);
 
-  const openNodeMenuAtClientPosition = useCallback((clientX: number, clientY: number, origin: 'pointer' | 'firstNode') => {
+  const openNodeMenuAtClientPosition = useCallback((clientX: number, clientY: number, origin: 'pointer' | 'firstNode', anchor?: DOMRect) => {
     const containerRect = wrapperRef.current?.getBoundingClientRect();
     if (!containerRect) {
       return;
@@ -1330,7 +1330,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     setFlowPosition(reactFlowInstance.screenToFlowPosition(
       { x: clientX, y: clientY }, { snapToGrid: snapToGridEnabled }
     ));
-    setMenuPosition({ x: clientX - containerRect.left, y: clientY - containerRect.top });
+    setMenuPosition({
+      x: (anchor?.left ?? clientX) - containerRect.left,
+      y: (anchor ? anchor.top - 12 : clientY) - containerRect.top,
+    });
     setMenuAllowedTypes(undefined);
     setPendingConnectStart(null);
     setPendingMultiConnectSourceNodeIds(null);
@@ -2230,9 +2233,14 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     [connectNodes, pendingConnectStart, reactFlowInstance, scheduleCanvasPersist, snapToGridEnabled]
   );
 
-  const handleAddNode = useCallback(() => {
+  const handleAddNode = useCallback((event?: ReactMouseEvent<HTMLButtonElement>) => {
     const bounds = wrapperRef.current?.getBoundingClientRect();
-    if (bounds) openNodeMenuAtClientPosition(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2, nodes.length ? 'pointer' : 'firstNode');
+    if (!bounds) return;
+    openNodeMenuAtClientPosition(
+      bounds.left + bounds.width / 2, bounds.top + bounds.height / 2,
+      nodes.length ? 'pointer' : 'firstNode',
+      nodes.length ? event?.currentTarget.getBoundingClientRect() : undefined
+    );
   }, [nodes.length, openNodeMenuAtClientPosition]);
 
   return (
@@ -2374,6 +2382,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
       {nodeMenuOrigin && (
         <NodeSelectionMenu
+          centered={nodeMenuOrigin === 'firstNode'}
           position={menuPosition}
           allowedTypes={menuAllowedTypes}
           onSelect={handleNodeSelect}
