@@ -32,7 +32,12 @@ import {
 import {
   resolveNodeDisplayName,
 } from '@/features/canvas/domain/nodeDisplay';
-import { formatCanvasMediaImportFailures } from '@/features/canvas/application/canvasMediaImport';
+import {
+  canImportIntoNode,
+  canvasMediaInputAccept,
+  formatCanvasMediaImportFailures,
+  prepareUploadNodeImage,
+} from '@/features/canvas/application/canvasMediaImport';
 import { showErrorDialog } from '@/features/canvas/application/errorDialog';
 import { canvasEventBus } from '@/features/canvas/application/canvasServices';
 import { NodeResizeHandle } from '@/features/canvas/ui/NodeResizeHandle';
@@ -46,8 +51,6 @@ import {
   useImageMattingNodeState,
 } from '@/features/canvas/application/imageMattingRun';
 import {
-  CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
-  prepareNodeImageFromFile,
   resolveImageDisplayUrl,
 } from '@/features/canvas/application/imageData';
 import { useCanvasNodeImageSource } from '@/features/canvas/hooks/useCanvasNodeImageSource';
@@ -139,11 +142,7 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
       uploadPerfRef.current = null;
       try {
         const projectId = getCurrentProject()?.id;
-        const prepared = await trackCanvasImport(prepareNodeImageFromFile(
-          file,
-          CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
-          projectId
-        ));
+        const prepared = await trackCanvasImport(prepareUploadNodeImage(file, projectId));
         if (uploadSequenceRef.current !== sequence) return;
         uploadPerfRef.current = { sequence, name: file.name, size: file.size, startedAt: started, stableLoaded: false };
         const nextData: Partial<UploadImageNodeData> = {
@@ -165,7 +164,7 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
       } catch (error) {
         if (uploadSequenceRef.current !== sequence) return;
         logger.error('[upload-perf][node] processFile failed', error);
-        void showErrorDialog(formatCanvasMediaImportFailures(t, [{ path: file.name, error }]), t('common.error'));
+        void showErrorDialog(formatCanvasMediaImportFailures(t, [{ path: file.name, mime: file.type, error }]), t('common.error'));
       } finally {
         if (uploadSequenceRef.current === sequence) setIsImporting(false);
       }
@@ -195,10 +194,11 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
 
   const handleDrop = useCallback(
     async (event: DragEvent<HTMLElement>) => {
+      if (!isDesktop() && event.dataTransfer.files.length > 1) return;
       event.preventDefault();
       event.stopPropagation();
       const file = resolveDroppedImageFile(event);
-      if (!file || !file.type.startsWith('image/')) {
+      if (!canImportIntoNode(file, 'image')) {
         return;
       }
 
@@ -215,7 +215,7 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
   const handleFileChange = useCallback(
     async (event: ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0];
-      if (!file || !file.type.startsWith('image/')) {
+      if (!canImportIntoNode(file, 'image')) {
         return;
       }
 
@@ -236,7 +236,7 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
 
   useEffect(() => {
     return canvasEventBus.subscribe('upload-node/paste-image', ({ nodeId, file }) => {
-      if (nodeId !== id || !file.type.startsWith('image/')) {
+      if (nodeId !== id || !canImportIntoNode(file, 'image')) {
         return;
       }
       void processFile(file);
@@ -333,7 +333,7 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
       <input
         ref={inputRef}
         type="file"
-        accept="image/*"
+        accept={canvasMediaInputAccept('image')}
         className="hidden"
         onChange={handleFileChange}
       />

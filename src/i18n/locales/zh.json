@@ -428,6 +428,15 @@
       "invalidTarget": "所选节点无法全部连接到该目标"
     },
     "mediaImport": {
+      "separator": "、",
+      "imageSize": "图片超过 {{limit}} MB，请压缩后重新导入。",
+      "mediaSize": "视频或音频超过 {{limit}} MB，请压缩或剪短后重新导入。",
+      "unsupported": "格式不支持，请转为 JPG、PNG、WebP、MP4、MP3、WAV 中的一种。",
+      "wrongNode": "文件类型与节点不符，请将文件拖到画布空白处。",
+      "unreadable": "文件损坏或无法读取，请重新导出后再导入。",
+      "pixels": "图片像素过大，请缩小图片尺寸后重新导入。",
+      "network": "网络中断或连接超时，请检查网络后重试。",
+      "unavailable": "暂时无法上传，请稍后重试。",
       "imageResourceLimit": "图片超出安全处理上限，请缩小尺寸或压缩后重新导入。",
       "images": "图片",
       "videos": "视频",

@@ -438,6 +438,15 @@
       "invalidTarget": "Not all selected nodes can connect to this target"
     },
     "mediaImport": {
+      "separator": ", ",
+      "imageSize": "Images over {{limit}} MB are too large, so compress them and try again.",
+      "mediaSize": "Compress or trim video and audio files over {{limit}} MB before importing.",
+      "unsupported": "Convert unsupported files to JPG, PNG, WebP, MP4, MP3, or WAV.",
+      "wrongNode": "This node cannot use these files, so drop them on an empty part of the canvas.",
+      "unreadable": "These files are damaged or unreadable, so export them again before importing.",
+      "pixels": "These images have too many pixels, so reduce their dimensions and try again.",
+      "network": "The connection dropped or timed out. Check your network and try again.",
+      "unavailable": "Uploads are temporarily unavailable. Try again later.",
       "imageResourceLimit": "The image exceeds the safe processing limit. Resize or compress it before importing.",
       "images": "Images",
       "videos": "Videos",

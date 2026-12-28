@@ -1361,18 +1361,22 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   }, [addNodeBatch, fitFirstNodes, getCurrentProject, scheduleCanvasPersist, t, useUploadFilenameAsNodeTitle]);
 
   useEffect(() => {
+    const pasteFiles = (files: File[]) => {
+      const rect = wrapperRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const point = pastePointerRef.current ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      const position = reactFlowInstance.screenToFlowPosition(point, { snapToGrid: snapToGridEnabled });
+      void addCanvasMedia(files, position);
+    };
     const handlePaste = (event: ClipboardEvent) => handleCanvasImagePaste(event, imageClipboardSession.current, {
       ...pastePorts,
+      pasteFiles: isDesktop() ? undefined : pasteFiles,
       pasteImage: (file) => {
         if (selectedUploadNodeId) {
           canvasEventBus.publish('upload-node/paste-image', { nodeId: selectedUploadNodeId, file });
           return;
         }
-        const rect = wrapperRef.current?.getBoundingClientRect();
-        if (!rect) return;
-        const point = pastePointerRef.current ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-        const position = reactFlowInstance.screenToFlowPosition(point, { snapToGrid: snapToGridEnabled });
-        void addCanvasMedia([file], position);
+        pasteFiles([file]);
       },
     });
 

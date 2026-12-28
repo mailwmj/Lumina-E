@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
   memo,
@@ -23,7 +24,12 @@ import { useCanvasStore } from '@/stores/canvasStore';
 import { useProjectStore } from '@/stores/projectStore';
 import { resolveVideoDisplayUrl } from '@/features/canvas/application/imageData';
 import { useSettingsStore } from '@/stores/settingsStore';
-import { prepareCanvasMediaImportBatch, formatCanvasMediaImportFailures } from '../application/canvasMediaImport';
+import {
+  canImportIntoNode,
+  canvasMediaInputAccept,
+  formatCanvasMediaImportFailures,
+  prepareCanvasMediaImportBatch,
+} from '../application/canvasMediaImport';
 import { showErrorDialog } from '../application/errorDialog';
 
 type VideoUploadNodeProps = NodeProps & {
@@ -70,7 +76,7 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
     async (file: File) => {
       const projectId = getCurrentProject()?.id;
       const { items, failures } = await prepareCanvasMediaImportBatch(
-        [file], projectId, useUploadFilenameAsNodeTitle,
+        [file], projectId, useUploadFilenameAsNodeTitle, 1, 'video',
       );
       if (projectId !== getCurrentProject()?.id) return;
       if (failures.length) {
@@ -84,11 +90,12 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
 
   const handleDrop = useCallback(
     async (event: DragEvent<HTMLElement>) => {
+      setIsDragOver(false);
+      if (!isDesktop() && event.dataTransfer.files.length > 1) return;
       event.preventDefault();
       event.stopPropagation();
-      setIsDragOver(false);
       const file = resolveDroppedVideoFile(event);
-      if (!file || !file.type.startsWith('video/')) {
+      if (!canImportIntoNode(file, 'video')) {
         return;
       }
 
@@ -117,7 +124,7 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
   const handleFileChange = useCallback(
     async (event: ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0];
-      if (!file || !file.type.startsWith('video/')) {
+      if (!canImportIntoNode(file, 'video')) {
         return;
       }
 
@@ -171,7 +178,7 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
       <input
         ref={inputRef}
         type="file"
-        accept="video/*"
+        accept={canvasMediaInputAccept('video')}
         className="hidden"
         onChange={handleFileChange}
       />

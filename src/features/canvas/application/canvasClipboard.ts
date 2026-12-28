@@ -48,9 +48,17 @@ export function resolveClipboardImageFile(event: ClipboardEvent): File | null {
 
 export function handleCanvasImagePaste(event: ClipboardEvent, session: CanvasImageClipboardSession, ports: CanvasPastePorts & {
   pasteImage: (file: File) => void;
+  pasteFiles?: (files: File[]) => void;
 }): void {
   if (event.defaultPrevented || isCanvasTypingTarget(event.target)) return;
   const image = resolveClipboardImageFile(event);
+  const files = event.clipboardData?.files;
+  if (ports.pasteFiles && files?.length && (files.length > 1 || !image)) {
+    event.preventDefault();
+    ports.imageHandled.current = true;
+    ports.pasteFiles(Array.from(files));
+    return;
+  }
   if (!image) return;
   event.preventDefault();
   // Claim synchronously before checking ownership, so the keydown timer cannot duplicate again.
