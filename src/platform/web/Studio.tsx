@@ -1,5 +1,6 @@
 import '@fontsource-variable/inter';
 import './theme.css';
+import './chrome.css';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
@@ -44,7 +45,7 @@ function CatalogStatus() {
   }, [ready]);
   if (!error || !ready) return null;
   return (
-    <div role="alert" className="flex items-center justify-center gap-3 py-2 text-sm text-text-dark">
+    <div role="alert" className="studio-notice">
       {t('studio.catalogFailed')}
       <UiButton size="sm" onClick={() => void refresh()}>{t('studio.retry')}</UiButton>
     </div>
@@ -52,7 +53,6 @@ function CatalogStatus() {
 }
 
 function Workspace({ openSettings, dialogs }: ReturnType<typeof useAppShell>) {
-  const { t } = useTranslation();
   const version = useProjectStore(state => state.canvasVersion);
   const initial = useRef(false);
   const currentProjectId = useProjectStore(state => state.currentProjectId);
@@ -60,7 +60,6 @@ function Workspace({ openSettings, dialogs }: ReturnType<typeof useAppShell>) {
   const closeProject = useProjectStore(state => state.closeProject);
   const isHydrated = useProjectStore(state => state.isHydrated);
   const hydrate = useProjectStore(state => state.hydrate);
-  const actionError = useProjectStore(state => state.projectActionError);
   useEffect(connectProjectSync, []);
   useEffect(() => {
     if (initial.current) return;
@@ -83,12 +82,6 @@ function Workspace({ openSettings, dialogs }: ReturnType<typeof useAppShell>) {
     updateProjectUrl(state.currentProjectId);
   }), []);
 
-  if (!isHydrated) return actionError ? (
-    <div className="flex h-full items-center justify-center gap-3" role="alert">
-      {t('studio.actionFailed')}
-      <UiButton onClick={() => location.reload()}>{t('studio.reload')}</UiButton>
-    </div>
-  ) : <div role="status">{t('common.loading')}</div>;
   return (
     <ReactFlowProvider>
       <div className="flex h-full w-full flex-col bg-bg-dark">
@@ -97,7 +90,7 @@ function Workspace({ openSettings, dialogs }: ReturnType<typeof useAppShell>) {
           showBackButton={Boolean(currentProjectId)}
           onBackClick={closeProject}
         />
-        <ProjectStatus />
+        {isHydrated && <ProjectStatus />}
         <CatalogStatus />
         <main className="relative min-h-0 flex-1 overflow-hidden">
           {currentProjectId ? (
@@ -125,8 +118,8 @@ function SessionNotice() {
   return (
     <dialog ref={dialog} onCancel={event => event.preventDefault()}
       onKeyDown={event => event.stopPropagation()} onPaste={event => event.stopPropagation()}
-      className="ui-panel m-auto max-w-md rounded-2xl border p-8 text-center text-sm leading-relaxed text-text-dark backdrop:bg-bg-dark">
-      <p role="status">{status === 'idle' ? t('common.loading') : t(`studio.${status}`)}</p>
+      aria-labelledby="session-message" className="ui-panel ui-dialog studio-dialog session-notice">
+      <p id="session-message" role="status">{status === 'idle' ? t('common.loading') : t(`studio.${status}`)}</p>
       {status !== 'idle' && (
         <div className="mt-5 flex items-center justify-center gap-4">
           {status === 'changed' ? (

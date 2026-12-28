@@ -15,7 +15,7 @@ function SettingsRow({ title, children }: { title: string; children: ReactNode }
   return (
     <div className="flex items-center justify-between gap-4">
       <h4 className="text-sm font-medium text-text-dark">{title}</h4>
-      <div className="shrink-0">{children}</div>
+      <div className="appearance-control shrink-0">{children}</div>
     </div>
   );
 }

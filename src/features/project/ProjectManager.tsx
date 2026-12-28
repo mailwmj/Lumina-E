@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Search, AlertTriangle, Crop, Loader2, X } from '@/components/ui/icons';
+import { Blocks, Plus, Search, AlertTriangle, Crop, Loader2, X } from '@/components/ui/icons';
+import { isDesktop } from '@/platform/runtime';
 import { NodeFlowIllustration } from '@/components/ui/NodeFlowIllustration';
 import { useProjectStore } from '@/stores/projectStore';
 import { UI_CONTENT_OVERLAY_INSET_CLASS } from '@/components/ui/motion';
@@ -76,8 +77,13 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
   const [openError, setOpenError] = useState<OpenTarget | null>(null);
   const openingTarget = useRef<OpenTarget | null>(null);
 
-  const { projects, isOpeningProject, createProject, deleteProject, renameProject, openProject } =
-    useProjectStore();
+  const {
+    projects, isOpeningProject, createProject, deleteProject, renameProject, openProject,
+    isHydrated, projectActionError,
+  } = useProjectStore();
+  const web = !isDesktop();
+  const pending = web && !isHydrated;
+  const showLibraryTools = web || projects.length > 0;
 
   useEffect(() => useProjectStore.subscribe((state, previous) => {
     if (previous.isOpeningProject && !state.isOpeningProject && openingTarget.current) {
@@ -144,14 +150,14 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
   }, [projects, query, sortDirection, sortField, i18n.language]);
 
   return (
-    <div className="ui-scrollbar h-full overflow-y-auto bg-bg-dark px-8 py-8 lg:px-12 xl:px-16">
+    <div className="project-library ui-scrollbar h-full overflow-y-auto bg-bg-dark px-8 py-8 lg:px-12 xl:px-16">
       <div className="mx-auto flex min-h-full max-w-screen-2xl flex-col">
         <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-baseline gap-3">
             <h1 className="text-2xl font-semibold leading-tight tracking-tight">{t('project.title')}</h1>
-            {projects.length > 0 && (
+            {!pending && showLibraryTools && (
               <p role="status" className="text-sm tabular-nums text-text-muted">
-                {query.trim()
+                {web ? sortedProjects.length : query.trim()
                   ? t('project.resultCount', { count: sortedProjects.length, total: projects.length })
                   : t('project.total', { count: projects.length })}
               </p>
@@ -164,8 +170,8 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
                 {t('batchCrop.entry')}
               </UiButton>
             )}
-            {projects.length > 0 && (
-              <UiButton type="button" disabled={isOpeningProject} variant="primary" onClick={handleCreateProject} className="gap-2">
+            {showLibraryTools && (
+              <UiButton type="button" size={web ? 'sm' : 'md'} disabled={pending || isOpeningProject} variant="primary" onClick={handleCreateProject} className="gap-2">
                 <Plus className="h-4 w-4" />
                 {t('project.newProject')}
               </UiButton>
@@ -173,8 +179,8 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
           </div>
         </header>
 
-        {projects.length > 0 && (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
+        {showLibraryTools && (
+          <div className="library-tools mb-4 flex flex-wrap items-center justify-between gap-4">
             <div className="relative min-w-0 max-w-sm flex-1 basis-60">
               <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-text-muted" />
               <UiInput
@@ -184,14 +190,14 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
                 placeholder={t('project.search')}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                disabled={isOpeningProject}
+                disabled={pending || isOpeningProject}
                 className="h-10 px-10 [&::-webkit-search-cancel-button]:hidden"
               />
               {query && (
                 <button
                   type="button"
                   aria-label={t('project.clearSearch')}
-                  disabled={isOpeningProject}
+                  disabled={pending || isOpeningProject}
                   onClick={clearSearch}
                   className="absolute right-1 top-1 grid h-8 w-8 place-items-center rounded-md text-text-muted transition-colors hover:bg-[var(--ui-hover)] hover:text-text-dark"
                 >
@@ -203,7 +209,7 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
               <UiSelect
                 aria-label={t('project.sortBy')}
                 value={sortField}
-                disabled={isOpeningProject}
+                disabled={pending || isOpeningProject}
                 onChange={(event) => setSortField(event.target.value as ProjectSortField)}
                 className="h-10 min-w-36 text-sm"
               >
@@ -214,7 +220,7 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
               <UiSelect
                 aria-label={t('project.sortDirection')}
                 value={sortDirection}
-                disabled={isOpeningProject}
+                disabled={pending || isOpeningProject}
                 onChange={(event) => setSortDirection(event.target.value as SortDirection)}
                 className="h-10 min-w-24 text-sm"
               >
@@ -234,7 +240,22 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
           </div>
         )}
 
-        {projects.length === 0 ? (
+        {pending && projectActionError ? (
+          <section role="alert" className="library-error">
+            <AlertTriangle className="h-6 w-6" />
+            {t('studio.projectsFailed')}
+            <UiButton size="sm" onClick={() => location.reload()}>{t('studio.retry')}</UiButton>
+          </section>
+        ) : pending ? (
+          <div className="project-grid" role="status" aria-label={t('common.loading')} aria-busy="true">
+            {Array.from({ length: 8 }, (_, i) => <div key={i} className="project-skeleton" aria-hidden="true" />)}
+          </div>
+        ) : web && projects.length === 0 ? (
+          <section className="library-empty">
+            <Blocks className="h-6 w-6" />
+            <h2>{t('project.noProjects')}</h2>
+          </section>
+        ) : projects.length === 0 ? (
           <section className="flex flex-1 flex-col items-center justify-center px-6 pb-16 text-center">
             <NodeFlowIllustration />
             <h2 className="mt-6 text-xl font-semibold leading-tight">{t('project.empty')}</h2>
@@ -244,14 +265,14 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
             </UiButton>
           </section>
         ) : sortedProjects.length === 0 ? (
-          <section className="flex flex-1 flex-col items-center justify-center pb-16 text-center">
+          <section className="library-empty flex flex-1 flex-col items-center justify-center pb-16 text-center">
             <Search className="mb-4 h-8 w-8 text-text-muted" />
             <h2 className="text-base font-semibold leading-tight">{t('project.noSearchResults')}</h2>
-            <p className="mt-2 text-sm text-text-muted">{t('project.searchHint')}</p>
+            {isDesktop() && <p className="mt-2 text-sm text-text-muted">{t('project.searchHint')}</p>}
             <UiButton className="mt-4" onClick={clearSearch}>{t('project.clearSearch')}</UiButton>
           </section>
         ) : (
-          <div aria-busy={isOpeningProject} className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,240px),1fr))] gap-x-4 gap-y-6">
+          <div aria-busy={isOpeningProject} className="project-grid grid grid-cols-[repeat(auto-fill,minmax(min(100%,240px),1fr))] gap-x-4 gap-y-6">
             {sortedProjects.map((project) => (
               <ProjectCard
                 key={project.id}
