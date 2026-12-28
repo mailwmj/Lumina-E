@@ -15,6 +15,14 @@ const waiters = new Map<string, Set<{ resolve: () => void; reject: (error: unkno
 
 export const projectNotice = createStore(() => ({ missing: 0 }));
 
+let retryDelay = 1000;
+
+export function nextRetryDelay() {
+  const delay = retryDelay;
+  retryDelay = Math.min(30000, delay * 2);
+  return delay;
+}
+
 function finishCreation(id: string, error?: unknown) {
   for (const waiter of waiters.get(id) ?? []) {
     if (error) waiter.reject(error);
@@ -110,6 +118,7 @@ async function save(record: ProjectRecord) {
   if (!revisions.has(id) && !waiters.has(id)) waiters.set(id, new Set());
   try {
     const result = await put(record);
+    retryDelay = 1000;
     reads.delete(id);
     uncertain.delete(id);
     revisions.set(id, result.revision);
@@ -133,9 +142,10 @@ export const projects = {
   },
   get_project_record: args => load((args as Target).projectId),
   upsert_project_record: args => save((args as { record: ProjectRecord }).record),
-  update_project_viewport_record: args => {
+  update_project_viewport_record: async args => {
     const { projectId, viewportJson } = args as Target & { viewportJson: string };
-    return canvasRequest(`/projects/${projectId}`, json('PATCH', { viewportJson }));
+    await canvasRequest(`/projects/${projectId}`, json('PATCH', { viewportJson }));
+    retryDelay = 1000;
   },
   rename_project_record: args => {
     const { projectId, name } = args as Target & { name: string };

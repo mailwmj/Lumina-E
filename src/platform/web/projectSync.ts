@@ -7,6 +7,7 @@ import { fromProjectRecord } from '@/stores/projectCodec';
 import {
   flushAllPendingPersists, hasPendingPersists, replaceConflictedProject, useProjectStore,
 } from '@/stores/projectStore';
+import { nextRetryDelay } from './commands/projects';
 import { webSession } from './session';
 
 function clearJobs(nodes: CanvasNode[]) {
@@ -48,7 +49,6 @@ export async function resolveConflict(action: 'reload' | 'copy') {
 
 export function connectProjectSync() {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let delay = 1000;
   const retry = () => {
     const state = useProjectStore.getState();
     if (webSession.getState().status === 'ready' && state.persistError?.retryable) {
@@ -59,8 +59,7 @@ export function connectProjectSync() {
     if (state.persistError === previous.persistError) return;
     clearTimeout(timer);
     if (state.persistError?.retryable) {
-      timer = setTimeout(retry, delay);
-      delay = Math.min(30000, delay * 2);
+      timer = setTimeout(retry, nextRetryDelay());
     }
   });
   const session = webSession.subscribe((next, prev) => {
