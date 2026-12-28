@@ -68,10 +68,7 @@ import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
 import { createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
 import { CanvasNodeImage } from '@/features/canvas/ui/CanvasNodeImage';
-import {
-  UiButton,
-  UiTooltip,
-} from '@/components/ui';
+import { UiButton, UiTooltip } from '@/components/ui';
 import { NodeResizeHandle } from '@/features/canvas/ui/NodeResizeHandle';
 import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
 import {
