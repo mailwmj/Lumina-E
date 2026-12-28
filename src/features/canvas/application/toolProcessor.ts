@@ -33,9 +33,9 @@ export class CanvasToolProcessor implements ToolProcessor {
     sourceImageUrl: string,
     options: Record<string, unknown>
   ): Promise<ToolProcessorResult> {
-    const projectId = typeof options.projectId === 'string'
+    const resolveProjectId = () => typeof options.projectId === 'string'
       ? options.projectId
-      : useProjectStore.getState().getCurrentProject()?.id;
+      : isDesktop() ? useProjectStore.getState().getCurrentProject()?.id : undefined;
     if (toolType === NODE_TOOL_TYPES.splitStoryboard) {
       const metadata = await this.readStoryboardMetadata(sourceImageUrl);
       return await this.splitStoryboard(
@@ -45,21 +45,21 @@ export class CanvasToolProcessor implements ToolProcessor {
         Number(options.lineThicknessPercent),
         Number(options.lineThickness ?? 0),
         metadata?.frameNotes,
-        projectId
+        resolveProjectId()
       );
     }
 
     switch (toolType) {
       case NODE_TOOL_TYPES.crop:
         return {
-          outputImageUrl: await this.cropImage(sourceImageUrl, options, projectId),
+          outputImageUrl: await this.cropImage(sourceImageUrl, options, resolveProjectId()),
         };
       case NODE_TOOL_TYPES.annotate:
         // Keep annotate on frontend for now because it supports free-form vector annotations.
         // Prefer local source first to avoid CORS taint and repeated remote fetches.
         return {
           outputImageUrl: await this.annotateImage(
-            await persistImageLocally(sourceImageUrl, projectId),
+            await persistImageLocally(sourceImageUrl, isDesktop() ? undefined : resolveProjectId()),
             options
           ),
         };

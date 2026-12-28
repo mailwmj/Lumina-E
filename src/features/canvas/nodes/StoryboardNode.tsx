@@ -345,9 +345,9 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
           ? `分镜 ${frameIndex + 1}`
           : EXPORT_RESULT_DISPLAY_NAME.storyboardFrameEdit;
 
-        const projectId = useProjectStore.getState().getCurrentProject()?.id;
-        const prepared = await prepareNodeImage(sourceImage, undefined, projectId);
-        if (projectId !== useProjectStore.getState().getCurrentProject()?.id) return;
+        const webProjectId = isDesktop() ? undefined : useProjectStore.getState().getCurrentProject()?.id;
+        const prepared = await prepareNodeImage(sourceImage, undefined, webProjectId);
+        if (!isDesktop() && webProjectId !== useProjectStore.getState().getCurrentProject()?.id) return;
         addDerivedExportNode(
           id,
           prepared.imageUrl,
@@ -381,7 +381,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
       frameCount: orderedFrames.length,
     });
 
-    const projectId = useProjectStore.getState().getCurrentProject()?.id;
+    const webProjectId = isDesktop() ? undefined : useProjectStore.getState().getCurrentProject()?.id;
     setIsExporting(true);
     setExportError(null);
 
@@ -450,7 +450,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
         frameIndexPrefix: options.frameIndexPrefix,
         textColor: options.textColor,
         frameNotes: orderedFrames.map((frame) => frame.note ?? ''),
-        projectId,
+        projectId: isDesktop() ? useProjectStore.getState().getCurrentProject()?.id : webProjectId,
       });
       logger.info(`${EXPORT_TRACE_PREFIX} merge-done`, {
         traceId,
@@ -481,7 +481,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
           dataUrlLength: mergedBlob.length,
         });
         const persistStart = performance.now();
-        finalImagePath = await persistImageLocally(mergedBlob, projectId);
+        finalImagePath = await persistImageLocally(mergedBlob, webProjectId);
         finalPreviewPath = finalImagePath;
         logger.info(`${EXPORT_TRACE_PREFIX} overlay-persisted`, {
           traceId,
@@ -496,8 +496,12 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
         gridRows,
         gridCols,
         frameNotes: metadataFrameNotes,
-      }, projectId);
-      if (projectId !== useProjectStore.getState().getCurrentProject()?.id) return;
+      }, webProjectId).catch((error) => {
+        if (!isDesktop()) throw error;
+        logger.warn('[StoryboardMetadata] embed failed on storyboard export', error);
+        return finalImagePath;
+      });
+      if (!isDesktop() && webProjectId !== useProjectStore.getState().getCurrentProject()?.id) return;
       finalImagePath = imagePathWithMetadata;
       finalPreviewPath = imagePathWithMetadata;
       logger.info(`${EXPORT_TRACE_PREFIX} metadata-embedded`, {
@@ -532,8 +536,8 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
         elapsedMs: Math.round(performance.now() - traceStart),
         error,
       });
-      setExportError(extractManagedError(error) ? getManagedErrorMessage(t, error)
-        : error instanceof Error ? error.message : t('toolDialog.processFailed'));
+      setExportError(!isDesktop() && extractManagedError(error) ? getManagedErrorMessage(t, error)
+        : error instanceof Error ? error.message : isDesktop() ? '导出失败' : t('toolDialog.processFailed'));
     } finally {
       setIsExporting(false);
     }
@@ -613,8 +617,8 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
       setPackRevealFilePath(firstSavedFilePath);
       setIsPackDoneDialogOpen(true);
     } catch (error) {
-      setExportError(extractManagedError(error) ? getManagedErrorMessage(t, error)
-        : error instanceof Error ? error.message : t('nodeToolbar.downloadImagesFailed'));
+      setExportError(!isDesktop() && extractManagedError(error) ? getManagedErrorMessage(t, error)
+        : error instanceof Error ? error.message : isDesktop() ? '打包下载失败' : t('nodeToolbar.downloadImagesFailed'));
     } finally {
       setIsPackingSingleImages(false);
     }
@@ -775,7 +779,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+        <div className={isDesktop() ? 'flex min-w-0 items-center gap-2' : 'flex shrink-0 items-center gap-2 whitespace-nowrap'}>
           <UiButton
             size="sm"
             variant="muted"

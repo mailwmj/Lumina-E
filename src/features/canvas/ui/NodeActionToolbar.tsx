@@ -341,7 +341,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     if (!imageSource) return;
     const result = await downloadImage(imageSource, { nodeId: node.id });
     if (result === 'saved') closeDownloadMenu();
-    if (result === 'failed') void showErrorDialog(t('viewer.downloadFailed'), t('common.error'));
+    if (!isDesktop() && result === 'failed') void showErrorDialog(t('viewer.downloadFailed'), t('common.error'));
   }, [imageSource, node.id, closeDownloadMenu, t]);
   const handleDownloadToPreset = useCallback(async (targetDir: string) => {
     if (imageSource && await downloadImage(imageSource, { nodeId: node.id, targetDir }) === 'saved') closeDownloadMenu();
@@ -374,7 +374,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
       closeDownloadMenu();
     } catch (error) {
       logger.error('Failed to save video with save-as', error);
-      void showErrorDialog(t('viewer.downloadFailed'), t('common.error'));
+      if (!isDesktop()) void showErrorDialog(t('viewer.downloadFailed'), t('common.error'));
     }
   }, [
     closeDownloadMenu,

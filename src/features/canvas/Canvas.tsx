@@ -1399,7 +1399,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       void showErrorDialog(t('canvas.mediaImport.openFailed'), t('common.error'));
       return;
     }
-    if (!selected || projectId !== getCurrentProject()?.id) return;
+    if (!selected || (!isDesktop() && projectId !== getCurrentProject()?.id)) return;
     await addCanvasMedia(Array.isArray(selected) ? selected : [selected], position);
   }, [addCanvasMedia, getCurrentProject, t]);
 

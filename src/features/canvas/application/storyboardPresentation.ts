@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import type { MergeStoryboardImagesResult } from '@/commands/image';
 import type { StoryboardFrameItem, StoryboardExportOptions, StoryboardSplitNodeData } from '../domain/canvasNodes';
 import { canvasToDataUrl, loadImageElement } from './imageData';
@@ -78,7 +79,7 @@ function trimTextToWidth(
   text: string,
   maxWidth: number
 ): string {
-  const safeText = text.trim().replace(/\s+/gu, ' ');
+  const safeText = isDesktop() ? text.trim() : text.trim().replace(/\s+/gu, ' ');
   if (!safeText) {
     return '';
   }
@@ -87,7 +88,7 @@ function trimTextToWidth(
     return safeText;
   }
 
-  const content = Array.from(safeText);
+  const content = isDesktop() ? safeText.split('') : Array.from(safeText);
   while (content.length > 1) {
     content.pop();
     const withEllipsis = `${content.join('')}...`;
@@ -138,7 +139,8 @@ export function drawStoryboardText(
   context.textAlign = 'left';
   context.font = `${Math.max(500, Math.round(layout.fontSize * 1.2))} ${layout.fontSize}px sans-serif`;
 
-  for (let index = 0; index < rows * cols; index += 1) {
+  const count = isDesktop() ? Math.min(notes.length, rows * cols) : rows * cols;
+  for (let index = 0; index < count; index += 1) {
     const row = Math.floor(index / Math.max(1, cols));
     const col = index % Math.max(1, cols);
 
@@ -162,16 +164,17 @@ export function drawStoryboardText(
       const note = trimTextToWidth(
         context,
         notes[index] || '',
-        Math.max(0, layout.cellWidth - 14)
+        Math.max(isDesktop() ? 20 : 0, layout.cellWidth - 14)
       );
 
       if (!note) {
         continue;
       }
 
-      if (options.notePlacement === 'overlay' || !layout.noteHeight) {
+      if (options.notePlacement === 'overlay' || (!isDesktop() && !layout.noteHeight)) {
         const overlayHeight = Math.max(18, Math.round(layout.fontSize * 1.35));
-        const overlayY = Math.max(0, y + layout.cellHeight - overlayHeight);
+        const top = y + layout.cellHeight - overlayHeight;
+        const overlayY = isDesktop() ? top : Math.max(0, top);
         context.fillStyle = 'rgba(0, 0, 0, 0.6)';
         context.fillRect(x, overlayY, layout.cellWidth, overlayHeight);
         context.fillStyle = options.textColor;

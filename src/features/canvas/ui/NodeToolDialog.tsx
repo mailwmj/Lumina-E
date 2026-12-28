@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { trackCanvasImport } from '../application/canvasPersistFlush';
 import { extractManagedError } from '@/commands/managed';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
@@ -212,14 +213,14 @@ export function NodeToolDialog() {
     setIsProcessing(true);
     setError(null);
 
-    const projectId = useProjectStore.getState().getCurrentProject()?.id;
+    const projectId = isDesktop() ? undefined : useProjectStore.getState().getCurrentProject()?.id;
     try {
       const result = await activePlugin.execute(sourceImageUrl, options, {
         processTool: (toolType, imageUrl, toolOptions) =>
-          canvasToolProcessor.process(toolType, imageUrl, { ...toolOptions, projectId }),
+          canvasToolProcessor.process(toolType, imageUrl, isDesktop() ? toolOptions : { ...toolOptions, projectId }),
       });
 
-      if (projectId !== useProjectStore.getState().getCurrentProject()?.id) return;
+      if (!isDesktop() && projectId !== useProjectStore.getState().getCurrentProject()?.id) return;
       if (result.storyboardFrames && result.rows && result.cols) {
         addStoryboardSplitNode(
           sourceNode.id,
@@ -232,9 +233,9 @@ export function NodeToolDialog() {
         const prepared = await prepareNodeImage(
           result.outputImageUrl,
           CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
-          projectId
+          isDesktop() ? useProjectStore.getState().getCurrentProject()?.id : projectId
         );
-        if (projectId !== useProjectStore.getState().getCurrentProject()?.id) return;
+        if (!isDesktop() && projectId !== useProjectStore.getState().getCurrentProject()?.id) return;
         addDerivedExportNode(
           sourceNode.id,
           prepared.imageUrl,
@@ -252,7 +253,7 @@ export function NodeToolDialog() {
 
       closeDialog();
     } catch (processError) {
-      setError(extractManagedError(processError) ? getManagedErrorMessage(t, processError)
+      setError(!isDesktop() && extractManagedError(processError) ? getManagedErrorMessage(t, processError)
         : processError instanceof Error ? processError.message : t('toolDialog.processFailed'));
     } finally {
       setIsProcessing(false);
