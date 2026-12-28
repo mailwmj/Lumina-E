@@ -643,7 +643,7 @@ let settingsHydrationFailed = false;
 let markSettingsHydrated: (() => void) | undefined;
 
 export const useSettingsStore = create<SettingsState>()(
-  persist(
+  persist<SettingsState, [], [], Partial<SettingsState>>(
     (set) => ({
       isHydrated: false,
       downloadPresetPaths: [],
