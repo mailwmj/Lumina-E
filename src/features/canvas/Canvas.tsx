@@ -285,7 +285,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const suppressNextPaneClickRef = useRef(false);
   const suppressNextEdgeClickRef = useRef(false);
 
-  const [nodeMenuOrigin, setNodeMenuOrigin] = useState<'pointer' | 'firstNode' | null>(null);
+  const [nodeMenuOrigin, setNodeMenuOrigin] = useState<'pointer' | 'firstNode' | 'toolbar' | null>(null);
   const [menuPosition, setMenuPosition] = useState({ x: 0, y: 0 });
   const [flowPosition, setFlowPosition] = useState({ x: 0, y: 0 });
   const [menuAllowedTypes, setMenuAllowedTypes] = useState<CanvasNodeType[] | undefined>(undefined);
@@ -1339,7 +1339,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     setPendingMultiConnectSourceNodeIds(null);
     setPreviewConnectionVisual(null);
     setNodeContextMenu(null);
-    setNodeMenuOrigin(origin);
+    setNodeMenuOrigin(anchor ? 'toolbar' : origin);
   }, [reactFlowInstance, snapToGridEnabled]);
 
   const fitFirstNodes = useCallback(() => {
@@ -2353,6 +2353,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         interactionMode={interactionMode}
         onInteractionModeChange={setInteractionMode}
         onAddNode={!isDesktop() && nodes.length > 0 ? handleAddNode : undefined}
+        addMenuOpen={nodeMenuOrigin === 'toolbar'}
         trailingActions={toolbarActions}
       />
 

@@ -133,11 +133,10 @@
   color: var(--ui-secondary-text);
   border-radius: calc(var(--ui-radius-control) - 5px);
 }
-:root .canvas-toolbar button:is([aria-pressed="true"], [aria-haspopup]) {
+:root .canvas-toolbar button:is([aria-pressed="true"], [aria-expanded="true"]) {
   color: var(--ui-accent-ink);
   background: rgb(var(--accent-rgb) / 12%);
 }
-:root .canvas-toolbar button[aria-haspopup]:hover { background: var(--ui-option-hover); }
 :root .selection-panel {
   position: relative;
   overflow: visible;
@@ -154,6 +153,9 @@
   border-radius: var(--ui-radius-control);
   font-size: var(--ui-font-size);
   white-space: nowrap;
+}
+@media (max-width: 1440px) {
+  :root .selection-panel .ui-chip { padding-inline: 6px; }
 }
 .selection-panel .ui-chip svg { width: 16px; height: 16px; }
 .selection-panel [aria-haspopup="menu"] { width: 36px; }
@@ -203,10 +205,6 @@
 .canvas-empty:has(~ .node-picker) { opacity: 0; }
 .canvas-empty:has(~ .node-picker) button { pointer-events: none; }
 
-:root .upload-node {
-  --node-radius: var(--ui-radius-panel);
-  background: var(--surface);
-}
 .upload-node:has(.upload-zone) { border-style: dashed; border-color: var(--ui-border-strong); }
 .selected .upload-node:has(.upload-zone), .upload-node:has(.upload-zone:hover) { border-color: var(--accent); }
 .upload-node .upload-zone { background: var(--surface); }
