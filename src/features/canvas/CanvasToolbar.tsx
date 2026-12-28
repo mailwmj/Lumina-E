@@ -18,6 +18,7 @@ interface CanvasToolbarProps {
   interactionMode: CanvasInteractionMode;
   onInteractionModeChange: (mode: CanvasInteractionMode) => void;
   trailingActions?: ReactNode;
+  onAddNode?: () => void;
 }
 
 export type CanvasInteractionMode = 'select' | 'pan';
@@ -68,6 +69,7 @@ export const CanvasToolbar = memo(({
   interactionMode,
   onInteractionModeChange,
   trailingActions,
+  onAddNode,
 }: CanvasToolbarProps) => {
   const { t } = useTranslation();
   const { zoomIn, zoomOut, fitView } = useReactFlow();
@@ -77,8 +79,13 @@ export const CanvasToolbar = memo(({
   return (
     <div
       style={{ transform: 'translateX(min(50vw - 50%, 100vw - var(--canvas-toolbar-clearance, 0px) - 100% - 8px))' }}
-      className="absolute bottom-4 left-0 z-10 flex h-11 w-max max-w-[calc(100%-16px)] items-center gap-1 rounded-[var(--ui-radius-panel)] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] px-1 shadow-[var(--ui-shadow-toolbar)]"
+      className="canvas-toolbar absolute bottom-4 left-0 z-10 flex h-11 w-max max-w-[calc(100%-16px)] items-center gap-1 rounded-[var(--ui-radius-panel)] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] px-1 shadow-[var(--ui-shadow-toolbar)]"
     >
+      {onAddNode && (
+        <CanvasToolbarButton label={t('canvas.addNode')} aria-haspopup="menu" onClick={onAddNode}>
+          <Plus className="h-4 w-4" />
+        </CanvasToolbarButton>
+      )}
       <div className="flex items-center gap-1">
         <CanvasToolbarButton
           label={t('canvas.toolbar.panMode')}

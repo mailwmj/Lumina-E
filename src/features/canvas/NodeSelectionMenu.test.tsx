@@ -38,6 +38,17 @@ describe('NodeSelectionMenu entry navigation', () => {
     expect(close).toHaveBeenCalledOnce();
     expect(select).not.toHaveBeenCalled();
   });
+  it('moves between choices with the keyboard and wraps at the end', async () => {
+    const items = container.querySelectorAll('button');
+    const press = (key: string) => document.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true })
+    );
+    press('ArrowUp');
+    expect(document.activeElement).toBe(items[items.length - 1]);
+    press('ArrowDown');
+    expect(document.activeElement).toBe(items[0]);
+  });
+
   it('continues to create the node represented by a registry menu item', async () => {
     await act(async () => {
       container.querySelector('button')!.click();

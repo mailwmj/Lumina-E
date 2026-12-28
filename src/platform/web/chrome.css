@@ -114,3 +114,91 @@
 .session-notice a { font-weight: 500; }
 .appearance-control { display: flex; }
 .appearance-control .ui-checkbox { margin-right: calc((18px - var(--ui-check-size)) / 2); }
+
+/* Floating button group and selection actions keep screen-space dimensions. */
+:root .canvas-toolbar, :root .selection-panel, .viewer-controls {
+  --action-height: 36px;
+  height: auto;
+  gap: 4px;
+  padding: 4px;
+  background: var(--ui-surface-elevated);
+  color: var(--ui-secondary-text);
+  border: 1px solid var(--ui-border-soft);
+  border-radius: var(--ui-radius-control);
+  box-shadow: var(--ui-shadow-toolbar);
+}
+:root .canvas-toolbar button {
+  width: var(--action-height);
+  height: var(--action-height);
+  color: var(--ui-secondary-text);
+  border-radius: calc(var(--ui-radius-control) - 5px);
+}
+:root .canvas-toolbar button:is([aria-pressed="true"], [aria-haspopup]) {
+  color: var(--ui-accent-ink);
+  background: rgb(var(--accent-rgb) / 12%);
+}
+:root .canvas-toolbar button[aria-haspopup]:hover { background: var(--ui-option-hover); }
+:root .selection-panel {
+  position: relative;
+  overflow: visible;
+  flex-wrap: wrap;
+  width: max-content;
+  gap: 2px;
+  padding: 5px 6px;
+  border-radius: var(--ui-radius-panel);
+}
+:root .selection-panel .ui-chip {
+  gap: 6px;
+  height: var(--action-height);
+  padding-inline: 10px;
+  border-radius: var(--ui-radius-control);
+  font-size: var(--ui-font-size);
+  white-space: nowrap;
+}
+.selection-panel .ui-chip svg { width: 16px; height: 16px; }
+.selection-panel [aria-haspopup="menu"] { width: 36px; }
+.selection-panel [aria-expanded="true"] { background: var(--ui-hover) !important; }
+.selection-panel [data-action="continueFromImage"] { color: var(--ui-accent-ink); }
+.selection-panel [data-action="copyErrorReport"], .selection-panel [data-action="ungroup"]:hover {
+  color: var(--ui-danger-text) !important;
+  background: var(--ui-surface-muted) !important;
+}
+.selection-panel [data-feedback="true"] {
+  color: rgb(var(--success-rgb)) !important;
+  background: var(--ui-surface-muted) !important;
+}
+:root .canvas-menu {
+  min-width: min(13rem, 100% - 16px);
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
+  padding: var(--ui-menu-padding);
+  background: var(--ui-surface-elevated);
+  border-radius: var(--ui-menu-radius);
+  box-shadow: var(--ui-shadow-toolbar);
+  transition-duration: var(--ui-duration-fast);
+}
+:root .node-context { width: min(14rem, 100% - 16px); }
+:root .node-more { width: min(13rem, 100vw - 24px); min-width: 0; right: -7px; }
+.node-more[data-side="top"] { top: auto; bottom: calc(100% + 8px); }
+:root .canvas-menu button {
+  margin: 0;
+  min-height: var(--ui-height-control);
+  height: auto;
+  padding: var(--ui-option-padding);
+  border-radius: var(--ui-option-radius);
+  font-size: var(--ui-font-size);
+  font-weight: 400;
+  line-height: var(--ui-line-height);
+  color: var(--text);
+}
+.canvas-menu :is(svg, kbd) { color: var(--ui-secondary-text); }
+.canvas-menu kbd { font-family: var(--ui-sans); }
+.canvas-menu svg { width: 16px; height: 16px; }
+:root .node-picker button > span:first-child { width: 18px; height: 18px; background: none; }
+:root .canvas-menu button:disabled { opacity: 0.45; }
+:root .canvas-menu button[data-danger="true"], :root .node-context button:last-child,
+:root .node-context button:last-child kbd, .selection-panel [role="alert"] { color: var(--ui-danger-text); }
+:root .canvas-menu button:enabled:is(:hover, :focus-visible) { background: var(--ui-hover) !important; }
+:root .canvas-menu button:focus-visible { outline-offset: -2px; box-shadow: none; }
+.canvas-empty:has(~ .node-picker) { opacity: 0; }
+.canvas-empty:has(~ .node-picker) button { pointer-events: none; }

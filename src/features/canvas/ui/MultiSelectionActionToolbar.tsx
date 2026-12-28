@@ -10,7 +10,8 @@ import { Rows3, MessageSquarePlus, Check as AgentCheck } from 'lucide-react';
 import { canAddNodeToAgentChat, useAgentCanvasIndex } from '../application/agentCanvasIndex';
 import { canvasEventBus } from '../application/canvasServices';
 import { Check, Download, FolderOpen, Loader2 } from '@/components/ui/icons';
-import { UiChipButton, UiPanel } from '@/components/ui';
+import { SelectionPanel } from './SelectionPanel';
+import { UiChipButton } from '@/components/ui';
 import { UI_POPOVER_TRANSITION_MS } from '@/components/ui/motion';
 import {
   resolveDownloadableCanvasImages,
@@ -24,7 +25,6 @@ import {
   NODE_TOOLBAR_ALIGN,
   NODE_TOOLBAR_CLASS,
   NODE_TOOLBAR_OFFSET,
-  NODE_TOOLBAR_PANEL_CLASS,
   NODE_TOOLBAR_POSITION,
 } from './nodeToolbarConfig';
 
@@ -187,7 +187,7 @@ export const MultiSelectionActionToolbar = memo(({
       offset={NODE_TOOLBAR_OFFSET}
       className={NODE_TOOLBAR_CLASS}
     >
-      <UiPanel className={NODE_TOOLBAR_PANEL_CLASS}>
+      <SelectionPanel>
         {canTidy && <UiChipButton
           className={TOOLBAR_CHIP_CLASS}
           onClick={() => {
@@ -214,6 +214,7 @@ export const MultiSelectionActionToolbar = memo(({
         )}
         {downloadableImages.length > 0 && <UiChipButton
           className={`${TOOLBAR_CHIP_CLASS} ${feedback === 'saved' ? '!bg-emerald-500/16 !text-emerald-500' : ''}`}
+          data-feedback={feedback === 'saved'}
           disabled={feedback === 'saving'}
           onClick={(event) => {
             event.stopPropagation();
@@ -238,7 +239,7 @@ export const MultiSelectionActionToolbar = memo(({
           )}
           {buttonLabel}
         </UiChipButton>}
-      </UiPanel>
+      </SelectionPanel>
 
       {downloadMenu && (
         <div

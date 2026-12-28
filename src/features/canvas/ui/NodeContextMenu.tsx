@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { isDesktop } from '@/platform/runtime';
+import { moveMenuFocus, useCanvasMenu } from './useCanvasMenu';
 import { UI_POPOVER_TRANSITION_MS } from '@/components/ui/motion';
 
 interface NodeContextMenuProps {
@@ -26,7 +28,7 @@ export function NodeContextMenu({
   onClose,
 }: NodeContextMenuProps) {
   const { t } = useTranslation();
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const { menuRef, boundedPosition } = useCanvasMenu(position, false);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isVisible, setIsVisible] = useState(false);
 
@@ -49,7 +51,8 @@ export function NodeContextMenu({
   useEffect(() => {
     const frameId = requestAnimationFrame(() => {
       setIsVisible(true);
-      menuRef.current?.focus({ preventScroll: true });
+      const target = isDesktop() ? menuRef.current : menuRef.current?.querySelector('button');
+      target?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frameId);
   }, []);
@@ -88,13 +91,14 @@ export function NodeContextMenu({
     <div
       ref={menuRef}
       role="menu"
+      onKeyDown={moveMenuFocus}
       tabIndex={-1}
       aria-label={t('canvas.nodeContextMenu.label')}
       onContextMenu={(event) => event.preventDefault()}
-      className={`absolute z-[60] w-64 overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-1.5 shadow-[var(--ui-shadow-panel)] transition-[opacity,transform] duration-150 ${
+      className={`canvas-menu node-context absolute z-[60] w-64 overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-1.5 shadow-[var(--ui-shadow-panel)] transition-[opacity,transform] duration-150 ${
         isVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-1 opacity-0'
       }`}
-      style={{ left: position.x, top: position.y }}
+      style={{ left: boundedPosition.x, top: boundedPosition.y }}
     >
       <button
         type="button"
@@ -113,7 +117,7 @@ export function NodeContextMenu({
         onClick={() => triggerAction(onDuplicate)}
       >
         <span>{t('canvas.nodeContextMenu.duplicate')}</span>
-        <span className="text-xs font-normal text-text-muted">{t('canvas.nodeContextMenu.duplicateHint')}</span>
+        {isDesktop() && <span className="text-xs font-normal text-text-muted">{t('canvas.nodeContextMenu.duplicateHint')}</span>}
       </button>
 
       <button

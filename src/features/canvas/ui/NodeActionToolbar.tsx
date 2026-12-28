@@ -55,7 +55,8 @@ import { canAddNodeToAgentChat, useAgentCanvasIndex } from '../application/agent
 import { canvasEventBus } from '@/features/canvas/application/canvasServices';
 import { getNodeToolPlugins } from '@/features/canvas/tools';
 import type { ToolIconKey } from '@/features/canvas/tools';
-import { UiChipButton, UiPanel } from '@/components/ui';
+import { SelectionPanel } from './SelectionPanel';
+import { UiChipButton } from '@/components/ui';
 import {
   saveVideoSourceToPath,
 } from '@/commands/image';
@@ -84,7 +85,6 @@ import {
   NODE_TOOLBAR_ALIGN,
   NODE_TOOLBAR_CLASS,
   NODE_TOOLBAR_OFFSET,
-  NODE_TOOLBAR_PANEL_CLASS,
   NODE_TOOLBAR_POSITION,
   partitionNodeToolbarActions,
 } from './nodeToolbarConfig';
@@ -632,11 +632,13 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
       offset={NODE_TOOLBAR_OFFSET}
       className={NODE_TOOLBAR_CLASS}
     >
-      <UiPanel className={NODE_TOOLBAR_PANEL_CLASS}>
+      <SelectionPanel>
         {inline.map((action) => (
           <Fragment key={action.id}>
             <UiChipButton
               className={`${TOOLBAR_CHIP_CLASS} ${action.chipClassName ?? ''}`}
+              data-action={action.id}
+              data-feedback={action.id === 'copyText' ? isCopyTextSuccess : action.id === 'copyErrorReport' && isCopyErrorSuccess}
               disabled={action.disabled}
               onClick={(event) => {
                 event.stopPropagation();
@@ -652,7 +654,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
         {overflowSections.length > 0 && (
           <NodeToolbarOverflowMenu sections={overflowSections} triggerClassName={`${TOOLBAR_CHIP_CLASS} w-8 justify-center !px-0`} />
         )}
-      </UiPanel>
+      </SelectionPanel>
 
       {model3dDownloadAnchor && isModel3dResultNode(node) && typeof document !== 'undefined' && createPortal(
         <div

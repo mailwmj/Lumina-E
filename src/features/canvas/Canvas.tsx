@@ -1779,7 +1779,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       setNodeContextMenu({
         id: nodeContextMenuSequenceRef.current += 1,
         nodeIds: targetNodeIds,
-        position: {
+        position: !isDesktop() ? { x: event.clientX - containerRect.left, y: event.clientY - containerRect.top } : {
           x: Math.min(
             Math.max(NODE_CONTEXT_MENU_INSET, event.clientX - containerRect.left),
             Math.max(
@@ -2230,10 +2230,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     [connectNodes, pendingConnectStart, reactFlowInstance, scheduleCanvasPersist, snapToGridEnabled]
   );
 
-  const handleAddFirstNode = useCallback(() => {
+  const handleAddNode = useCallback(() => {
     const bounds = wrapperRef.current?.getBoundingClientRect();
-    if (bounds) openNodeMenuAtClientPosition(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2, 'firstNode');
-  }, [openNodeMenuAtClientPosition]);
+    if (bounds) openNodeMenuAtClientPosition(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2, nodes.length ? 'pointer' : 'firstNode');
+  }, [nodes.length, openNodeMenuAtClientPosition]);
 
   return (
     <div ref={interactionContainerRef} className="h-full w-full">
@@ -2344,10 +2344,11 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       <CanvasToolbar
         interactionMode={interactionMode}
         onInteractionModeChange={setInteractionMode}
+        onAddNode={!isDesktop() && nodes.length > 0 ? handleAddNode : undefined}
         trailingActions={toolbarActions}
       />
 
-      {nodes.length === 0 && !nodeMenuOrigin && <CanvasEmptyState onAddNode={handleAddFirstNode} />}
+      {nodes.length === 0 && (!nodeMenuOrigin || !isDesktop()) && <CanvasEmptyState onAddNode={handleAddNode} />}
       {nodeMenuOrigin && previewConnectionVisual && (
         <svg
           className="pointer-events-none absolute z-40 overflow-visible"
