@@ -1,5 +1,5 @@
 import { resolveMaxLineThicknessPx, splitSizes } from '../../application/splitGrid';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
 import { UiInput } from '@/components/ui';
@@ -184,7 +184,7 @@ function NumberStepper({ label, value, min, max, onChange }: NumberStepperProps)
   const increaseDisabled = value >= max;
 
   return (
-    <div className="space-y-1.5">
+    <div className="split-stepper space-y-1.5">
       <div className="text-xs text-text-muted">{label}</div>
       <div className="flex items-center gap-2">
         <button
@@ -197,6 +197,7 @@ function NumberStepper({ label, value, min, max, onChange }: NumberStepperProps)
         </button>
         <UiInput
           type="number"
+          aria-label={label}
           value={value}
           min={min}
           max={max}
@@ -220,10 +221,6 @@ function NumberStepper({ label, value, min, max, onChange }: NumberStepperProps)
 export function SplitStoryboardToolEditor({ sourceImageUrl, options, onOptionsChange }: VisualToolEditorProps) {
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const displaySourceImageUrl = useMemo(() => resolveImageDisplayUrl(sourceImageUrl), [sourceImageUrl]);
-
-  useEffect(() => {
-    setNaturalSize(null);
-  }, [displaySourceImageUrl]);
 
   const rows = clampInteger(toFiniteNumber(options.rows, 3), MIN_GRID_SIZE, MAX_GRID_SIZE);
   const cols = clampInteger(toFiniteNumber(options.cols, 3), MIN_GRID_SIZE, MAX_GRID_SIZE);
@@ -351,7 +348,7 @@ export function SplitStoryboardToolEditor({ sourceImageUrl, options, onOptionsCh
         </div>
 
         <div
-          className={`ui-scrollbar flex ${PREVIEW_VIEWPORT_HEIGHT} items-center justify-center overflow-auto rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-3`}
+          className={`editor-stage ui-scrollbar flex ${PREVIEW_VIEWPORT_HEIGHT} items-center justify-center overflow-auto rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-3`}
         >
           <div className="relative inline-flex items-center justify-center">
             <img
@@ -399,7 +396,7 @@ export function SplitStoryboardToolEditor({ sourceImageUrl, options, onOptionsCh
           </div>
         </div>
 
-        <div className="flex items-center gap-3 text-xs text-text-muted">
+        <div className="split-legend flex items-center gap-3 text-xs text-text-muted">
           <div className="inline-flex items-center gap-2">
             <span className="h-2.5 w-2.5 rounded-sm bg-red-400/70" />
             红色区域为切割时会丢弃的分割线像素
@@ -407,7 +404,7 @@ export function SplitStoryboardToolEditor({ sourceImageUrl, options, onOptionsCh
         </div>
       </div>
 
-      <div className="space-y-4 rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-3.5">
+      <div className="split-settings space-y-4 rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-3.5">
         <div className="text-sm font-medium text-text-dark">切割参数</div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
@@ -436,6 +433,7 @@ export function SplitStoryboardToolEditor({ sourceImageUrl, options, onOptionsCh
             </span>
           </div>
           <input
+            aria-label="分割线粗细"
             type="range"
             min={0}
             max={Math.max(0, maxLineThicknessPercent)}
@@ -445,6 +443,7 @@ export function SplitStoryboardToolEditor({ sourceImageUrl, options, onOptionsCh
             className="h-2 w-full cursor-pointer appearance-none rounded-full bg-[var(--ui-border-strong)] accent-accent"
           />
           <UiInput
+            aria-label="分割线粗细 (%)"
             type="number"
             value={lineThicknessPercent}
             min={0}
@@ -475,7 +474,7 @@ export function SplitStoryboardToolEditor({ sourceImageUrl, options, onOptionsCh
         </div>
 
         {hasLayoutError && (
-          <div className="rounded-lg border border-red-400/35 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+          <div role="alert" className="rounded-lg border border-red-400/35 bg-red-500/10 px-3 py-2 text-xs text-red-300">
             当前分割线过粗，导致可切割区域不足。请减少线宽或降低行列数。
           </div>
         )}

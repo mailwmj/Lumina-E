@@ -1,3 +1,5 @@
+import { useModalFocus } from '@/components/ui/useModalFocus';
+import { isDesktop } from '@/platform/runtime';
 import { ImageViewerActions } from './ImageViewerActions';
 import { isCanvasTypingTarget } from '../application/imageClipboard';
 import { useEffect, useRef, useState } from 'react';
@@ -33,6 +35,7 @@ export function ImageViewerModal({
   const viewerControlClass =
     'inline-flex h-9 items-center justify-center rounded-full border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] px-3 text-xs text-text-dark shadow-[var(--ui-shadow-toolbar)]';
   const [isVisible, setIsVisible] = useState(false);
+  const modalRef = useModalFocus(!isDesktop(), isVisible, onClose);
   const [overlayOpacity, setOverlayOpacity] = useState(0);
   const hasAlpha = useCanvasStore((state) => {
     if (!open || !nodeId) return false;
@@ -139,7 +142,11 @@ export function ImageViewerModal({
 
   return (
     <div
-      className={`fixed ${UI_CONTENT_OVERLAY_INSET_CLASS} z-[100] overflow-hidden bg-black/95`}
+      ref={modalRef}
+      role={isDesktop() ? undefined : 'dialog'}
+      aria-modal={isDesktop() ? undefined : true}
+      aria-label={isDesktop() ? undefined : t('viewer.imageAlt')}
+      className={`image-viewer fixed ${UI_CONTENT_OVERLAY_INSET_CLASS} z-[100] overflow-hidden bg-black/95`}
       style={{
         opacity: overlayOpacity,
         transition: 'opacity 400ms ease',
@@ -148,7 +155,7 @@ export function ImageViewerModal({
     >
       <div
         ref={containerRef}
-        className="absolute inset-0 flex items-center justify-center overflow-hidden p-4"
+        className="viewer-stage absolute inset-0 flex items-center justify-center overflow-hidden p-4"
         style={{ overscrollBehavior: 'contain' }}
         onMouseMove={handleContainerMouseMove}
         onMouseUp={handleContainerMouseUp}
@@ -162,7 +169,7 @@ export function ImageViewerModal({
           className={`relative transition-opacity duration-300 ${alphaRatio ? 'checkerboard-surface' : ''}`}
           style={{
             opacity: viewerOpacity * overlayOpacity,
-            width: alphaRatio ? `${95 * alphaRatio}vh` : undefined,
+            width: alphaRatio ? `calc(var(--viewer-height, 95vh) * ${alphaRatio})` : undefined,
             maxWidth: '95vw',
           }}
         >
@@ -173,7 +180,7 @@ export function ImageViewerModal({
             className="select-none"
             style={{
               width: alphaRatio ? '100%' : '95vw',
-              height: alphaRatio ? 'auto' : '95vh',
+              height: alphaRatio ? 'auto' : 'var(--viewer-height, 95vh)',
               objectFit: 'contain',
             }}
             onLoad={(event) => {
@@ -194,7 +201,7 @@ export function ImageViewerModal({
           />
         </div>
 
-        <div className="absolute bottom-8 left-1/2 flex -translate-x-1/2 flex-col items-center gap-3">
+        <div className="viewer-controls absolute bottom-8 left-1/2 flex -translate-x-1/2 flex-col items-center gap-3">
           {imageList.length > 1 && (
             <div className="flex items-center gap-3">
               <UiTooltip content={t('viewer.prev')}>

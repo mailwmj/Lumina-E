@@ -15,6 +15,7 @@ import {
   useUpdateNodeInternals,
   type NodeProps,
 } from '@xyflow/react';
+import { isDesktop } from '@/platform/runtime';
 import { Upload } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
@@ -254,6 +255,7 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
     uploadSequenceRef.current += 1;
   }, []);
 
+  const viewerSource = data.imageUrl ? resolveImageDisplayUrl(data.imageUrl) : null;
   const previewBlocked = data.imageUrl && data.imagePreviewBlockedFor === data.imageUrl;
   const imageSource = useCanvasNodeImageSource({
     imagePreviewBlockedFor: data.imagePreviewBlockedFor,
@@ -271,7 +273,7 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
   return (
     <div
       className={`
-        group relative overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/85 p-0 transition-colors duration-150
+        upload-node group relative overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/85 p-0 transition-colors duration-150
         ${hasMattingError
           ? resolveNodeStatusSurfaceClass('danger', selected)
           : resolveNodeSurfaceStateClass(selected)}
@@ -286,14 +288,20 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
         <div className="flex h-full items-center justify-center px-4 text-center text-xs text-text-muted">
           {previewBlocked ? t('node.imageNode.previewBlocked') : t('node.imageNode.previewPending')}
         </div>
-      ) : data.imageUrl ? (
+      ) : viewerSource ? (
         <div
-          className="relative h-full w-full overflow-hidden rounded-[var(--node-radius)] bg-bg-dark"
+          className="upload-preview relative h-full w-full overflow-hidden rounded-[var(--node-radius)] bg-bg-dark"
+          tabIndex={isDesktop() ? undefined : 0}
+          onKeyDown={isDesktop() ? undefined : (event) => {
+            if (event.key !== 'Enter' || event.target !== event.currentTarget) return;
+            event.stopPropagation();
+            useCanvasStore.getState().openImageViewer(viewerSource, [], id);
+          }}
         >
           <CanvasNodeImage
             viewerNodeId={id}
             src={imageSource ?? ''}
-            viewerSourceUrl={data.imageUrl ? resolveImageDisplayUrl(data.imageUrl) : null}
+            viewerSourceUrl={viewerSource}
             alt={t('node.upload.uploadedAlt')}
             className="h-full w-full object-contain"
             onLoad={handleImageLoad}
@@ -306,7 +314,15 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
         </div>
       ) : (
         <label
-          className="block h-full w-full overflow-hidden rounded-[var(--node-radius)] bg-bg-dark"
+          role={isDesktop() ? undefined : 'button'}
+          tabIndex={isDesktop() ? undefined : 0}
+          onKeyDown={isDesktop() ? undefined : (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            event.stopPropagation();
+            handleNodeClick();
+          }}
+          className="upload-zone block h-full w-full overflow-hidden rounded-[var(--node-radius)] bg-bg-dark"
         >
           <div className="flex h-full w-full cursor-pointer flex-col items-center justify-center gap-2 text-text-muted/85">
             <Upload className="h-7 w-7 opacity-60" />

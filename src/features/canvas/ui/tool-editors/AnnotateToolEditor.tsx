@@ -972,13 +972,14 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="editor-tools flex flex-wrap items-center gap-2">
         {TOOL_BUTTONS.map((button) => {
           const Icon = button.icon;
           const active = tool === button.type;
           return (
             <button
               key={button.type}
+              aria-pressed={active}
               type="button"
               onClick={() => {
                 setTool(button.type);
@@ -1000,7 +1001,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
 
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="editor-tools flex flex-wrap items-center gap-2">
         {activeStyleKind && (
           <>
             <input
@@ -1085,7 +1086,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
 
       <div
         ref={viewportRef}
-        className="relative h-[min(62vh,640px)] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
+        className="editor-stage relative h-[min(62vh,640px)] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
       >
         <div
           ref={stageHostRef}

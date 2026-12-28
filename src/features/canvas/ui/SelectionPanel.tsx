@@ -24,7 +24,7 @@ export function SelectionPanel({ children }: { children: ReactNode }) {
       if (!menu) return;
       const above = rect.top + dy - bounds.top - 16;
       const below = bounds.bottom - rect.bottom - dy - 16;
-      const flip = below < menu.scrollHeight + 2 && above > below;
+      const flip = above >= menu.scrollHeight + 2 || above > below;
       menu.dataset.side = flip ? 'top' : 'bottom';
       menu.style.maxHeight = `${flip ? above : below}px`;
     };

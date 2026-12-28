@@ -342,12 +342,13 @@ export function CropToolEditor({ plugin, sourceImageUrl, options, onOptionsChang
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="editor-tools flex flex-wrap items-center gap-2">
         {ratioOptions.map((item) => {
           const active = item.value === aspectMode;
           return (
             <button
               key={item.value}
+              aria-pressed={active}
               type="button"
               className={`rounded-lg border px-3 py-1.5 text-xs transition-colors ${
                 active
@@ -368,6 +369,7 @@ export function CropToolEditor({ plugin, sourceImageUrl, options, onOptionsChang
 
         <button
           type="button"
+          aria-pressed={aspectMode === 'custom'}
           className={`rounded-lg border px-3 py-1.5 text-xs transition-colors ${
             aspectMode === 'custom'
               ? 'border-accent/45 bg-accent/15 text-text-dark'
@@ -407,7 +409,7 @@ export function CropToolEditor({ plugin, sourceImageUrl, options, onOptionsChang
 
       <div
         ref={viewportRef}
-        className="relative h-[min(62vh,640px)] rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
+        className="editor-stage relative h-[min(62vh,640px)] rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
       >
         <div className="flex h-full w-full items-center justify-center p-3">
           {renderedImageSize && (
