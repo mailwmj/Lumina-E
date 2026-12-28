@@ -23,6 +23,9 @@ function check(source, entries) {
 it('rejects even one pending command', () => {
   expect(() => check(call, "open_project: 'pending'")).toThrow(/pending.*open_project/);
 });
+it('rejects a pending literal with a const assertion', () => {
+  expect(() => check(call, "open_project: 'pending' as const")).toThrow(/pending.*open_project/);
+});
 it('accepts complete coverage', () => expect(check(call, entry)).toContain('pending (0)'));
 it.each([
   [call, '', /登记.*open_project/],

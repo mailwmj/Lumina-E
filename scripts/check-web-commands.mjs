@@ -47,7 +47,9 @@ const pending = [];
 for (const prop of checker.getTypeOfSymbolAtLocation(symbol, table).getProperties()) {
   registered.add(prop.name);
   if (!calls.has(prop.name)) errors.push('没有调用方，请删除命令登记 ' + prop.name);
-  if (prop.declarations?.[0]?.initializer?.text === 'pending') pending.push(prop.name);
+  const initializer = prop.declarations?.[0]?.initializer;
+  const value = checker.getTypeOfSymbolAtLocation(prop, table);
+  if (initializer?.text === 'pending' || value.value === 'pending') pending.push(prop.name);
 }
 for (const [name, at] of calls) {
   if (!registered.has(name)) errors.push(at + ' 请在 src/platform/web/commands/ 对应分组登记实现或 desktopOnly：' + name);
