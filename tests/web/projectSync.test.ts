@@ -323,3 +323,150 @@ it('does not let a delayed list rename issue a full snapshot against an open edi
   expect(puts()).toHaveLength(1);
   expect(a.state().currentProject!.name).toBe('Renamed');
 });
+
+it.each([false, true])('recovers a lost PUT response (later edit = %s)', async laterEdit => {
+  const { a, id } = await create();
+  api.next('PUT ' + path(id), { loseResponse: true });
+  a.edit('saved');
+  expect(await a.flushAllPendingPersists()).toBe(false);
+  if (laterEdit) a.edit('newer');
+
+  await vi.advanceTimersByTimeAsync(40000);
+  expect(a.state().persistError).toBeNull();
+  expect(a.hasPendingPersists()).toBe(false);
+  expect(JSON.parse((await detail(id)).nodesJson)[0].id).toBe(laterEdit ? 'newer' : 'saved');
+  await a.prepareNodeImageBinary(png, 1024, id);
+  expect(posts()).toHaveLength(1);
+});
+
+it('keeps the first upload waiting across a lost creation response', async () => {
+  const a = await tab();
+  const gate = api.hold('PUT /projects/*', { loseResponse: true });
+  const id = a.state().createProject('Paste');
+  await gate.started;
+  const paste = Promise.allSettled([a.prepareNodeImageBinary(png, 1024, id)]);
+  gate.release();
+  expect(await a.flushAllPendingPersists()).toBe(false);
+  expect(posts()).toHaveLength(0);
+  a.edit('latest');
+  await vi.advanceTimersByTimeAsync(40000);
+  expect(a.state().persistError).toBeNull();
+  expect(await paste).toMatchObject([{ status: 'fulfilled' }]);
+  expect(posts()).toHaveLength(1);
+  expect(JSON.parse((await detail(id)).nodesJson)[0].id).toBe('latest');
+});
+
+it.each(['first', 'second'])('reconciles two unknown writes when the %s reached storage', async landed => {
+  const { a, id } = await create();
+  api.next('PUT ' + path(id), landed === 'first' ? { loseResponse: true } : { status: 503 });
+  api.next('PUT ' + path(id), { loseResponse: true });
+  a.edit('first');
+  expect(await a.flushAllPendingPersists()).toBe(false);
+  a.edit('second');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(a.state().persistError?.retryable).toBe(true);
+  expect(JSON.parse((await detail(id)).nodesJson)[0].id).toBe(landed);
+  a.edit('third');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(a.state().persistError).toBeNull();
+  expect(JSON.parse((await detail(id)).nodesJson)[0].id).toBe('third');
+});
+
+it.each([{ disconnect: true }, { status: 404 }])('retries a failed conflict check %j without losing edits', async fault => {
+  const { a, id } = await create();
+  api.next('PUT ' + path(id), { loseResponse: true });
+  a.edit('saved');
+  expect(await a.flushAllPendingPersists()).toBe(false);
+  api.next('GET ' + path(id), fault);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(a.state().persistError).toMatchObject({ conflict: false, retryable: true });
+  a.edit('latest');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(a.state().persistError).toBeNull();
+  expect(JSON.parse((await detail(id)).nodesJson)[0].id).toBe('latest');
+});
+
+it('ignores rename and viewport patches when matching the lost snapshot', async () => {
+  const { a, id } = await create();
+  api.next('PUT ' + path(id), { loseResponse: true });
+  a.edit('original');
+  expect(await a.flushAllPendingPersists()).toBe(false);
+  await a.renameProjectRecord(id, 'Changed', Date.now());
+  await a.updateProjectViewportRecord(id, JSON.stringify({ x: 21, y: 12, zoom: 2 }));
+  a.edit('updated');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(a.state().persistError).toBeNull();
+  expect(JSON.parse((await detail(id)).nodesJson)[0].id).toBe('updated');
+});
+
+it.each(['PUT', 'PATCH'])('resets retry backoff only after a successful %s', async method => {
+  const { a, id } = await create();
+  const write = method + ' ' + path(id);
+  const edit = (n: number) => method === 'PUT'
+    ? a.edit(String(n))
+    : a.state().saveCurrentProjectViewport({ x: n, y: 0, zoom: 1 });
+  const writes = () => api.requests.filter(r => r.method === method).length;
+  api.next(write, { status: 503 });
+  api.next(write, { status: 503 });
+  edit(1);
+  expect(await a.flushAllPendingPersists()).toBe(false);
+  const initial = writes();
+  await vi.advanceTimersByTimeAsync(2999);
+  expect(writes()).toBe(initial + 1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(a.state().persistError).toBeNull();
+
+  api.next(write, { disconnect: true });
+  edit(2);
+  expect(await a.flushAllPendingPersists()).toBe(false);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(writes()).toBe(initial + 3);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(writes()).toBe(initial + 4);
+  expect(a.state().persistError).toBeNull();
+});
+
+it.each(['nodes', 'edges', 'history', 'revision'])('keeps a real conflict when only %s differs', async difference => {
+  const { a, id } = await create();
+  api.next('PUT ' + path(id), difference === 'revision' ? { loseResponse: true } : { disconnect: true });
+  a.edit('candidate');
+  expect(await a.flushAllPendingPersists()).toBe(false);
+
+  const b = await tab();
+  await b.state().openProject(id);
+  b.edit(difference === 'nodes' ? 'other' : 'candidate');
+  const { nodes } = b.state().currentProject!;
+  if (difference === 'edges') {
+    b.state().saveCurrentProject(nodes, [{ id: 'e', source: 'candidate', target: 'target' }]);
+  }
+  if (difference === 'history') {
+    b.state().saveCurrentProject(nodes, [], undefined, { past: [{ nodes: [], edges: [] }], future: [] });
+  }
+  expect(await b.flushAllPendingPersists()).toBe(true);
+  const winner = await detail(id);
+  a.edit('unsaved');
+  await vi.advanceTimersByTimeAsync(40000);
+  expect(a.state().persistError).toMatchObject({ status: 409, conflict: true });
+  expect(a.state().currentProject!.nodes[0].id).toBe('unsaved');
+  expect(await detail(id)).toEqual(winner);
+});
+
+it('does not resume a write while the session is locked during the check', async () => {
+  const { a, id } = await create();
+  api.next('PUT ' + path(id), { loseResponse: true });
+  a.edit('saved');
+  expect(await a.flushAllPendingPersists()).toBe(false);
+  a.edit('pending');
+  const gate = api.hold('GET ' + path(id));
+  await vi.advanceTimersByTimeAsync(1000);
+  await gate.started;
+  a.lockSession();
+  const count = puts().length;
+  gate.release();
+  await vi.advanceTimersByTimeAsync(40000);
+  expect(puts()).toHaveLength(count);
+  expect(JSON.parse((await detail(id)).nodesJson)[0].id).toBe('saved');
+  await a.restoreSession();
+  await a.flushAllPendingPersists();
+  expect(JSON.parse((await detail(id)).nodesJson)[0].id).toBe('pending');
+});
