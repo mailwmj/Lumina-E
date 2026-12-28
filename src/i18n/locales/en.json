@@ -7,7 +7,7 @@
     "generating": "Generating",
     "checking": "Checking result",
     "requery": "Check required",
-    "back": "Back to Pic Agent",
+    "signIn": "Sign in again",
     "unavailable": "Canvas is unavailable for this account.",
     "error": "We could not verify your session. Please try again.",
     "expired": "Your session expired. Keep this tab open. Sign back in to the same account and organization in a new tab, then return here to save automatically.",

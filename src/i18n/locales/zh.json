@@ -7,7 +7,7 @@
     "generating": "生成中",
     "checking": "正在查询",
     "requery": "待重查",
-    "back": "返回 Pic Agent",
+    "signIn": "重新登录",
     "unavailable": "当前账号暂时无法使用画布。",
     "error": "暂时无法验证登录状态，请重试。",
     "expired": "登录已失效，修改仍在本页。请在新标签页登录原企业的原账号，返回后会自动保存。",

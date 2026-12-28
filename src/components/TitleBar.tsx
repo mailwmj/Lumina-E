@@ -196,23 +196,27 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
       </div>
 
       <div className="flex h-full shrink-0 items-center gap-1 px-2">
-        <TitleBarButton
-          label={i18n.language.startsWith('zh') ? t('titleBar.switchToEnglish') : t('titleBar.switchToChinese')}
-          onClick={handleLanguageClick}
-        >
-          <Languages className="h-4 w-4" />
-        </TitleBarButton>
+        {isDesktop() && (
+          <>
+            <TitleBarButton
+              label={i18n.language.startsWith('zh') ? t('titleBar.switchToEnglish') : t('titleBar.switchToChinese')}
+              onClick={handleLanguageClick}
+            >
+              <Languages className="h-4 w-4" />
+            </TitleBarButton>
 
-        <TitleBarButton
-          label={theme === 'dark' ? t('theme.light') : t('theme.dark')}
-          onClick={handleThemeClick}
-        >
-          {theme === 'dark' ? (
-            <Sun className="h-4 w-4" />
-          ) : (
-            <Moon className="h-4 w-4" />
-          )}
-        </TitleBarButton>
+            <TitleBarButton
+              label={theme === 'dark' ? t('theme.light') : t('theme.dark')}
+              onClick={handleThemeClick}
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </TitleBarButton>
+          </>
+        )}
 
         {onSettingsClick ? (
           <TitleBarButton
@@ -223,9 +227,6 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
           </TitleBarButton>
         ) : null}
 
-        {!isDesktop() && (
-          <a href="/" className="mx-2 text-xs text-text-muted hover:text-text-dark">{t('studio.back')}</a>
-        )}
         {isDesktop() && !isMac ? (
           <>
             <div className="mx-1 h-4 w-px bg-[var(--ui-border-soft)]" />

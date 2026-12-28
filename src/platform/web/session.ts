@@ -39,11 +39,7 @@ export async function restoreSession(): Promise<PublicSession | null> {
   } catch (error) {
     if (current !== generation) return null;
     if (error instanceof CanvasError && error.status === 401) {
-      if (previous.session) lockSession();
-      else {
-        const next = location.pathname + location.search + location.hash;
-        location.assign('/login?next=' + encodeURIComponent(next));
-      }
+      lockSession();
     } else if (error instanceof CanvasError && error.status === 403) {
       lockSession('unavailable');
     } else if (error instanceof CanvasError || error instanceof z.ZodError) {

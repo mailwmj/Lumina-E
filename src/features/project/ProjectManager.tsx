@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Blocks, Plus, Search, AlertTriangle, Crop, Loader2, X } from '@/components/ui/icons';
+import { Blocks, Plus, Search, Settings, AlertTriangle, Crop, Loader2, X } from '@/components/ui/icons';
 import { isDesktop } from '@/platform/runtime';
 import { NodeFlowIllustration } from '@/components/ui/NodeFlowIllustration';
 import { useProjectStore } from '@/stores/projectStore';
 import { UI_CONTENT_OVERLAY_INSET_CLASS } from '@/components/ui/motion';
-import { UiButton, UiInput, UiModal, UiSelect } from '@/components/ui';
+import { UiButton, UiIconButton, UiInput, UiModal, UiSelect } from '@/components/ui';
 import { RenameDialog } from './RenameDialog';
 import { ProjectCard } from './ProjectCard';
 
@@ -60,10 +60,11 @@ function DeleteConfirmDialog({
 }
 
 interface ProjectManagerProps {
+  onSettingsClick?: () => void;
   onOpenBatchCrop?: () => void;
 }
 
-export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
+export function ProjectManager({ onOpenBatchCrop, onSettingsClick }: ProjectManagerProps) {
   const { t, i18n } = useTranslation();
   const [showRenameDialog, setShowRenameDialog] = useState(false);
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
@@ -154,7 +155,7 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
       <div className="mx-auto flex min-h-full max-w-screen-2xl flex-col">
         <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-baseline gap-3">
-            <h1 className="text-2xl font-semibold leading-tight tracking-tight">{t('project.title')}</h1>
+            <h1 className="text-2xl font-semibold leading-tight tracking-tight">{t(web ? 'settings.sectionCanvas' : 'project.title')}</h1>
             {!pending && showLibraryTools && (
               <p role="status" className="text-sm tabular-nums text-text-muted">
                 {web ? sortedProjects.length : query.trim()
@@ -164,6 +165,11 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
             )}
           </div>
           <div className="flex items-center gap-3">
+            {web && onSettingsClick && (
+              <UiIconButton label={t('settings.title')} onClick={onSettingsClick}>
+                <Settings size={16} />
+              </UiIconButton>
+            )}
             {onOpenBatchCrop && (
               <UiButton type="button" disabled={isOpeningProject} onClick={onOpenBatchCrop} className="gap-2">
                 <Crop className="h-4 w-4" />

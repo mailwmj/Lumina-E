@@ -16,11 +16,11 @@ export function flushCanvasPersist(): void {
   flushPendingCanvasPersist?.();
 }
 
-export const pendingImports = createStore(() => ({ count: 0 }));
-export const hasPendingImports = () => pendingImports.getState().count > 0;
+export const pendingCanvas = createStore(() => ({ imports: 0, scheduled: false, writing: false }));
+export const hasPendingImports = () => pendingCanvas.getState().imports > 0;
 
 export function trackCanvasImport<T>(task: Promise<T>): Promise<T> {
   if (isDesktop()) return task;
-  pendingImports.setState(({ count }) => ({ count: count + 1 }));
-  return task.finally(() => pendingImports.setState(({ count }) => ({ count: count - 1 })));
+  pendingCanvas.setState(({ imports }) => ({ imports: imports + 1 }));
+  return task.finally(() => pendingCanvas.setState(({ imports }) => ({ imports: imports - 1 })));
 }

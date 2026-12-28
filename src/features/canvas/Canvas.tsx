@@ -2,7 +2,7 @@ import { isDesktop } from '@/platform/runtime';
 import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { copyCanvasSelection, handleCanvasPasteShortcut, handleCanvasImagePaste } from './application/canvasClipboard';
 import { CanvasImageClipboardSession, isCanvasTypingTarget } from './application/imageClipboard';
-import { flushCanvasPersist, registerCanvasPersistFlush } from './application/canvasPersistFlush';
+import { flushCanvasPersist, pendingCanvas, registerCanvasPersistFlush } from './application/canvasPersistFlush';
 import { pollVideoResultJob } from './application/videoGenerationRun';
 import { pollExportImageGenerationJob } from './application/imageGenerationPoll';
 import {
@@ -439,9 +439,11 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         clearTimeout(saveTimerRef.current);
       }
 
+      if (!isDesktop()) pendingCanvas.setState({ scheduled: true });
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = null;
         persistCanvasSnapshot();
+        if (!isDesktop()) pendingCanvas.setState({ scheduled: false });
       }, delayMs);
     },
     [persistCanvasSnapshot]
@@ -454,6 +456,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = null;
     persistCanvasSnapshot();
+    if (!isDesktop()) pendingCanvas.setState({ scheduled: false });
   }, [persistCanvasSnapshot]);
 
   useEffect(
@@ -605,6 +608,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
+        if (!isDesktop()) pendingCanvas.setState({ scheduled: false });
       }
       closeImageViewer();
       if (isDesktop()) persistCanvasSnapshot();

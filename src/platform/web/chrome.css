@@ -15,7 +15,10 @@
   background: var(--surface);
 }
 .project-library header > div { align-items: center; gap: 10px; }
-.project-library h1 { font-size: 1.25rem; font-weight: 500; line-height: 1.4; letter-spacing: normal; }
+.project-library header > div:last-child { gap: 8px; }
+.project-library header .ui-icon-button { width: var(--ui-height-small); height: var(--ui-height-small); }
+.project-library h1 { font: 500 1.25rem/1.4 var(--ui-display-font); letter-spacing: normal; }
+body:has(.project-library) .fixed.top-10 { top: 0; }
 .project-library header p { font-size: 0.8125rem; }
 .project-library .library-tools { margin-block: 24px; gap: 8px; }
 .library-tools > div:first-child { max-width: 240px; }
@@ -69,6 +72,11 @@
 @media (max-width: 900px) {
   :root .project-library { --library-inset: 1rem; }
 }
+@media (max-width: 640px) {
+  .project-library header { min-height: 64px; }
+  .project-library header > div:first-child { gap: 6px; }
+  .project-library h1 { font-size: 1rem; }
+}
 .project-skeleton::before, .project-skeleton::after { content: ""; display: block; }
 .project-skeleton::after {
   margin-top: 10px;
@@ -114,6 +122,18 @@
 .session-notice a { font-weight: 500; }
 .appearance-control { display: flex; }
 .appearance-control .ui-checkbox { margin-right: calc((18px - var(--ui-check-size)) / 2); }
+
+@media (max-width: 680px) {
+  .settings-dialog { flex-direction: column; }
+  .settings-dialog > aside { width: 100%; border-right: 0; }
+  .settings-dialog nav > div { display: flex; justify-content: space-around; }
+  .settings-dialog nav button { width: auto; margin-top: 0; padding-inline: 8px; }
+  .settings-dialog nav button svg { display: none; }
+  .settings-dialog > aside + div { min-height: 0; }
+  .settings-dialog > aside + div > div { padding-inline: 16px; }
+  .settings-dialog .appearance-control select { width: 100%; }
+  .settings-dialog .appearance-control .ui-select { width: min(46vw, 212px); }
+}
 
 /* Floating button group and selection actions keep screen-space dimensions. */
 :root .canvas-toolbar, :root .selection-panel, .viewer-controls {

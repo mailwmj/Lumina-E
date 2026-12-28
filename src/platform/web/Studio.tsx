@@ -17,17 +17,11 @@ import { useProjectStore } from '@/stores/projectStore';
 import { usePromptTemplateStore } from '@/stores/promptTemplateStore';
 import { listenForThemeChanges } from '@/stores/themeStore';
 import { useAppShell } from '@/useAppShell';
+import { connectHost, openStudioProject } from './host';
 import { CanvasError } from './http';
 import { connectProjectSync } from './projectSync';
 import { ProjectStatus } from './ProjectStatus';
 import { lockSession, webSession } from './session';
-
-function updateProjectUrl(id: string | null) {
-  const url = new URL(location.href);
-  if (id) url.searchParams.set('p', id);
-  else url.searchParams.delete('p');
-  history.replaceState(history.state, '', url);
-}
 
 function CatalogStatus() {
   const { t } = useTranslation();
@@ -56,6 +50,7 @@ function CatalogStatus() {
 function Workspace({ openSettings, dialogs }: ReturnType<typeof useAppShell>) {
   const version = useProjectStore(state => state.canvasVersion);
   const initial = useRef(false);
+  const [ready, setReady] = useState(false);
   const currentProjectId = useProjectStore(state => state.currentProjectId);
   const safeMode = useProjectStore(state => state.safeMode);
   const closeProject = useProjectStore(state => state.closeProject);
@@ -65,39 +60,29 @@ function Workspace({ openSettings, dialogs }: ReturnType<typeof useAppShell>) {
   useEffect(() => {
     if (initial.current) return;
     initial.current = true;
-    void hydrate().then(() => {
-      const state = useProjectStore.getState();
+    void hydrate().then(async () => {
       const id = new URLSearchParams(location.search).get('p');
-      if (!id || !state.isHydrated) return;
-      if (state.projects.some(project => project.id === id)) {
-        void state.openProject(id).then(() => {
-          if (!useProjectStore.getState().currentProjectId) useProjectStore.setState({ projectActionError: true });
-        });
-      } else {
-        updateProjectUrl(null);
-      }
+      if (id) await openStudioProject(id);
+      setReady(true);
     });
   }, [hydrate]);
-  useEffect(() => useProjectStore.subscribe((state, prev) => {
-    if (state.currentProjectId === prev.currentProjectId) return;
-    updateProjectUrl(state.currentProjectId);
-  }), []);
+  useEffect(() => {
+    if (ready) return connectHost();
+  }, [ready]);
 
   return (
     <ReactFlowProvider>
       <div className="flex h-full w-full flex-col bg-bg-dark">
-        <TitleBar
-          onSettingsClick={openSettings}
-          showBackButton={Boolean(currentProjectId)}
-          onBackClick={closeProject}
-        />
+        {currentProjectId && (
+          <TitleBar onSettingsClick={openSettings} showBackButton onBackClick={closeProject} />
+        )}
         {isHydrated && <ProjectStatus />}
         <CatalogStatus />
         <main className="relative min-h-0 flex-1 overflow-hidden">
           {currentProjectId ? (
             safeMode ? <ProjectRecovery key={currentProjectId} /> : <Canvas key={currentProjectId + version} />
           ) : (
-            <ProjectManager />
+            <ProjectManager onSettingsClick={openSettings} />
           )}
         </main>
         {dialogs}
@@ -124,12 +109,14 @@ function SessionNotice() {
       {status !== 'idle' && (
         <div className="mt-5 flex items-center justify-center gap-4">
           {status === 'changed' ? (
-            <UiButton variant="primary" onClick={() => location.reload()}>{t('studio.reload')}</UiButton>
+            <UiButton variant="primary" onClick={() => location.replace('/studio/')}>{t('studio.reload')}</UiButton>
           ) : (
             <>
-              <a className="text-accent-ink" href="/" target="_blank" rel="noopener">
-                {t('studio.back')}
-              </a>
+              {status === 'expired' && (
+                <a className="text-accent-ink" href="/login" target="_blank" rel="noopener">
+                  {t('studio.signIn')}
+                </a>
+              )}
               {status !== 'unavailable' && (
                 <UiButton variant="primary" onClick={() => void managedRestore()}>{t('studio.retry')}</UiButton>
               )}
@@ -142,6 +129,15 @@ function SessionNotice() {
 }
 
 export default function Studio() {
+  useEffect(() => {
+    if (window.parent !== window) return;
+    const id = new URLSearchParams(location.search).get('p');
+    location.replace(id ? '/canvas?' + new URLSearchParams({ p: id }) : '/canvas');
+  }, []);
+  return window.parent === window ? null : <EmbeddedStudio />;
+}
+
+function EmbeddedStudio() {
   const shell = useAppShell();
   useEffect(listenForThemeChanges, []);
   const { session, organizationId, status } = useStore(webSession);

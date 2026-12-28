@@ -47,6 +47,11 @@ export async function resolveConflict(action: 'reload' | 'copy') {
   });
 }
 
+export function flushProject() {
+  flushCanvasPersist();
+  void flushAllPendingPersists();
+}
+
 export function connectProjectSync() {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const retry = () => {
@@ -68,9 +73,7 @@ export function connectProjectSync() {
     }
   });
   const hidden = () => {
-    if (!document.hidden) return;
-    flushCanvasPersist();
-    void flushAllPendingPersists();
+    if (document.hidden) flushProject();
   };
   const leave = (event: BeforeUnloadEvent) => {
     flushCanvasPersist();

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useStore } from 'zustand';
 import { UiButton } from '@/components/ui';
-import { pendingImports } from '@/features/canvas/application/canvasPersistFlush';
+import { pendingCanvas } from '@/features/canvas/application/canvasPersistFlush';
 import { useProjectStore } from '@/stores/projectStore';
 import { projectNotice } from './commands/projects';
 import { resolveConflict } from './projectSync';
@@ -53,7 +53,7 @@ export function ProjectStatus() {
   const retry = useProjectStore(state => state.retryCurrentProjectPersist);
   const ready = useStore(webSession, state => state.status === 'ready');
   const missing = useStore(projectNotice, state => state.missing);
-  const importing = useStore(pendingImports, state => state.count > 0);
+  const importing = useStore(pendingCanvas, state => state.imports > 0);
   if (!ready) return null;
   if (error?.conflict) return <Conflict deleted={error.status === 404} importing={importing} />;
   if (!error && !missing && !actionError && !importing) return null;

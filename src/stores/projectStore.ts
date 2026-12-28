@@ -5,7 +5,7 @@ import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
 import type { Viewport } from '@xyflow/react';
 import { isDesktop } from '@/platform/runtime';
-import { flushCanvasPersist, hasPendingImports } from '@/features/canvas/application/canvasPersistFlush';
+import { flushCanvasPersist, hasPendingImports, pendingCanvas } from '@/features/canvas/application/canvasPersistFlush';
 import { DEFAULT_VIEWPORT, createEmptyHistory, fromProjectRecord, toProjectRecord, toProjectSummary } from './projectCodec';
 export { sanitizeProjectNodesForPersistence } from './projectCodec';
 import {
@@ -47,7 +47,10 @@ const CLOSE_PERSIST_TIMEOUT_MS = 5000;
 
 function trackPersistence(promise: Promise<void>): void {
   activePersistencePromises.add(promise);
-  void promise.finally(() => activePersistencePromises.delete(promise));
+  void promise.finally(() => {
+    activePersistencePromises.delete(promise);
+    if (!isDesktop()) pendingCanvas.setState({ writing: hasPendingPersists() });
+  });
 }
 
 export interface ProjectSummary {
@@ -231,6 +234,7 @@ function queueProjectUpsert(project: Project, options?: PersistProjectOptions): 
     return;
   }
   queuedProjectUpserts.set(projectId, project);
+  if (!isDesktop()) pendingCanvas.setState({ writing: true });
   if (options?.immediate) immediateProjectUpserts.add(projectId);
 
   const existingTimer = projectUpsertTimers.get(projectId);
@@ -391,6 +395,7 @@ function queueViewportUpsert(
     return;
   }
   queuedViewportUpserts.set(projectId, JSON.stringify(viewport));
+  if (!isDesktop()) pendingCanvas.setState({ writing: true });
 
   const existingTimer = viewportUpsertTimers.get(projectId);
   if (existingTimer) {
@@ -874,4 +879,5 @@ export function replaceConflictedProject(project: Project) {
     projects: id === project.id ? updateProjectSummary(state.projects, summary) : [summary, ...state.projects],
   });
   if (id !== project.id) persistProject(project, { immediate: true });
+  else pendingCanvas.setState({ writing: hasPendingPersists() });
 }

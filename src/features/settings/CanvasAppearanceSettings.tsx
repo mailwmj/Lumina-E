@@ -34,32 +34,32 @@ export function CanvasAppearanceSettings() {
 
   return (
     <div>
-      <SettingsPageSection title={t('settings.sectionAppearance')}>
-        <SettingsRow title={t('settings.theme')}>
-          <SettingsSegmented
-            ariaLabel={t('settings.theme')}
-            value={theme}
-            onChange={setTheme}
-            options={[
-              { value: 'dark', label: t('theme.dark'), icon: <Moon size={16} /> },
-              { value: 'light', label: t('theme.light'), icon: <Sun size={16} /> },
-            ]}
-          />
-        </SettingsRow>
+      {isDesktop() && (
+        <SettingsPageSection title={t('settings.sectionAppearance')}>
+          <SettingsRow title={t('settings.theme')}>
+            <SettingsSegmented
+              ariaLabel={t('settings.theme')}
+              value={theme}
+              onChange={setTheme}
+              options={[
+                { value: 'dark', label: t('theme.dark'), icon: <Moon size={16} /> },
+                { value: 'light', label: t('theme.light'), icon: <Sun size={16} /> },
+              ]}
+            />
+          </SettingsRow>
 
-        <SettingsRow title={t('settings.language')}>
-          <SettingsSegmented
-            ariaLabel={t('settings.language')}
-            value={language}
-            onChange={(next) => void i18n.changeLanguage(next)}
-            options={[
-              { value: 'zh', label: '中文' },
-              { value: 'en', label: 'English' },
-            ]}
-          />
-        </SettingsRow>
+          <SettingsRow title={t('settings.language')}>
+            <SettingsSegmented
+              ariaLabel={t('settings.language')}
+              value={language}
+              onChange={(next) => void i18n.changeLanguage(next)}
+              options={[
+                { value: 'zh', label: '中文' },
+                { value: 'en', label: 'English' },
+              ]}
+            />
+          </SettingsRow>
 
-        {isDesktop() && (
           <SettingsRow title={t('settings.accentColor')}>
             <div className="flex w-[212px] items-center gap-2">
               <label
@@ -90,10 +90,10 @@ export function CanvasAppearanceSettings() {
               </UiIconButton>
             </div>
           </SettingsRow>
-        )}
-      </SettingsPageSection>
+        </SettingsPageSection>
+      )}
 
-      <SettingsPageSection title={t('settings.sectionCanvas')}>
+      <SettingsPageSection title={isDesktop() ? t('settings.sectionCanvas') : null}>
         <SettingsRow title={t('settings.edgeRoutingMode')}>
           <UiSelect
             aria-label={t('settings.edgeRoutingMode')}

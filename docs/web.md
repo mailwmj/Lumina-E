@@ -1,6 +1,6 @@
 # 网页画布
 
-在仓库根执行 `npm run build:web`，把 `dist-web/` 的内容挂到 Pic Agent 同源的 `/studio/`。登录、返回工作台与 API 分别使用站点的 `/login`、`/`、`/api`。本地把 `PIC_AGENT_ORIGIN` 设为本地 API 的源地址，再运行 `npm run dev:web`，访问 `http://127.0.0.1:55630/studio/`。只代理 `/api`，联调登录跳转时从 Pic Agent 入口进入。未配置变量时可以用测试服务拦截同源请求。
+在仓库根执行 `npm run build:web`，把 `dist-web/` 的内容挂到 Pic Agent 同源的 `/studio/`。用户从 Pic Agent 的 `/canvas?p=<项目 id>` 进入。Pic Agent 负责登录、导航和明暗，画布固定中文。直接访问 `/studio/` 会转到 `/canvas` 并保留 `p`。本地运行 `npm run dev:web`，在 Pic Agent 里设 `STUDIO_ORIGIN=http://127.0.0.1:55630` 并从它的前端入口联调。同源 iframe 用 `studio:state` 上报项目与未保存状态，接收 `studio:open` 和 `studio:visible`，字段以 Pic Agent 的《画布接入方案》为准。
 
 Vite 的 `web` 模式把应用入口切到 `src/platform/web/Studio.tsx`，把 Tauri 导入切到同目录的适配模块。默认构建沿用桌面入口和原生 IPC。界面分支从 `@/platform/runtime` 导入 `isDesktop()` 和 `supportsCommand(name)`。网页的 `isTauri()` 返回 true，只表示可以经过命令分发。窗口、更新、日志、外部代理等副作用必须限定在桌面入口或用 `isDesktop()` 守住。共享代码不要直接导入网页目录。
 

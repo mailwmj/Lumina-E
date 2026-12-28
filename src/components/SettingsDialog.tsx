@@ -71,6 +71,8 @@ export function SettingsDialog({
 
   if (!shouldRender) return null;
 
+  const categoryTitle = (key: SettingsCategory) => !isDesktop() && key === 'canvasAppearance'
+    ? t('settings.sectionCanvas') : t(`settings.category.${key}`);
   const autoSaves = !isDesktop() || navigation[1].includes(activeCategory);
 
   return (
@@ -86,7 +88,7 @@ export function SettingsDialog({
           aria-label={t('settings.title')}
           aria-modal="true"
           tabIndex={-1}
-          className={`ui-panel relative mx-auto flex h-[min(88vh,680px)] w-full overflow-hidden !rounded-2xl border !shadow-2xl transition-opacity duration-200 ${isVisible ? 'opacity-100' : 'opacity-0'}`}
+          className={`settings-dialog ui-panel relative mx-auto flex h-[min(88vh,680px)] w-full overflow-hidden !rounded-2xl border !shadow-2xl transition-opacity duration-200 ${isVisible ? 'opacity-100' : 'opacity-0'}`}
         >
           <UiTooltip content={t('common.close')}>
             <button
@@ -126,7 +128,7 @@ export function SettingsDialog({
                         }`}
                       >
                         <Icon size={18} strokeWidth={active ? 2.1 : 1.7} />
-                        {t(`settings.category.${category}`)}
+                        {categoryTitle(category)}
                       </button>
                     );
                   })}
@@ -138,7 +140,7 @@ export function SettingsDialog({
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-[var(--ui-border-soft)] pl-8 pr-16">
               <h2 className="text-lg font-semibold tracking-tight text-text-dark">
-                {t(`settings.category.${activeCategory}`)}
+                {categoryTitle(activeCategory)}
               </h2>
               {autoSaves && (
                 <span className="flex items-center gap-1.5 text-xs text-text-muted">
