@@ -7,6 +7,7 @@
     "changed": "Your account or organization has changed. Reload to open the current account’s canvas. Unsaved changes will be lost.",
     "reload": "Reload",
     "retry": "Retry",
+    "catalogFailed": "Could not load the model list.",
     "conflict": "Another tab saved a newer version",
     "choices": "Loading the latest version discards your changes in this tab. Saving a new project keeps both canvases. Results still being generated will stay in the original project.",
     "deleted": "The original project was deleted. You can still save your changes as a new project.",
