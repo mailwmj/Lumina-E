@@ -247,6 +247,11 @@ export class FakeCanvas {
         const parsed = jobSchema.safeParse(await req.json());
         return parsed.success ? this.submit(parsed.data) : fail(422);
       }
+      if (id === 'by-request') {
+        if (method !== 'GET' || assetId || [...query.keys()].some(key => key !== 'kind' && key !== 'projectId')) return fail(404);
+      } else if (assetId || !(method === 'GET' && !part || method === 'POST' && part === 'cancel')) {
+        return fail(404);
+      }
       const job = id === 'by-request'
         ? [...jobs.values()].find(j => j.input.clientRequestId === part && j.input.projectId === query.get('projectId') && j.input.kind === query.get('kind'))
         : jobs.get(id);
