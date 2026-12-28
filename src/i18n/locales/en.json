@@ -1,5 +1,9 @@
 {
   "studio": {
+    "retryStoryboard": "Retry from storyboard",
+    "generating": "Generating",
+    "checking": "Checking result",
+    "requery": "Check required",
     "back": "Back to Pic Agent",
     "unavailable": "Canvas is unavailable for this account.",
     "error": "We could not verify your session. Please try again.",

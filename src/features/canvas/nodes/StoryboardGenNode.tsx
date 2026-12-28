@@ -1696,6 +1696,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         )}
 
         <UiButton
+          id={`storyboard-generate-${id}`}
           onClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
             event.stopPropagation();
             const previewGridOnly =

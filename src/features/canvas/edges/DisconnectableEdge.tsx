@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CancelCircleIcon } from '@hugeicons/core-free-icons';
@@ -89,6 +90,12 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
   const isProcessingEdge = useCanvasStore((state) => {
     const sourceNode = state.nodes.find((node) => node.id === source);
     const targetNode = state.nodes.find((node) => node.id === target);
+
+    if (!isDesktop()) {
+      return [sourceNode, targetNode].some(node =>
+        node?.data.isGenerating === true && node.data.generationRecoveryState !== 'attention_required'
+      );
+    }
 
     if (!sourceNode || !targetNode || targetNode.type !== CANVAS_NODE_TYPES.exportImage) {
       return false;

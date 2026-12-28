@@ -146,9 +146,6 @@ html:root.dark {
   --ui-step-amount: 8%;
   --ui-shadow-panel: 0 10px 28px -8px rgb(0 0 0 / 45%);
   --ui-shadow-toolbar: 0 18px 44px -10px rgb(0 0 0 / 60%), 0 0 0 1px rgb(255 255 255 / 4%);
-  /* The original blue with white text is only 4.02:1. Keep the accent for non-text controls. */
-  --ui-primary: color-mix(in oklab, var(--accent) 90%, black);
-  --ui-primary-hover: color-mix(in oklab, var(--accent) 94%, black);
   --ui-option-selected: color-mix(in oklab, var(--ui-accent-link) 14%, var(--surface));
   --ui-option-hover: color-mix(in oklab, var(--ui-accent-link) 20%, var(--surface));
   --ui-track: #303030;

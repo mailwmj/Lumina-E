@@ -1,0 +1,141 @@
+/* Use solid wires and keep the entire original connection hit area. */
+.react-flow .react-flow__edge-path {
+  stroke: var(--text-muted) !important;
+  stroke-width: 1.5 !important;
+  stroke-dasharray: none !important;
+  opacity: .48;
+}
+.react-flow .react-flow__edge.selected .react-flow__edge-path,
+.react-flow :is(.canvas-processing-edge__flow, .canvas-selected-edge__flow) ~ .react-flow__edge-path {
+  stroke: var(--edge) !important;
+  stroke-width: 2 !important;
+  opacity: 1;
+}
+.react-flow :is(.canvas-processing-edge__flow, .canvas-selected-edge__flow) {
+  display: none;
+  animation: none;
+}
+.react-flow .react-flow__node .react-flow__handle:not(.canvas-handle-candidate, .connectingfrom, .connectingto) {
+  opacity: 1;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.react-flow__handle:not(.canvas-handle-candidate, .connectingfrom, .connectingto)::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  background: var(--surface);
+  border: 2px solid var(--text-muted);
+  border-radius: 50%;
+}
+.react-flow__node:is(.selected, :has(.generation-field)) .react-flow__handle::after,
+.react-flow__node .react-flow__handle:hover::after {
+  inset: 3px;
+  background: var(--accent);
+  border-color: var(--surface);
+}
+
+.react-flow__node :is(.media-result, .generation-composer, .storyboard-result) {
+  --node-radius: var(--ui-radius-panel);
+  --node-selected-shadow: 0 0 0 1px var(--accent);
+  background-color: var(--ui-surface-panel);
+  border-radius: var(--node-radius);
+}
+.react-flow__node:not(.selected) :is(.media-result, .generation-composer, .storyboard-result) {
+  box-shadow: var(--ui-shadow-panel);
+}
+.media-result :is(img, video) { object-fit: cover; }
+.media-result > button.absolute {
+  color: white;
+  background-color: rgb(0 0 0 / .75);
+  border-radius: var(--ui-radius-small);
+}
+.media-result .top-full :is(.font-mono, .text-xs span) {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.generation-field {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background-color: var(--ui-surface-muted);
+  background-image: radial-gradient(circle, rgb(var(--accent-rgb) / .28) 1px, transparent 1.5px);
+  background-size: 10px 10px;
+}
+.generation-field::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, var(--accent) 1.25px, transparent 1.6px) 0 0 / 10px 10px;
+  mask-image: linear-gradient(120deg, transparent 15%, black, transparent 85%);
+  opacity: .65;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .generation-field::before { animation: generation-dots 1.6s ease-in-out infinite alternate; }
+  .canvas-interacting .generation-field::before { animation-play-state: paused; }
+}
+@keyframes generation-dots { from { opacity: .1; } }
+.generation-field > div {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--text);
+  background: var(--ui-surface-panel);
+  border-radius: var(--ui-radius-control);
+  box-shadow: var(--ui-shadow-panel);
+}
+.generation-field [role=timer] { color: var(--ui-accent-ink); }
+.media-result .generation-message {
+  padding: 10px;
+  background: var(--ui-surface-panel);
+}
+.generation-message > span:first-of-type { font-size: var(--ui-font-size); }
+.generation-message.text-warning { color: var(--text); }
+.generation-message > span + span,
+.generation-message > div > span.break-words {
+  color: var(--ui-secondary-text);
+  font-size: 13px;
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+.generation-message > div > span.break-words { padding-inline: 24px; }
+.generation-message button:focus-visible { opacity: 1; }
+.generation-message .nodrag { flex-shrink: 0; }
+.generation-message :is(.ui-button, .generation-retry) {
+  height: var(--ui-height-small);
+  padding: 0 9px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--text) !important;
+  background: var(--ui-surface-muted) !important;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--ui-radius-control);
+}
+.generation-message :is(.ui-button, .generation-retry):enabled:hover {
+  background: var(--ui-option-hover) !important;
+}
+.generation-message > .nodrag.flex {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+.generation-message > [role=alert] { color: var(--text); }
+.react-flow__node:not(.selected) .storyboard-result :is(.storyboard-actions, [data-frame-index] button) {
+  display: none;
+}
+.storyboard-result [data-frame-index] button:focus-visible { opacity: 1; }
+.storyboard-result textarea { font-size: 12px; }
+.storyboard-result textarea::placeholder { color: var(--text-muted); }
+.storyboard-result [data-storyboard-scroll] { border-radius: var(--ui-radius-control); }
+.storyboard-actions, .storyboard-actions > div { gap: 4px; }
+.storyboard-actions .truncate { display: none; }
+.storyboard-actions button {
+  height: var(--ui-height-small) !important;
+  border-radius: var(--ui-radius-control) !important;
+  white-space: nowrap;
+  font-size: 12px !important;
+}
