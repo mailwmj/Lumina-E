@@ -1,13 +1,14 @@
 import { isDesktop } from '@/platform/runtime';
 import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Position,
+  useStoreApi,
   useUpdateNodeInternals,
   type NodeProps,
 } from '@xyflow/react';
-import { AlertTriangle, Copy, Video, Check, ChevronDown, ChevronUp, RefreshCw, X } from '@/components/ui/icons';
+import { AlertTriangle, Copy, Play, Video, Check, ChevronDown, ChevronUp, RefreshCw, X } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -94,6 +95,8 @@ function RegenerateVideo({ id, data, retry }: Pick<VideoResultNodeProps, 'id' | 
 
 export const VideoResultNode = memo(({ id, data, selected, width, height }: VideoResultNodeProps) => {
   const { t } = useTranslation();
+  const flow = useStoreApi();
+  const videoRef = useRef<HTMLVideoElement>(null);
   const updateNodeInternals = useUpdateNodeInternals();
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
   const updateNodeDataWithoutHistory = useCanvasStore(
@@ -267,12 +270,33 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
         style={{ height: '100%' }}
       >
         {data.videoUrl ? (
-          <video
-            src={resolveVideoDisplayUrl(data.videoUrl)}
-            controls={isDesktop() || selected}
-            className="nodrag h-full w-full object-contain"
-            playsInline
-          />
+          <>
+            <video
+              ref={videoRef}
+              src={resolveVideoDisplayUrl(data.videoUrl)}
+              controls={isDesktop() || selected}
+              className="nodrag h-full w-full object-contain"
+              playsInline
+            />
+            {!isDesktop() && !selected && (
+              <button
+                type="button"
+                className="video-play nodrag nopan"
+                aria-label={t('studio.playVideo')}
+                onKeyDown={event => event.stopPropagation()}
+                onClick={event => {
+                  event.stopPropagation();
+                  flow.getState().addSelectedNodes([id]);
+                  void videoRef.current!.play().catch(error => {
+                    logger.error('Failed to play video', error);
+                    void showErrorDialog(t('studio.playbackFailed'), t('common.error'));
+                  });
+                }}
+              >
+                <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />
+              </button>
+            )}
+          </>
         ) : hasGenerationError ? (
           <div className="generation-message flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-danger">
             <AlertTriangle className="h-7 w-7 opacity-90" />

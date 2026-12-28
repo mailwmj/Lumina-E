@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { ReactFlowProvider } from '@xyflow/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ReactFlowProvider, useStore } from '@xyflow/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { useCanvasStore } from '@/stores/canvasStore';
@@ -13,6 +13,7 @@ import { resolveSeedanceVideoGraphInputs } from '../application/seedanceVideoGra
 import { videoResultData } from '../application/videoGenerationRun';
 import { createVideoOutputNode } from '../application/videoOutput';
 import { VideoGenNode } from './VideoGenNode';
+import { VideoResultNode } from './VideoResultNode';
 
 const model: VideoModel = {
   public_model_id: 'studio-video', display_name: '专业视频', capability: 'video', sort_order: 1,
@@ -57,6 +58,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   container.remove();
   useManagedCatalogStore.getState().clear();
   canvas().setCanvasData([], []);
@@ -64,6 +67,27 @@ afterEach(async () => {
 });
 
 describe('managed video canvas', () => {
+  it('selects and plays a web video result with one click', async () => {
+    vi.stubEnv('MODE', 'web');
+    const result = { id: 'clip', position: origin, data: { videoUrl: 'blob:clip', aspectRatio: '16:9', model: model.public_model_id } };
+    function Clip() {
+      const selected = useStore(state => state.nodes[0].selected);
+      return <VideoResultNode id={result.id} data={result.data} type={types.exportVideo}
+        selected={!!selected} dragging={false} draggable selectable deletable isConnectable
+        zIndex={0} positionAbsoluteX={0} positionAbsoluteY={0} />;
+    }
+    await act(async () => root.render(<ReactFlowProvider defaultNodes={[result]}><Clip /></ReactFlowProvider>));
+    const video = container.querySelector('video')!;
+    const play = vi.spyOn(video, 'play').mockResolvedValue();
+    expect(video.controls).toBe(false);
+    const marker = container.querySelector<HTMLButtonElement>('button[aria-label="播放视频"]');
+    expect(marker).toBeTruthy();
+    await act(async () => marker!.click());
+    expect(play).toHaveBeenCalledOnce();
+    expect(video.controls).toBe(true);
+    expect(marker!.isConnected).toBe(false);
+  });
+
   it('hides reference limits and unavailable pricing while editing a valid prompt', async () => {
     canvas().updateNodeData(source, { model: model.public_model_id, resolution: '720p', prompt: '风吹过树林' });
     await act(async () => root.render(<Harness />));

@@ -1,5 +1,7 @@
 {
   "studio": {
+    "playVideo": "Play video",
+    "playbackFailed": "Unable to play this video.",
     "upstreamFailed": "The generation service could not complete this request.",
     "retryStoryboard": "Retry from storyboard",
     "generating": "Generating",
