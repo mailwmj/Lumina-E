@@ -1,3 +1,4 @@
+import { trackCanvasImport } from './canvasPersistFlush';
 import { importVideoReference } from '@/commands/media';
 import type { TFunction } from 'i18next';
 import {
@@ -181,9 +182,7 @@ export async function prepareCanvasMediaImportBatch(
     }
   };
 
-  if (workerCount > 0) {
-    await Promise.all(Array.from({ length: workerCount }, worker));
-  }
+  await trackCanvasImport(Promise.all(Array.from({ length: workerCount }, worker)));
 
   const items: PreparedCanvasMediaImport[] = [];
   const failures: CanvasMediaImportFailure[] = [];

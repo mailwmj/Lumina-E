@@ -294,3 +294,32 @@ it('flushes the canvas timer on hide and pauses a lost response before another w
   expect(a.state().persistError?.conflict).toBe(true);
   expect(JSON.parse((await detail(id)).nodesJson)[0].id).toBe('other');
 });
+
+it('prevents reopening a project during deletion, and a failed delete leaves it available', async () => {
+  const { a, id } = await create();
+  await a.state().closeProject();
+  const gate = api.hold('DELETE ' + path(id), { status: 503 });
+  const deleting = a.state().deleteProject(id);
+  await gate.started;
+  await a.state().openProject(id);
+  expect(a.state().currentProjectId).toBeNull();
+  gate.release();
+  await deleting;
+  expect(a.state().projectActionError).toBe(true);
+  await a.state().openProject(id);
+  expect(a.state().currentProjectId).toBe(id);
+});
+
+it('does not let a delayed list rename issue a full snapshot against an open editor', async () => {
+  const { a, id } = await create();
+  await a.state().closeProject();
+  const gate = api.hold('PATCH ' + path(id));
+  const rename = a.state().renameProject(id, 'Renamed');
+  await gate.started;
+  await a.state().openProject(id);
+  gate.release();
+  await rename;
+  await a.flushAllPendingPersists();
+  expect(puts()).toHaveLength(1);
+  expect(a.state().currentProject!.name).toBe('Renamed');
+});

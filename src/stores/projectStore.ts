@@ -4,13 +4,15 @@ import { logger } from '@/lib/logger';
 import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
 import type { Viewport } from '@xyflow/react';
-import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
+import { isDesktop } from '@/platform/runtime';
+import { flushCanvasPersist, hasPendingImports } from '@/features/canvas/application/canvasPersistFlush';
+import { DEFAULT_VIEWPORT, createEmptyHistory, fromProjectRecord, toProjectRecord, toProjectSummary } from './projectCodec';
+export { sanitizeProjectNodesForPersistence } from './projectCodec';
 import {
   useCanvasStore,
   type CanvasEdge,
   type CanvasHistoryState,
   type CanvasNode,
-  type CanvasNodeData,
 } from './canvasStore';
 import {
   deleteProjectRecord,
@@ -20,33 +22,14 @@ import {
   createProjectDirs,
   updateProjectViewportRecord,
   upsertProjectRecord,
-  type ProjectRecord,
-  type ProjectSummaryRecord,
 } from '@/commands/projectState';
 
-const DEFAULT_VIEWPORT: Viewport = {
-  x: 0,
-  y: 0,
-  zoom: 1,
-};
-
-function createEmptyHistory(): CanvasHistoryState {
-  return {
-    past: [],
-    future: [],
-  };
-}
-
-const IMAGE_REF_PREFIX = '__img_ref__:';
 let openProjectRequestSeq = 0;
 const UPSERT_DEBOUNCE_MS = 260;
 const VIEWPORT_UPSERT_DEBOUNCE_MS = 280;
 const VIEWPORT_EPSILON = 0.001;
 const IDLE_PERSIST_TIMEOUT_MS = 1200;
 const FALLBACK_IDLE_DELAY_MS = 64;
-const MAX_PERSISTED_HISTORY_STEPS = 12;
-const MAX_HISTORY_RESTORE_JSON_CHARS = 1_500_000;
-
 const queuedProjectUpserts = new Map<string, Project>();
 const projectUpsertTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const projectUpsertsInFlight = new Set<string>();
@@ -81,318 +64,6 @@ export interface Project extends ProjectSummary {
   edges: CanvasEdge[];
   viewport: Viewport;
   history: CanvasHistoryState;
-}
-
-type PersistedProject = Project & {
-  imagePool?: string[];
-};
-
-function encodeImageReference(
-  imageUrl: string | null | undefined,
-  imagePool: string[],
-  imageIndexMap: Map<string, number>
-): string | null | undefined {
-  if (typeof imageUrl !== 'string' || imageUrl.length === 0) {
-    return imageUrl;
-  }
-
-  const existingIndex = imageIndexMap.get(imageUrl);
-  if (typeof existingIndex === 'number') {
-    return `${IMAGE_REF_PREFIX}${existingIndex}`;
-  }
-
-  const nextIndex = imagePool.length;
-  imagePool.push(imageUrl);
-  imageIndexMap.set(imageUrl, nextIndex);
-  return `${IMAGE_REF_PREFIX}${nextIndex}`;
-}
-
-function decodeImageReference(
-  imageUrl: string | null | undefined,
-  imagePool: string[] | undefined
-): string | null | undefined {
-  if (typeof imageUrl !== 'string' || !imagePool || !imageUrl.startsWith(IMAGE_REF_PREFIX)) {
-    return imageUrl;
-  }
-
-  const index = Number.parseInt(imageUrl.slice(IMAGE_REF_PREFIX.length), 10);
-  if (!Number.isFinite(index) || index < 0) {
-    return imageUrl;
-  }
-
-  return imagePool[index] ?? null;
-}
-
-function mapNodeImageReferences(
-  nodes: CanvasNode[],
-  mapImageUrl: (imageUrl: string | null | undefined) => string | null | undefined
-): CanvasNode[] {
-  const imageFields = ['imageUrl', 'previewImageUrl', 'referenceImageUrl', 'imagePreviewBlockedFor'];
-  function mapFields(data: Record<string, unknown>) {
-    const mapped = { ...data };
-    for (const field of imageFields) {
-      if (field in data) mapped[field] = mapImageUrl(data[field] as string | null | undefined) ?? null;
-    }
-    return mapped;
-  }
-
-  return nodes.map(node => {
-    const data = mapFields(node.data);
-    if (Array.isArray(data.frames)) {
-      data.frames = data.frames.map(frame =>
-        frame && typeof frame === 'object' ? mapFields(frame) : frame
-      );
-    }
-    return { ...node, data: data as CanvasNodeData };
-  });
-}
-
-function mapHistoryImageReferences(
-  history: CanvasHistoryState,
-  mapImageUrl: (imageUrl: string | null | undefined) => string | null | undefined
-): CanvasHistoryState {
-  return {
-    past: history.past.map((snapshot) => ({
-      ...snapshot,
-      nodes: mapNodeImageReferences(snapshot.nodes, mapImageUrl),
-    })),
-    future: history.future.map((snapshot) => ({
-      ...snapshot,
-      nodes: mapNodeImageReferences(snapshot.nodes, mapImageUrl),
-    })),
-  };
-}
-
-export function sanitizeProjectNodesForPersistence(nodes: CanvasNode[]): CanvasNode[] {
-  return nodes.map((node) => {
-    if (node.type !== CANVAS_NODE_TYPES.textGeneration) {
-      return node;
-    }
-    const data = { ...node.data } as Record<string, unknown>;
-    delete data.isGenerating;
-    delete data.generationError;
-    delete data.generationErrorDetails;
-    return { ...node, data: data as CanvasNodeData };
-  });
-}
-
-function sanitizeProjectHistoryForPersistence(history: CanvasHistoryState): CanvasHistoryState {
-  return {
-    past: history.past.map((snapshot) => ({
-      ...snapshot,
-      nodes: sanitizeProjectNodesForPersistence(snapshot.nodes),
-    })),
-    future: history.future.map((snapshot) => ({
-      ...snapshot,
-      nodes: sanitizeProjectNodesForPersistence(snapshot.nodes),
-    })),
-  };
-}
-
-function trimHistoryForPersistence(history: CanvasHistoryState): CanvasHistoryState {
-  return {
-    past: history.past.slice(-MAX_PERSISTED_HISTORY_STEPS),
-    future: history.future.slice(-MAX_PERSISTED_HISTORY_STEPS),
-  };
-}
-
-interface EncodedHistory {
-  source: CanvasHistoryState;
-  pastJson: string;
-  futureJson: string;
-  imagePool: string[];
-  imageIndexMap: Map<string, number>;
-}
-
-// Typing and generation progress change nodes without pushing a history step,
-// so reuse the encoded history instead of re-serializing every snapshot.
-let encodedHistoryCache: EncodedHistory | null = null;
-
-function encodeHistoryForPersistence(history: CanvasHistoryState): EncodedHistory {
-  if (encodedHistoryCache?.source === history) {
-    return encodedHistoryCache;
-  }
-
-  const imagePool: string[] = [];
-  const imageIndexMap = new Map<string, number>();
-  // Trim before encoding so discarded snapshots do not retain images in the pool.
-  const encodedHistory = mapHistoryImageReferences(
-    sanitizeProjectHistoryForPersistence(trimHistoryForPersistence(history)),
-    (imageUrl) => encodeImageReference(imageUrl, imagePool, imageIndexMap)
-  );
-  encodedHistoryCache = {
-    source: history,
-    pastJson: JSON.stringify(encodedHistory.past),
-    futureJson: JSON.stringify(encodedHistory.future),
-    imagePool,
-    imageIndexMap,
-  };
-  return encodedHistoryCache;
-}
-
-function decodeProject(project: PersistedProject): Project {
-  const decode = (imageUrl: string | null | undefined) =>
-    decodeImageReference(imageUrl, project.imagePool);
-
-  return {
-    ...project,
-    nodes: mapNodeImageReferences(project.nodes, decode),
-    history: mapHistoryImageReferences(project.history, decode),
-  };
-}
-
-function safeParseJson<T>(value: string, fallback: T): T {
-  try {
-    return JSON.parse(value) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function extractImagePoolFromHistoryJson(historyJson: string): string[] {
-  const imagePoolKey = '"imagePool"';
-  const keyIndex = historyJson.indexOf(imagePoolKey);
-  if (keyIndex < 0) {
-    return [];
-  }
-
-  const arrayStart = historyJson.indexOf('[', keyIndex + imagePoolKey.length);
-  if (arrayStart < 0) {
-    return [];
-  }
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  let arrayEnd = -1;
-
-  for (let index = arrayStart; index < historyJson.length; index += 1) {
-    const char = historyJson[index];
-
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (char === '\\') {
-        escaped = true;
-      } else if (char === '"') {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (char === '"') {
-      inString = true;
-      continue;
-    }
-
-    if (char === '[') {
-      depth += 1;
-      continue;
-    }
-
-    if (char === ']') {
-      depth -= 1;
-      if (depth === 0) {
-        arrayEnd = index;
-        break;
-      }
-    }
-  }
-
-  if (arrayEnd < 0) {
-    return [];
-  }
-
-  const rawArrayJson = historyJson.slice(arrayStart, arrayEnd + 1);
-  const parsed = safeParseJson<unknown>(rawArrayJson, []);
-  if (!Array.isArray(parsed)) {
-    return [];
-  }
-
-  return parsed.filter((item): item is string => typeof item === 'string');
-}
-
-function toProjectSummary(record: ProjectSummaryRecord): ProjectSummary {
-  return {
-    id: record.id,
-    name: record.name,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-    nodeCount: record.nodeCount,
-    thumbnailUrl: record.thumbnailUrl ?? null,
-  };
-}
-
-function toProjectRecord(project: Project): ProjectRecord {
-  const thumbnailUrl = selectProjectThumbnail(project.nodes);
-  const encodedHistory = encodeHistoryForPersistence(project.history);
-  const imagePool = [...encodedHistory.imagePool];
-  const imageIndexMap = new Map(encodedHistory.imageIndexMap);
-  const persistedNodes = mapNodeImageReferences(
-    sanitizeProjectNodesForPersistence(project.nodes),
-    (imageUrl) => encodeImageReference(imageUrl, imagePool, imageIndexMap)
-  );
-
-  return {
-    id: project.id,
-    name: project.name,
-    createdAt: project.createdAt,
-    updatedAt: project.updatedAt,
-    nodeCount: project.nodeCount,
-    thumbnailUrl,
-    nodesJson: JSON.stringify(persistedNodes),
-    edgesJson: JSON.stringify(project.edges),
-    viewportJson: JSON.stringify(project.viewport),
-    historyJson: `{"past":${encodedHistory.pastJson},"future":${encodedHistory.futureJson},"imagePool":${JSON.stringify(imagePool)}}`,
-  };
-}
-
-function fromProjectRecord(record: ProjectRecord): Project {
-  const parsedNodes = safeParseJson<CanvasNode[]>(record.nodesJson, []);
-  const parsedEdges = safeParseJson<CanvasEdge[]>(record.edgesJson, []);
-  const parsedViewport = safeParseJson<Viewport>(record.viewportJson, DEFAULT_VIEWPORT);
-  const shouldRestoreHistory = record.historyJson.length <= MAX_HISTORY_RESTORE_JSON_CHARS;
-  const extractedImagePool = extractImagePoolFromHistoryJson(record.historyJson);
-  const parsedHistoryPayload = shouldRestoreHistory
-    ? safeParseJson<{
-        past?: CanvasHistoryState['past'];
-        future?: CanvasHistoryState['future'];
-        imagePool?: string[];
-      }>(record.historyJson, {})
-    : {};
-
-  if (!shouldRestoreHistory) {
-    logger.warn(
-      `Skip restoring oversized history payload (${record.historyJson.length} chars) for project ${record.id}`
-    );
-  }
-
-  const parsedHistory = {
-    past: parsedHistoryPayload.past ?? [],
-    future: parsedHistoryPayload.future ?? [],
-  };
-
-  const persistedProject: PersistedProject = {
-    id: record.id,
-    name: record.name,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-    nodeCount: record.nodeCount,
-    thumbnailUrl: record.thumbnailUrl ?? null,
-    nodes: parsedNodes,
-    edges: parsedEdges,
-    viewport: parsedViewport ?? DEFAULT_VIEWPORT,
-    history: parsedHistory,
-    imagePool: parsedHistoryPayload.imagePool ?? extractedImagePool,
-  };
-
-  const decodedProject = decodeProject(persistedProject);
-  return {
-    ...decodedProject,
-    nodeCount: parsedNodes.length,
-    viewport: decodedProject.viewport ?? DEFAULT_VIEWPORT,
-    history: decodedProject.history ?? createEmptyHistory(),
-  };
 }
 
 interface PersistProjectOptions {
@@ -453,13 +124,33 @@ function clearQueuedViewportUpsert(projectId: string): void {
   queuedViewportUpserts.delete(projectId);
 }
 
+function paused(id: string) {
+  return !isDesktop() && useProjectStore.getState().persistError?.projectId === id;
+}
+
+function pausePersistence(projectId: string, error: unknown) {
+  const cause = error as { status?: number; retryable?: boolean };
+  useProjectStore.setState({
+    persistError: {
+      projectId, message: String(error), conflict: cause.status === 409 || cause.status === 404,
+      retryable: cause.retryable, status: cause.status,
+    },
+  });
+}
+
+export function hasPendingPersists() {
+  return queuedProjectUpserts.size > 0 || queuedViewportUpserts.size > 0
+    || projectUpsertsInFlight.size > 0 || viewportUpsertsInFlight.size > 0;
+}
+
 interface FlushProjectUpsertOptions {
   bypassIdle?: boolean;
 }
 
 function flushProjectUpsert(projectId: string, options?: FlushProjectUpsertOptions): void {
   if (
-    deletingProjectIds.has(projectId)
+    paused(projectId)
+    || deletingProjectIds.has(projectId)
     || projectUpsertsInFlight.has(projectId)
     || viewportUpsertsInFlight.has(projectId)
   ) {
@@ -502,6 +193,11 @@ function flushProjectUpsert(projectId: string, options?: FlushProjectUpsertOptio
       }
     } catch (error) {
       persistenceFailureCount += 1;
+      if (!isDesktop()) {
+        if (!queuedProjectUpserts.has(projectId)) queuedProjectUpserts.set(projectId, project);
+        pausePersistence(projectId, error);
+        return;
+      }
       logger.error('Failed to persist project record', error);
       if (useProjectStore.getState().currentProjectId === projectId) {
         useProjectStore.setState({
@@ -565,7 +261,8 @@ function flushViewportUpsert(projectId: string): void {
   // Full snapshots include a viewport. Serialize both channels per project,
   // including snapshots waiting for idle time, so older writes cannot win.
   if (
-    deletingProjectIds.has(projectId)
+    paused(projectId)
+    || deletingProjectIds.has(projectId)
     || viewportUpsertsInFlight.has(projectId)
     || projectUpsertsInFlight.has(projectId)
     || queuedProjectUpserts.has(projectId)
@@ -584,6 +281,13 @@ function flushViewportUpsert(projectId: string): void {
   const persistPromise = updateProjectViewportRecord(projectId, viewportJson)
     .catch((error) => {
       persistenceFailureCount += 1;
+      if (!isDesktop()) {
+        if (!queuedProjectUpserts.has(projectId) && !queuedViewportUpserts.has(projectId)) {
+          queuedViewportUpserts.set(projectId, viewportJson);
+        }
+        pausePersistence(projectId, error);
+        return;
+      }
       logger.error('Failed to persist project viewport', error);
     })
     .finally(() => {
@@ -608,6 +312,7 @@ async function flushPendingWrites(): Promise<boolean> {
   const deadline = Date.now() + CLOSE_PERSIST_TIMEOUT_MS;
 
   while (true) {
+    if (!isDesktop() && useProjectStore.getState().persistError) return false;
     const projectIds = new Set([
       ...queuedProjectUpserts.keys(),
       ...queuedViewportUpserts.keys(),
@@ -641,6 +346,12 @@ async function flushPendingWrites(): Promise<boolean> {
     const hasQueuedWrites = queuedProjectUpserts.size > 0 || queuedViewportUpserts.size > 0;
     if (pendingPromises.length === 0 && !hasQueuedWrites) {
       return persistenceFailureCount === failureCountAtStart;
+    }
+
+    // Web requests already have a size-dependent deadline.
+    if (!isDesktop()) {
+      await Promise.all(pendingPromises);
+      continue;
     }
 
     const remainingMs = deadline - Date.now();
@@ -742,19 +453,27 @@ interface ProjectState {
   projects: ProjectSummary[];
   currentProjectId: string | null;
   currentProject: Project | null;
-  persistError: { projectId: string; message: string } | null;
+  persistError: {
+    projectId: string;
+    message: string;
+    conflict?: boolean;
+    retryable?: boolean;
+    status?: number;
+  } | null;
+  projectActionError: boolean;
+  canvasVersion: number;
   retryCurrentProjectPersist: () => void;
   isHydrated: boolean;
   isOpeningProject: boolean;
 
   hydrate: () => Promise<void>;
   createProject: (name: string) => string;
-  deleteProject: (id: string) => void;
-  renameProject: (id: string, name: string) => void;
+  deleteProject: (id: string) => Promise<void>;
+  renameProject: (id: string, name: string) => Promise<void>;
   safeMode: boolean;
-  openProject: (id: string, mode?: 'safe') => void;
+  openProject: (id: string, mode?: 'safe') => Promise<void>;
   enterRecoveredProject: (id: string, nodes: CanvasNode[]) => void;
-  closeProject: () => void;
+  closeProject: () => Promise<void>;
   getCurrentProject: () => Project | null;
   saveCurrentProject: (
     nodes: CanvasNode[],
@@ -768,6 +487,8 @@ interface ProjectState {
 
 export const useProjectStore = create<ProjectState>((set, get) => ({
   projects: [],
+  projectActionError: false,
+  canvasVersion: 0,
   safeMode: false,
   persistError: null,
   currentProjectId: null,
@@ -788,8 +509,13 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         currentProjectId: null,
         currentProject: null,
         isHydrated: true,
+        projectActionError: false,
       });
     } catch (error) {
+      if (!isDesktop()) {
+        set({ projectActionError: true });
+        return;
+      }
       logger.error('Failed to hydrate project summaries from SQLite', error);
       set({
         projects: [],
@@ -801,6 +527,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   },
 
   createProject: (name) => {
+    if (!isDesktop() && get().currentProjectId) throw new Error('Close the current project first');
     openProjectRequestSeq += 1;
     const id = uuidv4();
     const now = Date.now();
@@ -831,7 +558,19 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     return id;
   },
 
-  deleteProject: (id) => {
+  deleteProject: async (id) => {
+    if (!isDesktop()) {
+      if (get().currentProjectId === id || deletingProjectIds.has(id)) return;
+      deletingProjectIds.add(id);
+      try {
+        await deleteProjectRecord(id);
+      } catch {
+        set({ projectActionError: true });
+        return;
+      } finally {
+        deletingProjectIds.delete(id);
+      }
+    }
     openProjectRequestSeq += 1;
     set((state) => ({
       projects: state.projects.filter((project) => project.id !== id),
@@ -842,11 +581,20 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       isOpeningProject: false,
     }));
 
-    persistProjectDelete(id);
+    if (isDesktop()) persistProjectDelete(id);
   },
 
-  renameProject: (id, name) => {
+  renameProject: async (id, name) => {
     const now = Date.now();
+    const listRename = !isDesktop() && get().currentProjectId !== id;
+    if (listRename) {
+      try {
+        await renameProjectRecord(id, name, now);
+      } catch {
+        set({ projectActionError: true });
+        return;
+      }
+    }
 
     set((state) => {
       const projects = state.projects.map((summary) =>
@@ -872,6 +620,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       };
     });
 
+    if (listRename) return;
     const nextCurrentProject = get().currentProject?.id === id ? get().currentProject : null;
     if (nextCurrentProject) {
       persistProject(nextCurrentProject, { immediate: true });
@@ -883,47 +632,50 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     });
   },
 
-  openProject: (id, mode) => {
+  openProject: async (id, mode) => {
+    if (!isDesktop() && deletingProjectIds.has(id)) return;
+    if (!isDesktop() && get().currentProjectId) {
+      await get().closeProject();
+      if (get().currentProjectId) return;
+    }
     recordRuntimeAction(mode === 'safe' ? 'safe-open' : 'project-open');
     const reqSeq = ++openProjectRequestSeq;
     useCanvasStore.getState().closeImageViewer();
     set({ isOpeningProject: true });
 
-    void (async () => {
-      try {
-        const record = await getProjectRecord(id);
-        if (reqSeq !== openProjectRequestSeq) {
-          return;
-        }
-        if (!record) {
-          set({ isOpeningProject: false });
-          return;
-        }
-
-        const project = fromProjectRecord(record);
-        set((state) => ({
-          persistError: null,
-          currentProjectId: id,
-          safeMode: mode === 'safe',
-          currentProject: project,
-          isOpeningProject: false,
-          projects: updateProjectSummary(state.projects, {
-            id: project.id,
-            name: project.name,
-            createdAt: project.createdAt,
-            updatedAt: project.updatedAt,
-            nodeCount: project.nodeCount,
-            thumbnailUrl: project.thumbnailUrl ?? null,
-          }),
-        }));
-      } catch (error) {
-        if (reqSeq !== openProjectRequestSeq) {
-          return;
-        }
-        logger.error('Failed to open project', error);
-        set({ isOpeningProject: false });
+    try {
+      const record = await getProjectRecord(id);
+      if (reqSeq !== openProjectRequestSeq) {
+        return;
       }
-    })();
+      if (!record || (!isDesktop() && deletingProjectIds.has(id))) {
+        set({ isOpeningProject: false });
+        return;
+      }
+
+      const project = fromProjectRecord(record);
+      set((state) => ({
+        persistError: null,
+        currentProjectId: id,
+        safeMode: mode === 'safe',
+        currentProject: project,
+        isOpeningProject: false,
+        projects: updateProjectSummary(state.projects, {
+          id: project.id,
+          name: project.name,
+          createdAt: project.createdAt,
+          updatedAt: project.updatedAt,
+          nodeCount: project.nodeCount,
+          thumbnailUrl: project.thumbnailUrl ?? null,
+        }),
+      }));
+    } catch (error) {
+      if (reqSeq !== openProjectRequestSeq) {
+        return;
+      }
+      logger.error('Failed to open project', error);
+      set({ isOpeningProject: false });
+    }
   },
 
   enterRecoveredProject: (id, nodes) => {
@@ -935,7 +687,16 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     set({ currentProject: { ...currentProject, nodes }, safeMode: false });
   },
 
-  closeProject: () => {
+  closeProject: async () => {
+    if (!isDesktop()) {
+      const seq = ++openProjectRequestSeq;
+      do {
+        flushCanvasPersist();
+        if (hasPendingImports() || !await flushAllPendingPersists()) return;
+        if (seq !== openProjectRequestSeq || hasPendingImports()) return;
+        flushCanvasPersist();
+      } while (hasPendingPersists());
+    }
     recordRuntimeAction('project-close');
     openProjectRequestSeq += 1;
     useCanvasStore.getState().closeImageViewer();
@@ -943,7 +704,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     let persistedSummary: ProjectSummary | null = null;
 
     // The recovery screen never mounts the canvas. Its store can still belong to a different project.
-    if (!get().safeMode && currentProjectId && currentProject && currentProject.id === currentProjectId) {
+    if (isDesktop() && !get().safeMode && currentProjectId && currentProject && currentProject.id === currentProjectId) {
       const canvasState = useCanvasStore.getState();
       const nextProject: Project = {
         ...currentProject,
@@ -1039,6 +800,14 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   },
 
   retryCurrentProjectPersist: () => {
+    if (!isDesktop()) {
+      const failure = get().persistError;
+      if (!failure || failure.conflict) return;
+      flushCanvasPersist();
+      set({ persistError: null });
+      void flushAllPendingPersists();
+      return;
+    }
     const project = get().getCurrentProject();
     if (!project) return;
     const canvas = useCanvasStore.getState();
@@ -1086,6 +855,23 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     if (!currentProjectId) {
       return;
     }
-    clearQueuedViewportUpsert(currentProjectId);
+    if (isDesktop()) clearQueuedViewportUpsert(currentProjectId);
   },
 }));
+
+// A conflict only becomes actionable once the serialized write has settled.
+// The mounted canvas is replaced even when the project id stays the same.
+export function replaceConflictedProject(project: Project) {
+  const state = useProjectStore.getState();
+  const id = state.currentProjectId!;
+  ++openProjectRequestSeq;
+  clearQueuedProjectUpsert(id);
+  clearQueuedViewportUpsert(id);
+  const summary = toProjectSummary(project);
+  useProjectStore.setState({
+    persistError: null, currentProjectId: project.id, currentProject: project,
+    canvasVersion: state.canvasVersion + 1,
+    projects: id === project.id ? updateProjectSummary(state.projects, summary) : [summary, ...state.projects],
+  });
+  if (id !== project.id) persistProject(project, { immediate: true });
+}

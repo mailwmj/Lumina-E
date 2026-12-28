@@ -1,3 +1,4 @@
+import { trackCanvasImport } from '../application/canvasPersistFlush';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
   memo,
@@ -137,11 +138,11 @@ export const UploadNode = memo(({ id, data, selected, width, height }: UploadNod
       uploadPerfRef.current = null;
       try {
         const projectId = getCurrentProject()?.id;
-        const prepared = await prepareNodeImageFromFile(
+        const prepared = await trackCanvasImport(prepareNodeImageFromFile(
           file,
           CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
           projectId
-        );
+        ));
         if (uploadSequenceRef.current !== sequence) return;
         uploadPerfRef.current = { sequence, name: file.name, size: file.size, startedAt: started, stableLoaded: false };
         const nextData: Partial<UploadImageNodeData> = {
