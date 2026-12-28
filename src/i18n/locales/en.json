@@ -1,5 +1,6 @@
 {
   "studio": {
+    "upstreamFailed": "The generation service could not complete this request.",
     "retryStoryboard": "Retry from storyboard",
     "generating": "Generating",
     "checking": "Checking result",

@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { isDesktop } from '@/platform/runtime';
 import { createPortal } from 'react-dom';
 import { Check, SlidersHorizontal, Zap } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
@@ -269,6 +270,12 @@ export const ModelParamsControls = memo(({
   const hasOtherParamsPanel = showWebSearchToggle || inlineExtraParamSchema.length > 0;
   const transparency = selectedModel.supportsTransparentBackground ? transparentBackgroundControl : undefined;
 
+  useEffect(() => {
+    if (isDesktop() || !openPanel || !renderPanel) return;
+    const panel = { model: modelPanelRef, params: paramsPanelRef, otherParams: otherParamsPanelRef }[openPanel].current;
+    panel?.querySelector('button')?.focus({ preventScroll: true });
+  }, [openPanel, renderPanel]);
+
   const togglePanel = (panel: PanelKind) => {
     if (openPanel === panel) {
       setOpenPanel(null);
@@ -297,6 +304,10 @@ export const ModelParamsControls = memo(({
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (!isDesktop()) {
+          const trigger = { model: modelTriggerRef, params: paramsTriggerRef, otherParams: otherParamsTriggerRef }[openPanel];
+          trigger.current?.querySelector('button')?.focus({ preventScroll: true });
+        }
         setOpenPanel(null);
       }
     };
@@ -360,10 +371,12 @@ export const ModelParamsControls = memo(({
   };
 
   return (
-    <div ref={containerRef} className="nodrag nowheel flex items-center gap-1">
+    <div ref={containerRef} className="model-params nodrag nowheel flex items-center gap-1">
       <div ref={modelTriggerRef} className="relative flex">
         <UiChipButton
           active={openPanel === 'model'}
+          title={isDesktop() ? undefined : selectedModelName}
+          aria-expanded={openPanel === 'model'}
           className={`${chipClassName} ${modelChipClassName}`}
           onClick={(event) => {
             event.stopPropagation();
@@ -389,6 +402,7 @@ export const ModelParamsControls = memo(({
       <div ref={paramsTriggerRef} className="relative flex">
         <UiChipButton
           active={openPanel === 'params'}
+          aria-expanded={openPanel === 'params'}
           className={`${chipClassName} ${paramsChipClassName}`}
           onClick={(event) => {
             event.stopPropagation();
@@ -503,6 +517,7 @@ export const ModelParamsControls = memo(({
                     onClick={(event) => {
                       event.stopPropagation();
                       onModelChange(targetModel.id);
+                      if (!isDesktop()) modelTriggerRef.current?.querySelector('button')?.focus({ preventScroll: true });
                       setOpenPanel(null);
                     }}
                   >

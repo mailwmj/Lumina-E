@@ -84,7 +84,6 @@ function RegenerateVideo({ id, data, retry }: Pick<VideoResultNodeProps, 'id' | 
       }}
     >
       {plan.referenceCostWarning && <span>{t('node.videoGen.referenceWarning')}</span>}
-      {retry && plan.estimatedSale !== null && action}
       <GenerationPrice sale={plan.estimatedSale}>
         <RefreshCw className="h-3 w-3" />
         {action}
@@ -282,7 +281,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
             </span>
             <div className="relative max-h-[68px] w-full overflow-y-auto">
               <span className="block break-words text-center text-node-sm text-danger/90">
-                {generationError}
+                {!isDesktop() && generationError === t('managed.error.upstream_failed') ? t('studio.upstreamFailed') : generationError}
               </span>
               <UiTooltip content={isCopySuccess ? t('common.copied') : t('common.copy')}>
                 <button

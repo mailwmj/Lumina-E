@@ -384,7 +384,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   return (
     <div
       ref={rootRef}
-      className={`group relative flex h-full flex-col gap-2 overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/90 p-2 transition-colors duration-150 ${resolveNodeSurfaceStateClass(selected)}`}
+      className={`generation-composer group relative flex h-full flex-col gap-2 overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/90 p-2 transition-colors duration-150 ${resolveNodeSurfaceStateClass(selected)}`}
       style={{ width: resolvedWidth, height: resolvedHeight }}
       onClick={() => setSelectedNode(id)}
     >
@@ -480,7 +480,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
       )}
 
       {/* Prompt Input (labeled section, flex-1, only region that scrolls) */}
-      <section className="min-w-0 flex-1">
+      <section className="composer-prompt video-prompt min-w-0 flex-1">
         <div className="mb-1 text-[10px] font-medium text-text-muted">
           <span>{t('node.videoGen.promptLabel')}</span>
           {options && !isFirstLastMode && (
@@ -506,7 +506,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
           )}
         </div>
         <div
-          className="nodrag nowheel relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
+          className="composer-field nodrag nowheel relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
           ref={promptContainerRef}
           style={{ height: layout.promptHeight - (notice ? 40 : 0) }}
         >
@@ -523,6 +523,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
             </div>
             <textarea
               ref={promptRef}
+              aria-label={t('node.videoGen.promptLabel')}
               value={promptDraft}
               {...promptBindings}
               onChange={(event) => commitPromptDraft(event.currentTarget.value)}
@@ -550,8 +551,8 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
         : <NodeInlineError message={notice} />)}
 
       {/* Footer (32px) */}
-      <div className={`${NODE_CONTROL_FOOTER_CLASS} gap-1`}>
-        <div className="w-[8.75rem] shrink-0">
+      <div className={`composer-actions ${NODE_CONTROL_FOOTER_CLASS} gap-1`}>
+        <div className="video-model w-[8.75rem] shrink-0">
           <UiSelect
             className={`nodrag nowheel ${NODE_CONTROL_CHIP_CLASS} !h-6 !w-full !min-w-0 !justify-between font-mono text-text-dark`}
             value={model?.public_model_id ?? ''}

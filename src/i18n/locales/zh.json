@@ -1,5 +1,6 @@
 {
   "studio": {
+    "upstreamFailed": "生成服务未能完成请求。",
     "retryStoryboard": "回到分镜重试",
     "generating": "生成中",
     "checking": "正在查询",

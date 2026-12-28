@@ -264,7 +264,7 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
               {t('node.imageNode.generationFailed')}
             </span>
             <span className="max-h-[88px] overflow-y-auto break-words text-center text-node-sm text-danger/90">
-              {generationError}
+              {!isDesktop() && generationError === t('managed.error.upstream_failed') ? t('studio.upstreamFailed') : generationError}
             </span>
             <ImageGenerationFailureActions id={id} data={data as ExportImageNodeData} />
           </div>

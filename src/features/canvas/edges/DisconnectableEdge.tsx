@@ -129,7 +129,7 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
 
   return (
     <>
-      {isProcessingEdge && (
+      {isDesktop() && isProcessingEdge && (
         <path
           d={edgePath}
           fill="none"
@@ -141,7 +141,7 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
           style={{ pointerEvents: 'none' }}
         />
       )}
-      {isConnectedToSelectedNode && !isProcessingEdge && (
+      {isDesktop() && isConnectedToSelectedNode && !isProcessingEdge && (
         <path
           d={edgePath}
           fill="none"
@@ -157,7 +157,8 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
         id={id}
         path={edgePath}
         markerEnd={markerEnd}
-        style={{
+        className={!isDesktop() && (selected || isProcessingEdge || isConnectedToSelectedNode) ? 'edge-highlight' : undefined}
+        style={!isDesktop() ? style : {
           ...style,
           stroke: isProcessingEdge ? processingStroke : edgeStroke,
           strokeWidth: baseStrokeWidth,
