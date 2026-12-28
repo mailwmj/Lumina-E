@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { DEFAULT_ASPECT_RATIO } from '../domain/canvasNodes';
 
@@ -6,6 +7,9 @@ export function completeImageGenerationResult(nodeId: string, image: {
   imageUrl: string; previewImageUrl: string | null; referenceImageUrl: string | null; aspectRatio?: string;
   generatedImageHasAlpha?: boolean;
 }): void {
+  if (!isDesktop() && !image.previewImageUrl) {
+    image = { ...image, previewImageUrl: image.imageUrl, referenceImageUrl: image.imageUrl };
+  }
   useCanvasStore.getState().updateNodeData(nodeId, {
     ...image, aspectRatio: image.aspectRatio?.trim() || DEFAULT_ASPECT_RATIO,
     imagePreviewBlockedFor: image.previewImageUrl === null ? image.imageUrl : null,
