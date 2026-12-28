@@ -1,3 +1,5 @@
+import { resolveNodeDisplayName } from '../domain/nodeDisplay';
+import { showErrorDialog } from '../application/errorDialog';
 import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { useImageCopy } from './ImageCopyButton';
 import { downloadImage } from '../application/imageDownload';
@@ -336,8 +338,11 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
   }, [canCopyGenerationError, generationErrorReport]);
 
   const handleDownloadSaveAs = useCallback(async () => {
-    if (imageSource && await downloadImage(imageSource, { nodeId: node.id }) === 'saved') closeDownloadMenu();
-  }, [imageSource, node.id, closeDownloadMenu]);
+    if (!imageSource) return;
+    const result = await downloadImage(imageSource, { nodeId: node.id });
+    if (result === 'saved') closeDownloadMenu();
+    if (!isDesktop() && result === 'failed') void showErrorDialog(t('viewer.downloadFailed'), t('common.error'));
+  }, [imageSource, node.id, closeDownloadMenu, t]);
   const handleDownloadToPreset = useCallback(async (targetDir: string) => {
     if (imageSource && await downloadImage(imageSource, { nodeId: node.id, targetDir }) === 'saved') closeDownloadMenu();
   }, [imageSource, node.id, closeDownloadMenu]);
@@ -348,6 +353,10 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
       return;
     }
     try {
+      if (!isDesktop()) {
+        await saveVideoSourceToPath(videoSource, resolveNodeDisplayName(node.type, node.data));
+        return;
+      }
       const downloadPath = lastDownloadDirectory || await downloadDir();
       const defaultFilePath = await join(downloadPath, `node-${node.id}.mp4`);
       const selectedPath = await save({
@@ -365,11 +374,12 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
       closeDownloadMenu();
     } catch (error) {
       logger.error('Failed to save video with save-as', error);
+      if (!isDesktop()) void showErrorDialog(t('viewer.downloadFailed'), t('common.error'));
     }
   }, [
     closeDownloadMenu,
     lastDownloadDirectory,
-    node.id,
+    node, t,
     setLastDownloadDirectory,
     videoSource,
   ]);
@@ -572,7 +582,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
       actions.push({
         id: 'download', icon: <Download className={ICON_CLASS} />, label: t('nodeToolbar.download'),
         onSelect: (event) => {
-          if (downloadPresetPaths.length === 0) {
+          if (!isDesktop() || downloadPresetPaths.length === 0) {
             void (canHandleVideo ? handleVideoDownloadSaveAs() : handleDownloadSaveAs());
             return;
           }

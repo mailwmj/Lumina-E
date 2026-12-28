@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import type { MergeStoryboardImagesResult } from '@/commands/image';
 import type { StoryboardFrameItem, StoryboardExportOptions, StoryboardSplitNodeData } from '../domain/canvasNodes';
 import { canvasToDataUrl, loadImageElement } from './imageData';
@@ -78,7 +79,7 @@ function trimTextToWidth(
   text: string,
   maxWidth: number
 ): string {
-  const safeText = text.trim();
+  const safeText = isDesktop() ? text.trim() : text.trim().replace(/\s+/gu, ' ');
   if (!safeText) {
     return '';
   }
@@ -87,10 +88,10 @@ function trimTextToWidth(
     return safeText;
   }
 
-  let content = safeText;
+  const content = isDesktop() ? safeText.split('') : Array.from(safeText);
   while (content.length > 1) {
-    content = content.slice(0, -1);
-    const withEllipsis = `${content}...`;
+    content.pop();
+    const withEllipsis = `${content.join('')}...`;
     if (context.measureText(withEllipsis).width <= maxWidth) {
       return withEllipsis;
     }
@@ -122,17 +123,26 @@ export async function applyStoryboardTextOverlay(
   }
 
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  drawStoryboardText(context, frames.map(frame => frame.note), options, rows, cols, layout);
+  return canvasToDataUrl(canvas);
+}
+
+export function drawStoryboardText(
+  context: CanvasRenderingContext2D,
+  notes: (string | undefined)[],
+  options: Pick<StoryboardExportOptions, 'showFrameIndex' | 'showFrameNote' | 'frameIndexPrefix' | 'notePlacement' | 'textColor'>,
+  rows: number,
+  cols: number,
+  layout: Omit<MergeStoryboardImagesResult, 'imagePath' | 'textOverlayApplied'>
+) {
   context.textBaseline = 'middle';
   context.textAlign = 'left';
   context.font = `${Math.max(500, Math.round(layout.fontSize * 1.2))} ${layout.fontSize}px sans-serif`;
 
-  for (let index = 0; index < frames.length; index += 1) {
-    const frame = frames[index];
+  const count = isDesktop() ? Math.min(notes.length, rows * cols) : rows * cols;
+  for (let index = 0; index < count; index += 1) {
     const row = Math.floor(index / Math.max(1, cols));
     const col = index % Math.max(1, cols);
-    if (row >= rows) {
-      break;
-    }
 
     const x = layout.padding + col * (layout.cellWidth + layout.gap);
     const y = layout.padding + row * (layout.cellHeight + layout.noteHeight + layout.gap);
@@ -153,17 +163,18 @@ export async function applyStoryboardTextOverlay(
     if (options.showFrameNote) {
       const note = trimTextToWidth(
         context,
-        frame.note || '',
-        Math.max(20, layout.cellWidth - 14)
+        notes[index] || '',
+        Math.max(isDesktop() ? 20 : 0, layout.cellWidth - 14)
       );
 
       if (!note) {
         continue;
       }
 
-      if (options.notePlacement === 'overlay') {
+      if (options.notePlacement === 'overlay' || (!isDesktop() && !layout.noteHeight)) {
         const overlayHeight = Math.max(18, Math.round(layout.fontSize * 1.35));
-        const overlayY = y + layout.cellHeight - overlayHeight;
+        const top = y + layout.cellHeight - overlayHeight;
+        const overlayY = isDesktop() ? top : Math.max(0, top);
         context.fillStyle = 'rgba(0, 0, 0, 0.6)';
         context.fillRect(x, overlayY, layout.cellWidth, overlayHeight);
         context.fillStyle = options.textColor;
@@ -175,8 +186,6 @@ export async function applyStoryboardTextOverlay(
       }
     }
   }
-
-  return canvasToDataUrl(canvas);
 }
 
 export interface IncomingImageItem {

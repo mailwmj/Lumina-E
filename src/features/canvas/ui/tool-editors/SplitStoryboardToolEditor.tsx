@@ -1,3 +1,4 @@
+import { resolveMaxLineThicknessPx, splitSizes } from '../../application/splitGrid';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
@@ -61,12 +62,6 @@ function clampDecimal(value: number, min: number, max: number, fallback = min, p
   return Math.round(clamped * factor) / factor;
 }
 
-function resolveMaxLineThicknessPx(rows: number, cols: number, width: number, height: number): number {
-  const maxByWidth = cols > 1 ? Math.floor((width - cols) / (cols - 1)) : Number.MAX_SAFE_INTEGER;
-  const maxByHeight = rows > 1 ? Math.floor((height - rows) / (rows - 1)) : Number.MAX_SAFE_INTEGER;
-  return Math.max(0, Math.min(maxByWidth, maxByHeight));
-}
-
 function resolveLineThicknessPxFromPercent(
   lineThicknessPercent: number,
   rows: number,
@@ -82,13 +77,6 @@ function resolveLineThicknessPxFromPercent(
   const rawPixelThickness = Math.max(1, Math.round((basis * lineThicknessPercent) / 100));
   const maxAllowed = resolveMaxLineThicknessPx(rows, cols, width, height);
   return clampInteger(rawPixelThickness, 0, maxAllowed);
-}
-
-function splitSizes(total: number, segments: number): number[] {
-  const base = Math.floor(total / segments);
-  const remainder = total % segments;
-
-  return Array.from({ length: segments }, (_value, index) => base + (index < remainder ? 1 : 0));
 }
 
 function computeSplitLayout(

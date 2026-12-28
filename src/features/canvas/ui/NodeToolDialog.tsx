@@ -1,3 +1,7 @@
+import { isDesktop } from '@/platform/runtime';
+import { trackCanvasImport } from '../application/canvasPersistFlush';
+import { extractManagedError } from '@/commands/managed';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { useMemo, useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -209,12 +213,14 @@ export function NodeToolDialog() {
     setIsProcessing(true);
     setError(null);
 
+    const projectId = isDesktop() ? undefined : useProjectStore.getState().getCurrentProject()?.id;
     try {
       const result = await activePlugin.execute(sourceImageUrl, options, {
         processTool: (toolType, imageUrl, toolOptions) =>
-          canvasToolProcessor.process(toolType, imageUrl, toolOptions),
+          canvasToolProcessor.process(toolType, imageUrl, isDesktop() ? toolOptions : { ...toolOptions, projectId }),
       });
 
+      if (!isDesktop() && projectId !== useProjectStore.getState().getCurrentProject()?.id) return;
       if (result.storyboardFrames && result.rows && result.cols) {
         addStoryboardSplitNode(
           sourceNode.id,
@@ -224,12 +230,12 @@ export function NodeToolDialog() {
           result.frameAspectRatio
         );
       } else if (result.outputImageUrl) {
-        const projectId = useProjectStore.getState().getCurrentProject()?.id;
         const prepared = await prepareNodeImage(
           result.outputImageUrl,
           CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
-          projectId
+          isDesktop() ? useProjectStore.getState().getCurrentProject()?.id : projectId
         );
+        if (!isDesktop() && projectId !== useProjectStore.getState().getCurrentProject()?.id) return;
         addDerivedExportNode(
           sourceNode.id,
           prepared.imageUrl,
@@ -247,7 +253,8 @@ export function NodeToolDialog() {
 
       closeDialog();
     } catch (processError) {
-      setError(processError instanceof Error ? processError.message : t('toolDialog.processFailed'));
+      setError(!isDesktop() && extractManagedError(processError) ? getManagedErrorMessage(t, processError)
+        : processError instanceof Error ? processError.message : t('toolDialog.processFailed'));
     } finally {
       setIsProcessing(false);
     }
@@ -342,7 +349,7 @@ export function NodeToolDialog() {
           <UiButton variant="ghost" size="sm" onClick={closeDialog}>
             {t('common.cancel')}
           </UiButton>
-          <UiButton size="sm" variant="primary" onClick={handleApply} disabled={isProcessing || !sourceImageUrl}>
+          <UiButton size="sm" variant="primary" onClick={() => void trackCanvasImport(handleApply())} disabled={isProcessing || !sourceImageUrl}>
             {isProcessing ? t('toolDialog.processing') : t('toolDialog.apply')}
           </UiButton>
         </>

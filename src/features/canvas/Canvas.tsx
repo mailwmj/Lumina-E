@@ -1382,7 +1382,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   }, [addCanvasMedia, pastePorts, reactFlowInstance, selectedUploadNodeId, snapToGridEnabled]);
 
   const importCanvasMedia = useCallback(async (position: { x: number; y: number }) => {
-    let selected: string | string[] | null;
+    const projectId = getCurrentProject()?.id;
+    let selected: string | string[] | File[] | null;
     try {
       selected = await open({
         multiple: true,
@@ -1398,13 +1399,9 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       void showErrorDialog(t('canvas.mediaImport.openFailed'), t('common.error'));
       return;
     }
-    if (!selected) {
-      return;
-    }
-
-    const paths = Array.isArray(selected) ? selected : [selected];
-    await addCanvasMedia(paths, position);
-  }, [addCanvasMedia, t]);
+    if (!selected || (!isDesktop() && projectId !== getCurrentProject()?.id)) return;
+    await addCanvasMedia(Array.isArray(selected) ? selected : [selected], position);
+  }, [addCanvasMedia, getCurrentProject, t]);
 
   const handleCanvasDrop = useCallback(
     async (event: ReactDragEvent<HTMLDivElement>) => {
@@ -1460,7 +1457,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     (type: CanvasNodeType) => {
       const batchSourceNodeIds = pendingMultiConnectSourceNodeIds;
       if (
-        isDesktop() && type === CANVAS_NODE_TYPES.upload
+        type === CANVAS_NODE_TYPES.upload
         && !pendingConnectStart
         && (!batchSourceNodeIds || batchSourceNodeIds.length === 0)
       ) {

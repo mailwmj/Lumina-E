@@ -1,3 +1,4 @@
+import { resolveMaxLineThicknessPx, splitSizes } from './splitGrid';
 import {
   NODE_TOOL_TYPES,
   type NodeToolType,
@@ -12,6 +13,7 @@ import {
 } from './imageData';
 import { cropImageSource, readStoryboardImageMetadata } from '@/commands/image';
 import { drawAnnotations, parseAnnotationItems } from '../tools/annotation';
+import { isDesktop } from '@/platform/runtime';
 import { useProjectStore } from '@/stores/projectStore';
 import type {
   IdGenerator,
@@ -31,12 +33,11 @@ export class CanvasToolProcessor implements ToolProcessor {
     sourceImageUrl: string,
     options: Record<string, unknown>
   ): Promise<ToolProcessorResult> {
+    const resolveProjectId = () => typeof options.projectId === 'string'
+      ? options.projectId
+      : isDesktop() ? useProjectStore.getState().getCurrentProject()?.id : undefined;
     if (toolType === NODE_TOOL_TYPES.splitStoryboard) {
       const metadata = await this.readStoryboardMetadata(sourceImageUrl);
-      // Get projectId from options or fall back to current project
-      const projectId = typeof options.projectId === 'string'
-        ? options.projectId
-        : useProjectStore.getState().getCurrentProject()?.id;
       return await this.splitStoryboard(
         sourceImageUrl,
         Number(options.rows ?? metadata?.gridRows ?? 3),
@@ -44,21 +45,21 @@ export class CanvasToolProcessor implements ToolProcessor {
         Number(options.lineThicknessPercent),
         Number(options.lineThickness ?? 0),
         metadata?.frameNotes,
-        projectId
+        resolveProjectId()
       );
     }
 
     switch (toolType) {
       case NODE_TOOL_TYPES.crop:
         return {
-          outputImageUrl: await this.cropImage(sourceImageUrl, options),
+          outputImageUrl: await this.cropImage(sourceImageUrl, options, resolveProjectId()),
         };
       case NODE_TOOL_TYPES.annotate:
         // Keep annotate on frontend for now because it supports free-form vector annotations.
         // Prefer local source first to avoid CORS taint and repeated remote fetches.
         return {
           outputImageUrl: await this.annotateImage(
-            await persistImageLocally(sourceImageUrl),
+            await persistImageLocally(sourceImageUrl, isDesktop() ? undefined : resolveProjectId()),
             options
           ),
         };
@@ -67,10 +68,7 @@ export class CanvasToolProcessor implements ToolProcessor {
     }
   }
 
-  private async cropImage(sourceImage: string, options: Record<string, unknown>): Promise<string> {
-    const projectId = typeof options.projectId === 'string'
-      ? options.projectId
-      : useProjectStore.getState().getCurrentProject()?.id;
+  private async cropImage(sourceImage: string, options: Record<string, unknown>, projectId?: string): Promise<string> {
     try {
       return await cropImageSource({
         source: sourceImage,
@@ -81,7 +79,8 @@ export class CanvasToolProcessor implements ToolProcessor {
         cropHeight: Number(options.cropHeight),
         projectId,
       });
-    } catch {
+    } catch (error) {
+      if (!isDesktop()) throw error;
       // Fallback to local canvas implementation when backend command is unavailable.
     }
 
@@ -257,7 +256,8 @@ export class CanvasToolProcessor implements ToolProcessor {
         safeLineThickness,
         projectId
       );
-    } catch {
+    } catch (error) {
+      if (!isDesktop()) throw error;
       // Fallback when Tauri command is unavailable or fails.
       outputs = await this.localSplit(sourceImage, safeRows, safeCols, safeLineThickness);
     }
@@ -293,17 +293,6 @@ export class CanvasToolProcessor implements ToolProcessor {
     };
   }
 
-  private resolveMaxAllowedLineThickness(
-    imageWidth: number,
-    imageHeight: number,
-    rows: number,
-    cols: number
-  ): number {
-    const maxLineByWidth = cols > 1 ? Math.floor((imageWidth - cols) / (cols - 1)) : Number.MAX_SAFE_INTEGER;
-    const maxLineByHeight = rows > 1 ? Math.floor((imageHeight - rows) / (rows - 1)) : Number.MAX_SAFE_INTEGER;
-    return Math.max(0, Math.min(maxLineByWidth, maxLineByHeight));
-  }
-
   private async resolveSplitLineThicknessPx(
     sourceImage: string,
     rows: number,
@@ -325,7 +314,7 @@ export class CanvasToolProcessor implements ToolProcessor {
     const imageHeight = Math.max(1, image.naturalHeight);
     const basis = Math.max(1, Math.min(imageWidth, imageHeight));
     const rawPixelThickness = Math.max(1, Math.round((basis * normalizedPercent) / 100));
-    const maxAllowedThickness = this.resolveMaxAllowedLineThickness(imageWidth, imageHeight, rows, cols);
+    const maxAllowedThickness = resolveMaxLineThicknessPx(rows, cols, imageWidth, imageHeight);
     return Math.max(0, Math.min(rawPixelThickness, maxAllowedThickness));
   }
 
@@ -343,19 +332,10 @@ export class CanvasToolProcessor implements ToolProcessor {
         gridCols: metadata.gridCols,
         frameNotes: Array.isArray(metadata.frameNotes) ? metadata.frameNotes : [],
       };
-    } catch {
+    } catch (error) {
+      if (!isDesktop()) throw error;
       return null;
     }
-  }
-
-  private splitIntoSegments(totalSize: number, segmentCount: number): number[] {
-    const baseSize = Math.floor(totalSize / segmentCount);
-    const remainder = totalSize % segmentCount;
-
-    return Array.from(
-      { length: segmentCount },
-      (_item, index) => baseSize + (index < remainder ? 1 : 0)
-    );
   }
 
   private async localSplit(
@@ -366,12 +346,7 @@ export class CanvasToolProcessor implements ToolProcessor {
   ): Promise<string[]> {
     const image = await loadImageElement(sourceImage);
 
-    const maxAllowedLine = this.resolveMaxAllowedLineThickness(
-      image.naturalWidth,
-      image.naturalHeight,
-      rows,
-      cols
-    );
+    const maxAllowedLine = resolveMaxLineThicknessPx(rows, cols, image.naturalWidth, image.naturalHeight);
     const resolvedLineThickness = Math.min(Math.max(0, lineThickness), maxAllowedLine);
 
     const usableWidth = image.naturalWidth - (cols - 1) * resolvedLineThickness;
@@ -381,8 +356,8 @@ export class CanvasToolProcessor implements ToolProcessor {
       throw new Error('分割线过粗，无法完成切割');
     }
 
-    const columnWidths = this.splitIntoSegments(usableWidth, cols);
-    const rowHeights = this.splitIntoSegments(usableHeight, rows);
+    const columnWidths = splitSizes(usableWidth, cols);
+    const rowHeights = splitSizes(usableHeight, rows);
 
     const results: string[] = [];
 

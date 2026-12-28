@@ -44,6 +44,10 @@ export function readAsset(source: string) {
   return canvasRequest(`/assets/${id}/${part}`, { responseType: 'blob' });
 }
 
+export function sourceBlob(source: string) {
+  return canvasAssetId(source, true) ? readAsset(source) : localBlob(source);
+}
+
 async function localBlob(source: string) {
   if (!/^(data|blob):/i.test(source)) throw new Error(i18n.t('studio.externalAsset'));
   const response = await fetch(source);
