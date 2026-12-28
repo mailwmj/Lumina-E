@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CancelCircleIcon } from '@hugeicons/core-free-icons';
@@ -90,6 +91,12 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
     const sourceNode = state.nodes.find((node) => node.id === source);
     const targetNode = state.nodes.find((node) => node.id === target);
 
+    if (!isDesktop()) {
+      return [sourceNode, targetNode].some(node =>
+        node?.data.isGenerating === true && node.data.generationRecoveryState !== 'attention_required'
+      );
+    }
+
     if (!sourceNode || !targetNode || targetNode.type !== CANVAS_NODE_TYPES.exportImage) {
       return false;
     }
@@ -122,7 +129,7 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
 
   return (
     <>
-      {isProcessingEdge && (
+      {isDesktop() && isProcessingEdge && (
         <path
           d={edgePath}
           fill="none"
@@ -134,7 +141,7 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
           style={{ pointerEvents: 'none' }}
         />
       )}
-      {isConnectedToSelectedNode && !isProcessingEdge && (
+      {isDesktop() && isConnectedToSelectedNode && !isProcessingEdge && (
         <path
           d={edgePath}
           fill="none"
@@ -150,7 +157,8 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
         id={id}
         path={edgePath}
         markerEnd={markerEnd}
-        style={{
+        className={!isDesktop() && (selected || isProcessingEdge || isConnectedToSelectedNode) ? 'edge-highlight' : undefined}
+        style={!isDesktop() ? style : {
           ...style,
           stroke: isProcessingEdge ? processingStroke : edgeStroke,
           strokeWidth: baseStrokeWidth,

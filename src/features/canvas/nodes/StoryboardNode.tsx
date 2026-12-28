@@ -683,7 +683,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
     <div
       ref={rootRef}
       className={`
-        group relative flex h-full flex-col overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/90 p-2 transition-colors duration-150
+        storyboard-result group relative flex h-full flex-col overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/90 p-2 transition-colors duration-150
         ${resolveNodeSurfaceStateClass(selected)}
       `}
       style={{ width: `${resolvedNodeWidth}px`, height: `${resolvedNodeHeight}px` }}
@@ -753,7 +753,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
         )
         : null}
 
-      <div className="mt-2 flex shrink-0 items-center justify-between gap-2">
+      <div className="storyboard-actions mt-2 flex shrink-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <div ref={exportSettingsTriggerRef} className="nodrag relative flex">
             <UiChipButton
@@ -810,7 +810,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
         </div>
       </div>
 
-      {typeof document !== 'undefined' && isExportPanelOpen && createPortal(
+      {(isDesktop() || selected) && typeof document !== 'undefined' && isExportPanelOpen && createPortal(
         <div
           ref={exportSettingsPanelRef}
           className={`fixed z-[120] w-[340px] transition-opacity duration-200 ease-out ${isExportPanelVisible ? 'opacity-100' : 'pointer-events-none opacity-0'

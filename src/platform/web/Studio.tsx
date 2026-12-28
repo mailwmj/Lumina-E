@@ -1,6 +1,7 @@
 import '@fontsource-variable/inter';
 import './theme.css';
 import './chrome.css';
+import './nodes.css';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';

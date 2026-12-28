@@ -447,7 +447,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
     <div
       ref={rootRef}
       className={`
-        group relative flex h-full flex-col gap-2 overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/90 p-2 transition-colors duration-150
+        generation-composer group relative flex h-full flex-col gap-2 overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/90 p-2 transition-colors duration-150
         ${resolveNodeSurfaceStateClass(selected)}
       `}
       style={{ width: resolvedWidth, height: resolvedHeight }}
@@ -472,12 +472,12 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
           reorderNodeInput(id, kind, draggedSourceId, targetSourceId);
         }}
       />
-      <section className="min-w-0 shrink-0">
+      <section className="composer-prompt min-w-0 shrink-0">
         <div className="mb-1 text-[10px] font-medium text-text-muted">
           {t('node.imageEdit.promptLabel')}
         </div>
         <div
-          className="nodrag nowheel relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
+          className="composer-field nodrag nowheel relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
           style={{ height: layout.promptHeight }}
         >
           <ImageReferencePromptInput
@@ -495,7 +495,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
         </div>
       </section>
 
-      <div className={`${NODE_CONTROL_FOOTER_CLASS} gap-1`}>
+      <div className={`composer-actions ${NODE_CONTROL_FOOTER_CLASS} gap-1`}>
         {hasConfiguredModel ? (
           <ModelParamsControls
             imageModels={imageModels}

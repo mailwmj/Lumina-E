@@ -92,3 +92,17 @@ it('preserves exact displayName and catalog order for managed models with parent
   await act(() => triggers()[1].click());
   expect(document.body.querySelector('[role="switch"]')).toBeNull();
 });
+
+it('moves keyboard focus into web parameters and returns to the trigger on Escape', async () => {
+  vi.stubEnv('MODE', 'web');
+  const trigger = triggers()[1];
+  try {
+    trigger.focus();
+    await act(async () => trigger.click());
+    expect(document.activeElement?.getAttribute('role')).toBe('radio');
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

@@ -156,7 +156,7 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
   }, [id, resolvedHeight, resolvedWidth, updateNodeInternals]);
 
   useEffect(() => {
-    if (!isGenerating) {
+    if (!isDesktop() || !isGenerating) {
       return;
     }
 
@@ -225,7 +225,7 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
   return (
     <div
       className={`
-        group relative overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/85 p-0 transition-colors duration-150
+        media-result group relative overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/85 p-0 transition-colors duration-150
         ${hasGenerationError || hasMattingError
           ? resolveNodeStatusSurfaceClass('danger', selected)
           : requiresManualRequery
@@ -258,21 +258,21 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
             showResolutionPreview={false}
           />
         ) : hasGenerationError ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-danger">
+          <div className="generation-message flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-danger">
             <AlertTriangle className="h-7 w-7 opacity-90" />
             <span className="text-center text-xs font-medium leading-5 text-danger">
               {t('node.imageNode.generationFailed')}
             </span>
             <span className="max-h-[88px] overflow-y-auto break-words text-center text-node-sm text-danger/90">
-              {generationError}
+              {!isDesktop() && generationError === t('managed.error.upstream_failed') ? t('studio.upstreamFailed') : generationError}
             </span>
             <ImageGenerationFailureActions id={id} data={data as ExportImageNodeData} />
           </div>
         ) : requiresManualRequery ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-warning">
+          <div className="generation-message flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-warning">
             <AlertTriangle className="h-7 w-7 opacity-90" />
             <span className="text-center text-xs font-medium leading-5">
-              {t('node.imageNode.requeryRequired')}
+              {isDesktop() ? t('node.imageNode.requeryRequired') : t('studio.requery')}
             </span>
             {generationRetryError && (
               <span className="max-h-[44px] overflow-y-auto break-words text-center text-node-sm text-warning/80">
@@ -296,10 +296,15 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
               <RefreshCw className="h-3.5 w-3.5" />
               {t('node.imageNode.requeryTask')}
             </UiButton>
-            <span className="text-center text-node-xs text-warning/70">
+            {isDesktop() && <span className="text-center text-node-xs text-warning/70">
               {t('node.imageNode.requeryTaskHint')}
-            </span>
+            </span>}
           </div>
+        ) : !isDesktop() && isGenerating ? (
+          <NodeProgressOverlay
+            startedAt={generationStartedAt}
+            label={generationRecoveryState ? t('studio.checking') : t('studio.generating')}
+          />
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-text-muted/85">
             {isExportResultNode ? (
@@ -313,7 +318,7 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
           </div>
         )}
 
-        {isGenerating && !requiresManualRequery && (
+        {isDesktop() && isGenerating && !requiresManualRequery && (
           <NodeProgressOverlay progress={simulatedProgress} />
         )}
 
@@ -325,7 +330,7 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
         )}
       </div>
 
-      {isExportResultNode && data.imageUrl && !isGenerating && !hasGenerationError && (
+      {(isDesktop() || selected) && isExportResultNode && data.imageUrl && !isGenerating && !hasGenerationError && (
         <CandidateButton id={id} selected={selected} />
       )}
       {selected && imageSource && originalImageUrl && (

@@ -1,0 +1,279 @@
+/* The hit area extends 4px beyond the visible port on each side. */
+.react-flow .react-flow__edge-path {
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  opacity: .48;
+}
+.react-flow .react-flow__edge .react-flow__edge-path.edge-highlight {
+  stroke: var(--edge);
+  stroke-width: 2;
+  opacity: 1;
+}
+.react-flow .react-flow__node .react-flow__handle {
+  width: 12px;
+  height: 12px;
+  border-width: 2px;
+}
+.react-flow__handle::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.react-flow .react-flow__node .react-flow__handle:not(.canvas-handle-candidate, .connectingfrom, .connectingto) {
+  opacity: 1;
+  background: var(--surface);
+  border-color: var(--text-muted);
+  box-shadow: none;
+}
+.react-flow .react-flow__node:is(.selected, :has(.generation-field)) .react-flow__handle:not(.canvas-handle-candidate, .connectingto),
+.react-flow .react-flow__node .react-flow__handle:hover:not(.canvas-handle-candidate, .connectingto) {
+  background: var(--accent);
+  border-color: var(--surface);
+}
+
+.react-flow__node :is(.media-result, .generation-composer, .storyboard-result) {
+  --node-radius: var(--ui-radius-panel);
+  --node-selected-shadow: 0 0 0 1px var(--accent);
+  background-color: var(--ui-surface-panel);
+  border-radius: var(--node-radius);
+}
+.react-flow__node:not(.selected) :is(.media-result, .generation-composer, .storyboard-result) {
+  box-shadow: var(--ui-shadow-panel);
+}
+.video-play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / .55);
+  background: rgb(0 0 0 / .65);
+  color: white;
+}
+.video-play:is(:hover, :focus-visible) {
+  border-color: white;
+  background: rgb(0 0 0 / .85);
+}
+.media-result > button.absolute {
+  color: white;
+  background-color: rgb(0 0 0 / .75);
+  border-radius: var(--ui-radius-small);
+}
+.media-result .top-full :is(.font-mono, .text-xs span, .text-xs) {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.generation-field {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background-color: var(--ui-surface-muted);
+  background-image: radial-gradient(circle, rgb(var(--accent-rgb) / .28) 1px, transparent 1.5px);
+  background-size: 10px 10px;
+}
+.generation-field::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, var(--accent) 1.25px, transparent 1.6px) 0 0 / 10px 10px;
+  mask-image: linear-gradient(120deg, transparent 15%, black, transparent 85%);
+  opacity: .65;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .generation-field::before { animation: generation-dots 1.6s ease-in-out infinite alternate; }
+  .canvas-interacting .generation-field::before { animation-play-state: paused; }
+}
+@keyframes generation-dots { from { opacity: .1; } }
+.generation-field > div {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--text);
+  background: var(--ui-surface-panel);
+  border-radius: var(--ui-radius-control);
+  box-shadow: var(--ui-shadow-panel);
+}
+.generation-field [role=timer] { color: var(--ui-accent-ink); }
+.media-result .generation-message {
+  padding: 10px;
+  background: var(--ui-surface-panel);
+}
+.generation-message > span:first-of-type { font-size: var(--ui-font-size); }
+.generation-message.text-warning { color: var(--text); }
+.generation-message > span + span,
+.generation-message > div > span.break-words {
+  color: var(--ui-secondary-text);
+  font-size: 13px;
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+.generation-message > div > span.break-words { padding-inline: 24px; }
+.generation-message button:focus-visible { opacity: 1; }
+.generation-message .nodrag { flex-shrink: 0; }
+.generation-message :is(.ui-button, .generation-retry) {
+  height: var(--ui-height-small);
+  padding: 0 9px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--text);
+  background: var(--ui-surface-muted);
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--ui-radius-control);
+}
+.generation-message :is(.ui-button, .generation-retry):enabled:hover {
+  background: var(--ui-option-hover);
+}
+.generation-message > .nodrag.flex {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+.generation-message > [role=alert] { color: var(--text); }
+.react-flow__node:not(.selected) .storyboard-result :is(.storyboard-actions, [data-frame-index] button) {
+  display: none;
+}
+.storyboard-result [data-frame-index] button:focus-visible { opacity: 1; }
+.storyboard-result textarea { font-size: 12px; }
+.storyboard-result textarea::placeholder { color: var(--text-muted); }
+.storyboard-result [data-storyboard-scroll] { border-radius: var(--ui-radius-control); }
+.storyboard-actions, .storyboard-actions > div { gap: 4px; }
+.storyboard-actions .truncate { display: none; }
+.storyboard-actions button {
+  height: var(--ui-height-small) !important;
+  border-radius: var(--ui-radius-control) !important;
+  white-space: nowrap;
+  font-size: 12px !important;
+}
+
+/* Keep the measured graph bounds. Only the editor absorbs extra height. */
+.react-flow__node .generation-composer {
+  padding: 10px;
+  gap: 8px;
+}
+.generation-composer > section[aria-label] > :first-child,
+.composer-prompt:not(.video-prompt) > :first-child,
+.video-prompt > :first-child > span:first-child { display: none; }
+.generation-composer .no-scrollbar {
+  background: transparent;
+  border: none;
+  padding-inline: 2px;
+}
+.generation-composer .no-scrollbar > :is(div, article) {
+  border-radius: var(--ui-radius-control);
+}
+.generation-composer .composer-prompt {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.video-prompt > :first-child {
+  font-size: 12px;
+  padding-inline: 4px;
+}
+.video-prompt > :first-child button { margin-left: 0; }
+.video-prompt .text-amber-500 { color: var(--ui-secondary-text); }
+.generation-composer .composer-field {
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  background: transparent;
+}
+.video-prompt .composer-field :is(textarea, [aria-hidden=true] > div),
+.composer-field [contenteditable=true] { padding: 8px; }
+.generation-composer [data-highlight-ref] { color: var(--text); }
+.generation-composer [data-highlight-ref]::before { background: var(--ui-option-hover); }
+.generation-composer [role=alert] {
+  order: 1;
+  margin: 0;
+  font-size: 12px;
+  background: var(--surface);
+}
+.generation-composer .composer-actions {
+  order: 2;
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0;
+  gap: 4px;
+}
+.composer-actions :is(.ui-chip, .ui-select, .ui-button) {
+  height: var(--ui-height-small) !important;
+  border-radius: var(--ui-radius-small) !important;
+  font: 500 13px/20px var(--ui-sans) !important;
+  white-space: nowrap;
+}
+.composer-actions :is(.ui-chip, .ui-select) {
+  border-color: transparent;
+  background: var(--ui-surface-muted);
+}
+.composer-actions :is(.ui-chip, .ui-select):enabled:is(:hover, [aria-expanded=true]) {
+  background: var(--ui-option-hover);
+}
+.composer-actions .ui-primary { padding-inline: 12px !important; }
+.composer-actions .ui-primary:has(> span) > svg { display: none; }
+.composer-actions .ui-primary > span { gap: 2px; }
+.composer-actions .video-model { flex: 0 1 180px; min-width: 0; }
+.composer-actions .model-params,
+.composer-actions .model-params > :first-child { min-width: 0; }
+.composer-actions .model-params > :first-child .ui-chip {
+  min-width: 0;
+  max-width: 230px;
+  flex-shrink: 1 !important;
+}
+.composer-actions .model-params > :not(:first-child) { flex: none; }
+.composer-actions .ui-chip span { font: inherit; color: var(--text); }
+.composer-actions .ui-chip svg { width: 14px; height: 14px; }
+
+.generation-composer > .storyboard-references {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  overflow-x: auto;
+}
+.storyboard-references img {
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: var(--ui-radius-control);
+}
+.generation-composer .storyboard-options,
+.generation-composer .storyboard-prompt,
+.generation-composer .storyboard-grid { margin: 0; }
+.frame-stepper, .frame-stepper button { height: 26px; }
+.frame-stepper button { width: 22px; }
+.frame-stepper span, .storyboard-options > div:last-child > div:last-child { font-size: 12px; }
+.frame-stepper svg { width: 12px; height: 12px; }
+.storyboard-prompt > div, .storyboard-grid > div {
+  width: 100% !important;
+  height: 100%;
+}
+.storyboard-grid > div {
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 4px;
+}
+.storyboard-grid [data-frame-cell] {
+  aspect-ratio: auto !important;
+  border-radius: 10px;
+}
+.storyboard-prompt > div { border-radius: var(--ui-radius-control); }
+.storyboard-prompt :is([data-highlight-container], textarea) {
+  font-size: var(--ui-font-size);
+  line-height: 22px;
+}
+.storyboard-grid :is([data-highlight-container], textarea) {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.react-flow .react-flow__node.selectable:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 3px;
+  border-radius: var(--ui-radius-panel);
+}

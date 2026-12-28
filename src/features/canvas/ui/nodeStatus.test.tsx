@@ -47,3 +47,24 @@ it('uses status tokens for danger and warning surfaces, never raw palette colors
     }
   }
 });
+
+it('shows elapsed time from the job start without suggesting a completion percentage', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.useFakeTimers();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    const startedAt = Date.now() - 119000;
+    await act(async () => root.render(<NodeProgressOverlay startedAt={startedAt} label="生成中" />));
+    expect(container.textContent).toContain('01:59');
+    expect(container.querySelector('[style*="%"]')).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(container.textContent).toContain('02:00');
+    await act(async () => root.render(<NodeProgressOverlay startedAt={null} label="生成中" />));
+    expect(container.textContent).toBe('生成中');
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

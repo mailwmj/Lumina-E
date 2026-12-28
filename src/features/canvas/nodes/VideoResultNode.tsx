@@ -1,12 +1,14 @@
+import { isDesktop } from '@/platform/runtime';
 import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Position,
+  useStoreApi,
   useUpdateNodeInternals,
   type NodeProps,
 } from '@xyflow/react';
-import { AlertTriangle, Copy, Video, Check, ChevronDown, ChevronUp, RefreshCw, X } from '@/components/ui/icons';
+import { AlertTriangle, Copy, Play, Video, Check, ChevronDown, ChevronUp, RefreshCw, X } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -44,7 +46,7 @@ type VideoResultNodeProps = NodeProps & {
   selected?: boolean;
 };
 
-function RegenerateVideo({ id, data }: Pick<VideoResultNodeProps, 'id' | 'data'>) {
+function RegenerateVideo({ id, data, retry }: Pick<VideoResultNodeProps, 'id' | 'data'> & { retry?: boolean }) {
   const { t } = useTranslation();
   const [submitting, setSubmitting] = useState(false);
   const inputSelector = useMemo(() => createNodeInputGraphSelector(id), [id]);
@@ -60,12 +62,13 @@ function RegenerateVideo({ id, data }: Pick<VideoResultNodeProps, 'id' | 'data'>
   const { params } = plan.request;
   const changed = params.mode !== data.videoMode || params.seconds !== data.duration
     || params.resolution !== data.resolution || params.aspect_ratio !== data.aspectRatio;
-  const label = generationLabel(t, t('node.videoGen.regenerate'), plan.estimatedSale);
+  const action = retry ? t('node.imageNode.retry') : t('node.videoGen.regenerate');
+  const label = generationLabel(t, action, plan.estimatedSale);
   const error = plan.error || (changed ? t('node.videoGen.missingSource') : null);
   return (
     <button
       type="button"
-      className={`nodrag absolute left-2 top-2 z-20 flex items-center gap-1 rounded bg-black/60 px-2 py-1 text-xs text-white/90 hover:bg-black/80 disabled:opacity-60 ${plan.estimatedSale === null ? '' : CREDIT_BUTTON_CLASS}`}
+      className={`nodrag ${retry ? 'generation-retry' : 'absolute left-2 top-2'} z-20 flex items-center gap-1 rounded bg-black/60 px-2 py-1 text-xs text-white/90 hover:bg-black/80 disabled:opacity-60 ${plan.estimatedSale === null ? '' : CREDIT_BUTTON_CLASS}`}
       disabled={submitting || !!error}
       aria-label={label}
       title={error || label + ' · ' + t('node.videoGen.useCurrentReferences')}
@@ -84,7 +87,7 @@ function RegenerateVideo({ id, data }: Pick<VideoResultNodeProps, 'id' | 'data'>
       {plan.referenceCostWarning && <span>{t('node.videoGen.referenceWarning')}</span>}
       <GenerationPrice sale={plan.estimatedSale}>
         <RefreshCw className="h-3 w-3" />
-        {t('node.videoGen.regenerate')}
+        {action}
       </GenerationPrice>
     </button>
   );
@@ -92,6 +95,8 @@ function RegenerateVideo({ id, data }: Pick<VideoResultNodeProps, 'id' | 'data'>
 
 export const VideoResultNode = memo(({ id, data, selected, width, height }: VideoResultNodeProps) => {
   const { t } = useTranslation();
+  const flow = useStoreApi();
+  const videoRef = useRef<HTMLVideoElement>(null);
   const updateNodeInternals = useUpdateNodeInternals();
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
   const updateNodeDataWithoutHistory = useCanvasStore(
@@ -174,7 +179,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
   }, [id, updateNodeInternals, resolvedWidth, resolvedHeight]);
 
   useEffect(() => {
-    if (!isGenerating) {
+    if (!isDesktop() || !isGenerating) {
       return;
     }
 
@@ -224,7 +229,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
   return (
     <div
       className={`
-        group relative overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/90 p-0 transition-colors duration-150
+        media-result group relative overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/90 p-0 transition-colors duration-150
         ${hasGenerationError
           ? resolveNodeStatusSurfaceClass('danger', selected)
           : requiresManualRequery
@@ -235,9 +240,9 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
       aria-busy={isGenerating}
       onClick={() => setSelectedNode(id)}
     >
-      {data.videoMode && !isGenerating && selected && <RegenerateVideo id={id} data={data} />}
+      {data.videoMode && !isGenerating && selected && (isDesktop() || !hasGenerationError) && <RegenerateVideo id={id} data={data} />}
       {/* Details toggle button - positioned at top right of video area */}
-      {hasGenerationInfo && data.videoUrl && !isGenerating && (
+      {(isDesktop() || selected) && hasGenerationInfo && data.videoUrl && !isGenerating && (
         <button
           type="button"
           onClick={(e) => {
@@ -265,21 +270,42 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
         style={{ height: '100%' }}
       >
         {data.videoUrl ? (
-          <video
-            src={resolveVideoDisplayUrl(data.videoUrl)}
-            controls
-            className="nodrag h-full w-full object-contain"
-            playsInline
-          />
+          <>
+            <video
+              ref={videoRef}
+              src={resolveVideoDisplayUrl(data.videoUrl)}
+              controls={isDesktop() || selected}
+              className="nodrag h-full w-full object-contain"
+              playsInline
+            />
+            {!isDesktop() && !selected && (
+              <button
+                type="button"
+                className="video-play nodrag nopan"
+                aria-label={t('studio.playVideo')}
+                onKeyDown={event => event.stopPropagation()}
+                onClick={event => {
+                  event.stopPropagation();
+                  flow.getState().addSelectedNodes([id]);
+                  void videoRef.current!.play().catch(error => {
+                    logger.error('Failed to play video', error);
+                    void showErrorDialog(t('studio.playbackFailed'), t('common.error'));
+                  });
+                }}
+              >
+                <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />
+              </button>
+            )}
+          </>
         ) : hasGenerationError ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-danger">
+          <div className="generation-message flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-danger">
             <AlertTriangle className="h-7 w-7 opacity-90" />
             <span className="text-center text-xs font-medium leading-5 text-danger">
               {t('node.videoGen.generationFailed')}
             </span>
             <div className="relative max-h-[68px] w-full overflow-y-auto">
               <span className="block break-words text-center text-node-sm text-danger/90">
-                {generationError}
+                {!isDesktop() && generationError === t('managed.error.upstream_failed') ? t('studio.upstreamFailed') : generationError}
               </span>
               <UiTooltip content={isCopySuccess ? t('common.copied') : t('common.copy')}>
                 <button
@@ -296,12 +322,13 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
                 </button>
               </UiTooltip>
             </div>
+            {!isDesktop() && data.videoMode && <RegenerateVideo id={id} data={data} retry />}
           </div>
         ) : requiresManualRequery ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-warning">
+          <div className="generation-message flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-warning">
             <AlertTriangle className="h-7 w-7 opacity-90" />
             <span className="text-center text-xs font-medium leading-5">
-              {t('node.videoGen.requeryRequired')}
+              {isDesktop() ? t('node.videoGen.requeryRequired') : t('studio.requery')}
             </span>
             {generationRetryError && (
               <span className="max-h-[44px] overflow-y-auto break-words text-center text-node-sm text-warning/80">
@@ -325,10 +352,15 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
               <RefreshCw className="h-3.5 w-3.5" />
               {t('node.videoGen.requeryTask')}
             </UiButton>
-            <span className="text-center text-node-xs text-warning/70">
+            {isDesktop() && <span className="text-center text-node-xs text-warning/70">
               {t('node.videoGen.requeryTaskHint')}
-            </span>
+            </span>}
           </div>
+        ) : !isDesktop() && isGenerating ? (
+          <NodeProgressOverlay
+            startedAt={generationStartedAt}
+            label={generationRecoveryState ? t('studio.checking') : t('studio.generating')}
+          />
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-text-muted/85">
             <Video className="h-7 w-7 opacity-60" />
@@ -338,14 +370,14 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
           </div>
         )}
 
-        {isGenerating && !requiresManualRequery && (
+        {isDesktop() && isGenerating && !requiresManualRequery && (
           <NodeProgressOverlay progress={simulatedProgress} />
         )}
 
         </div>
 
       {/* Generation details panel - positioned below the node, outside video area */}
-      {showDetails && hasGenerationInfo && data.videoUrl && !isGenerating && (
+      {(isDesktop() || selected) && showDetails && hasGenerationInfo && data.videoUrl && !isGenerating && (
         <div
           className="absolute left-0 top-full z-30 max-h-[300px] w-full overflow-y-auto border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] p-3 shadow-[var(--ui-shadow-panel)]"
           style={{ borderRadius: '0 0 var(--node-radius) var(--node-radius)' }}

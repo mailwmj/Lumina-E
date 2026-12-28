@@ -1,5 +1,12 @@
 {
   "studio": {
+    "playVideo": "播放视频",
+    "playbackFailed": "无法播放此视频。",
+    "upstreamFailed": "生成服务未能完成请求。",
+    "retryStoryboard": "回到分镜重试",
+    "generating": "生成中",
+    "checking": "正在查询",
+    "requery": "待重查",
     "back": "返回 Pic Agent",
     "unavailable": "当前账号暂时无法使用画布。",
     "error": "暂时无法验证登录状态，请重试。",

@@ -1,3 +1,7 @@
+import { useReactFlow } from '@xyflow/react';
+import { isDesktop } from '@/platform/runtime';
+import { locateReferencedNode } from '../application/referencedNodeLocation';
+import { isStoryboardGenNode } from '../domain/canvasNodes';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { UiButton, UiTooltip } from '@/components/ui';
@@ -25,6 +29,26 @@ export interface ImageGenerationFailureActionsProps {
   canRetry?: boolean;
   retryDisabled?: boolean;
   retryTooltip?: string;
+}
+
+// Storyboards generate from the current frame drafts. Return to the original
+// editor so the user can review the frames and price before submitting again.
+function RetryStoryboard({ id }: { id: string }) {
+  const { t } = useTranslation();
+  const flow = useReactFlow();
+  const source = useCanvasStore(({ edges, nodes }) => edges.find(edge =>
+    edge.target === id && nodes.some(node => node.id === edge.source && isStoryboardGenNode(node))
+  )?.source);
+  if (!source) return null;
+  return (
+    <UiButton type="button" size="sm" onClick={async event => {
+      event.stopPropagation();
+      await locateReferencedNode(source, { ...flow, setSelectedNode: useCanvasStore.getState().setSelectedNode });
+      document.getElementById(`storyboard-generate-${source}`)?.focus({ preventScroll: true });
+    }}>
+      {t('studio.retryStoryboard')}
+    </UiButton>
+  );
 }
 
 export function ImageGenerationFailureActions({
@@ -89,6 +113,8 @@ export function ImageGenerationFailureActions({
   return (
     <>
       <div className="nodrag nowheel flex gap-2">
+        {!isDesktop() && 'resultKind' in data && data.resultKind === 'storyboardGenOutput'
+          && data.generationErrorRetryable !== false && <RetryStoryboard id={id} />}
         {canRetry && <UiTooltip content={retryTooltip}>
           <span>
             <UiButton

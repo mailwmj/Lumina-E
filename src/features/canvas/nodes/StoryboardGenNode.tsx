@@ -1,4 +1,6 @@
-import { supportsCommand } from '@/platform/runtime';
+import { imageSale } from '@/features/managed/generationCredits';
+import { GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
+import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
   type MouseEvent as ReactMouseEvent,
@@ -12,7 +14,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Position, useStoreApi, useUpdateNodeInternals } from '@xyflow/react';
-import { Loader2, Minus, Plus, Sparkles, Wand2 } from '@/components/ui/icons';
+import { Loader2, Sparkles, Wand2 } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -61,6 +63,7 @@ import {
   resolveImageModelResolution,
   UNCONFIGURED_IMAGE_MODEL,
 } from '@/features/canvas/models';
+import { StoryboardGridStepper } from '@/features/canvas/ui/StoryboardGridStepper';
 import { ModelParamsControls } from '@/features/canvas/ui/ModelParamsControls';
 import { buildGenerationRecord } from '@/features/canvas/application/generationRecordSnapshot';
 import { extractManagedError } from '@/commands/managed';
@@ -105,11 +108,6 @@ const STORYBOARD_GEN_NODE_MIN_WIDTH_PX = 380; // Must fit ModelParamsControls mi
 const STORYBOARD_GEN_NODE_MIN_HEIGHT_PX = 380; // Increased to fit all components including 3-row global prompt
 const STORYBOARD_GLOBAL_PROMPT_HEIGHT_PX = 54; // 3 rows * ~13px line height + padding
 const STORYBOARD_GLOBAL_PROMPT_MARGIN_PX = 8; // mb-2 = 0.5rem = 8px
-const GRID_CONTROL_CONTAINER_CLASS = 'flex h-5 items-center gap-0.5 rounded-full border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-1';
-const GRID_CONTROL_LABEL_CLASS = 'text-[9px] text-text-muted';
-const GRID_CONTROL_BUTTON_CLASS = 'flex h-3 w-3 items-center justify-center rounded text-text-muted transition-colors hover:bg-[var(--ui-hover)] hover:text-text-dark';
-const GRID_CONTROL_ICON_CLASS = 'h-1.5 w-1.5';
-const GRID_CONTROL_VALUE_CLASS = 'min-w-[14px] text-center text-[9px] font-semibold text-text-dark';
 const GRID_SUMMARY_CLASS = 'flex h-5 items-center rounded-full border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-1.5 font-mono text-[9px] text-text-muted';
 const FRAME_GRID_GAP_PX = 2;
 const CONTROL_ROW_HEIGHT_PX = 20;
@@ -238,57 +236,6 @@ function areFrameDescriptionDraftsEqual(
   }
 
   return true;
-}
-
-type GridStepperControlProps = {
-  label: string;
-  value: number;
-  onDecrease: () => void;
-  onIncrease: () => void;
-};
-
-function GridStepperControl({
-  label,
-  value,
-  onDecrease,
-  onIncrease,
-}: GridStepperControlProps) {
-  const { t } = useTranslation();
-  const decreaseLabel = t('common.decrease', { name: label });
-  const increaseLabel = t('common.increase', { name: label });
-
-  return (
-    <div className={GRID_CONTROL_CONTAINER_CLASS}>
-      <span className={GRID_CONTROL_LABEL_CLASS}>{label}</span>
-      <UiTooltip content={decreaseLabel}>
-        <button
-          type="button"
-          aria-label={decreaseLabel}
-          className={GRID_CONTROL_BUTTON_CLASS}
-          onClick={(event) => {
-            event.stopPropagation();
-            onDecrease();
-          }}
-        >
-          <Minus className={GRID_CONTROL_ICON_CLASS} />
-        </button>
-      </UiTooltip>
-      <span className={GRID_CONTROL_VALUE_CLASS}>{value}</span>
-      <UiTooltip content={increaseLabel}>
-        <button
-          type="button"
-          aria-label={increaseLabel}
-          className={GRID_CONTROL_BUTTON_CLASS}
-          onClick={(event) => {
-            event.stopPropagation();
-            onIncrease();
-          }}
-        >
-          <Plus className={GRID_CONTROL_ICON_CLASS} />
-        </button>
-      </UiTooltip>
-    </div>
-  );
 }
 
 function ratioValueToAspectRatioString(ratioValue: number): string {
@@ -593,6 +540,12 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   const selectedResolution = useMemo((): AspectRatioChoice => {
     return resolveImageModelResolution(selectedModel, nodeData.size);
   }, [nodeData.size, selectedModel]);
+
+  // The generated grid guide is always submitted as the last reference.
+  const sale = isDesktop() ? null : imageSale(
+    selectedModel.imagePrices, selectedResolution.value, incomingImages.length + 1, 1
+  );
+  const label = generationLabel(t, t('canvas.generate'), sale);
 
   const autoAspectRatioLabel = t('modelParams.autoAspectRatio');
 
@@ -1341,7 +1294,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     <div
       ref={rootRef}
       className={`
-        group relative flex h-full flex-col overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/95 p-3 transition-colors duration-150
+        generation-composer group relative flex h-full flex-col overflow-visible rounded-[var(--node-radius)] border bg-surface-dark/95 p-3 transition-colors duration-150
         ${resolveNodeSurfaceStateClass(selected)}
       `}
       style={{
@@ -1350,16 +1303,32 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       }}
       onClick={() => setSelectedNode(id)}
     >
+      {!isDesktop() && incomingImageItems.length > 0 && (
+        <div className="storyboard-references nowheel">
+          {incomingImageItems.map(item => (
+            <CanvasNodeImage
+              key={item.index}
+              src={item.displayUrl}
+              alt={item.label}
+              viewerSourceUrl={item.displayUrl}
+              viewerImageList={incomingImageViewerList}
+              showResolutionPreview={false}
+              draggable={false}
+            />
+          ))}
+        </div>
+      )}
+
       {/* Frame summary + grid settings */}
-      <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2">
+      <div className="storyboard-options mb-2.5 flex shrink-0 items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <GridStepperControl
+          <StoryboardGridStepper
             label={t('node.storyboardGen.rowsShort')}
             value={nodeData.gridRows}
             onDecrease={() => handleRowChange(-1)}
             onIncrease={() => handleRowChange(1)}
           />
-          <GridStepperControl
+          <StoryboardGridStepper
             label={t('node.storyboardGen.colsShort')}
             value={nodeData.gridCols}
             onDecrease={() => handleColChange(-1)}
@@ -1408,15 +1377,17 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
               </button>
             </div>
           )}
-          <div className={GRID_SUMMARY_CLASS}>
-            {t('node.storyboardGen.frameCount', { count: totalFrames })}
-          </div>
+          {isDesktop() && (
+            <div className={GRID_SUMMARY_CLASS}>
+              {t('node.storyboardGen.frameCount', { count: totalFrames })}
+            </div>
+          )}
         </div>
       </div>
 
       {/* Global Prompt Input - 整体提示词输入框（在行列选择框下面） */}
       <div
-        className="mb-2 flex justify-center"
+        className="storyboard-prompt mb-2 flex justify-center"
         style={{
           flex: '0 0 18%',
           minHeight: '54px',
@@ -1468,12 +1439,12 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       </div>
 
       {/* Frame Grid */}
-      <div className="mb-2 flex min-h-0 flex-1 items-center justify-center">
+      <div className="storyboard-grid mb-2 flex min-h-0 flex-1 items-center justify-center">
         <div
           className="grid gap-0.5"
           style={{
             width: `${frameLayout.gridWidth}px`,
-            gridTemplateColumns: `repeat(${nodeData.gridCols}, ${frameLayout.cellWidth}px)`,
+            gridTemplateColumns: `repeat(${nodeData.gridCols}, ${isDesktop() ? frameLayout.cellWidth + 'px' : 'minmax(0, 1fr)'})`,
           }}
         >
           {nodeData.frames.map((frame, index) => {
@@ -1623,7 +1594,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
 
       {/* AI Parameters */}
       <div
-        className={`${NODE_CONTROL_FOOTER_CLASS} relative mx-auto justify-between`}
+        className={`composer-actions ${NODE_CONTROL_FOOTER_CLASS} relative mx-auto justify-between`}
         style={{
           width: `${frameLayout.paramsRowWidth}px`,
           marginBottom: -STORYBOARD_FOOTER_BOTTOM_OFFSET_PX,
@@ -1696,6 +1667,9 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         )}
 
         <UiButton
+          id={`storyboard-generate-${id}`}
+          aria-label={label}
+          title={sale === null ? undefined : label}
           onClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
             event.stopPropagation();
             const previewGridOnly =
@@ -1707,8 +1681,10 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           className={`!min-w-0 shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
           disabled={!hasConfiguredModel || Boolean(referenceConstraintError)}
         >
-          <Sparkles className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
-          {t('canvas.generate')}
+          <GenerationPrice sale={sale}>
+            <Sparkles className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
+            {t('canvas.generate')}
+          </GenerationPrice>
         </UiButton>
       </div>
 
