@@ -4,7 +4,7 @@ import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
 import { selectProjectThumbnail } from '@/features/project/application/projectThumbnail';
 import { logger } from '@/lib/logger';
 import { isDesktop } from '@/platform/runtime';
-import type { CanvasHistoryState, CanvasNode, CanvasNodeData } from './canvasStore';
+import type { CanvasEdge, CanvasHistoryState, CanvasNode, CanvasNodeData } from './canvasStore';
 import type { Project, ProjectSummary } from './projectStore';
 
 export const DEFAULT_VIEWPORT: Viewport = {
