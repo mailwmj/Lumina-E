@@ -32,14 +32,16 @@
   border-color: var(--surface);
 }
 
-.react-flow__node :is(.media-result, .generation-composer, .storyboard-result) {
+.react-flow__node :is(.upload-node, .media-result, .generation-composer, .storyboard-result) {
   --node-radius: var(--ui-radius-panel);
-  --node-selected-shadow: 0 0 0 1px var(--accent);
   background-color: var(--ui-surface-panel);
   border-radius: var(--node-radius);
 }
-.react-flow__node:not(.selected) :is(.media-result, .generation-composer, .storyboard-result) {
+.react-flow__node:not(.selected) :is(.upload-node, .media-result, .generation-composer, .storyboard-result) {
   box-shadow: var(--ui-shadow-panel);
+}
+.react-flow__node.selected :is(.upload-node, .media-result, .generation-composer, .storyboard-result).border-accent {
+  box-shadow: 0 0 0 1px var(--accent);
 }
 .video-play {
   position: absolute;
