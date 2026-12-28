@@ -1,3 +1,8 @@
+import { trackCanvasImport } from '../application/canvasPersistFlush';
+import { extractManagedError } from '@/commands/managed';
+import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
+import { isDesktop } from '@/platform/runtime';
+import { useTranslation } from 'react-i18next';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
   clamp, sanitizePathSegment, sanitizeExportLabel, toCssAspectRatio, resolveExportOptions,
@@ -5,14 +10,7 @@ import {
 } from '../application/storyboardPresentation';
 import { VirtualStoryboardGrid } from '../ui/VirtualStoryboardGrid';
 import { StoryboardFrameCard } from '../ui/StoryboardFrameCard';
-import {
-  memo,
-  useEffect,
-  useMemo,
-  useState,
-  useCallback,
-  useRef,
-} from 'react';
+import { memo, useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Position,
@@ -91,6 +89,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
   const addDerivedExportNode = useCanvasStore((state) => state.addDerivedExportNode);
   const updateStoryboardFrame = useCanvasStore((state) => state.updateStoryboardFrame);
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
+  const { t } = useTranslation();
   const currentProjectName = useProjectStore((state) => state.currentProject?.name);
   const downloadPresetPaths = useSettingsStore((state) => state.downloadPresetPaths);
 
@@ -346,7 +345,9 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
           ? `分镜 ${frameIndex + 1}`
           : EXPORT_RESULT_DISPLAY_NAME.storyboardFrameEdit;
 
-        const prepared = await prepareNodeImage(sourceImage);
+        const projectId = useProjectStore.getState().getCurrentProject()?.id;
+        const prepared = await prepareNodeImage(sourceImage, undefined, projectId);
+        if (projectId !== useProjectStore.getState().getCurrentProject()?.id) return;
         addDerivedExportNode(
           id,
           prepared.imageUrl,
@@ -380,6 +381,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
       frameCount: orderedFrames.length,
     });
 
+    const projectId = useProjectStore.getState().getCurrentProject()?.id;
     setIsExporting(true);
     setExportError(null);
 
@@ -431,7 +433,6 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
           : 0;
 
       const mergeStart = performance.now();
-      const projectId = useProjectStore.getState().getCurrentProject()?.id;
       const mergeResult = await mergeStoryboardImages({
         frameSources,
         rows: gridRows,
@@ -480,7 +481,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
           dataUrlLength: mergedBlob.length,
         });
         const persistStart = performance.now();
-        finalImagePath = await persistImageLocally(mergedBlob);
+        finalImagePath = await persistImageLocally(mergedBlob, projectId);
         finalPreviewPath = finalImagePath;
         logger.info(`${EXPORT_TRACE_PREFIX} overlay-persisted`, {
           traceId,
@@ -495,10 +496,8 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
         gridRows,
         gridCols,
         frameNotes: metadataFrameNotes,
-      }).catch((error) => {
-        logger.warn('[StoryboardMetadata] embed failed on storyboard export', error);
-        return finalImagePath;
-      });
+      }, projectId);
+      if (projectId !== useProjectStore.getState().getCurrentProject()?.id) return;
       finalImagePath = imagePathWithMetadata;
       finalPreviewPath = imagePathWithMetadata;
       logger.info(`${EXPORT_TRACE_PREFIX} metadata-embedded`, {
@@ -533,12 +532,13 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
         elapsedMs: Math.round(performance.now() - traceStart),
         error,
       });
-      setExportError(error instanceof Error ? error.message : '导出失败');
+      setExportError(extractManagedError(error) ? getManagedErrorMessage(t, error)
+        : error instanceof Error ? error.message : t('toolDialog.processFailed'));
     } finally {
       setIsExporting(false);
     }
   }, [
-    addDerivedExportNode,
+    addDerivedExportNode, t,
     exportOptions,
     gridCols,
     gridRows,
@@ -586,13 +586,13 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
         throw new Error('该分镜没有可导出的图片');
       }
 
-      const rootDir = await resolvePackRootDir();
-      if (!rootDir) {
-        return;
-      }
-
       const normalizedProjectName = sanitizePathSegment(currentProjectName ?? '', '未命名项目');
-      const outputDir = await join(rootDir, normalizedProjectName);
+      let outputDir = '';
+      if (isDesktop()) {
+        const rootDir = await resolvePackRootDir();
+        if (!rootDir) return;
+        outputDir = await join(rootDir, normalizedProjectName);
+      }
       const fileProjectName = sanitizeExportLabel(normalizedProjectName, 40) || '项目';
       let firstSavedFilePath = '';
 
@@ -608,11 +608,13 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
         }
       }
 
+      if (!isDesktop()) return;
       setPackOutputDir(outputDir);
       setPackRevealFilePath(firstSavedFilePath);
       setIsPackDoneDialogOpen(true);
     } catch (error) {
-      setExportError(error instanceof Error ? error.message : '打包下载失败');
+      setExportError(extractManagedError(error) ? getManagedErrorMessage(t, error)
+        : error instanceof Error ? error.message : t('nodeToolbar.downloadImagesFailed'));
     } finally {
       setIsPackingSingleImages(false);
     }
@@ -621,7 +623,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
     isExporting,
     isPackingSingleImages,
     orderedFrames,
-    resolvePackRootDir,
+    resolvePackRootDir, t,
   ]);
 
   const handleOpenPackFolder = useCallback(async () => {
@@ -695,7 +697,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
             dragging={draggedFrameId === frame.id}
             asDropTarget={dropTargetFrameId === frame.id && draggedFrameId !== frame.id}
             onSortStart={handleSortStart} onSortHover={handleSortHover}
-            onTogglePicker={handleTogglePicker} onEditFrame={handleEditFrame} />;
+            onTogglePicker={handleTogglePicker} onEditFrame={item => void trackCanvasImport(handleEditFrame(item))} />;
         }}
       />
 
@@ -773,7 +775,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
           </div>
         </div>
 
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
           <UiButton
             size="sm"
             variant="muted"
@@ -784,8 +786,9 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
             }}
             disabled={isAnyExporting}
           >
-            <FolderOpen className={NODE_CONTROL_ICON_CLASS} />
-            {isPackingSingleImages ? '打包中...' : '打包下载'}
+            {isDesktop() ? <FolderOpen className={NODE_CONTROL_ICON_CLASS} /> : <Download className={NODE_CONTROL_ICON_CLASS} />}
+            {isDesktop() ? (isPackingSingleImages ? '打包中...' : '打包下载')
+              : t('nodeToolbar.downloadFrames')}
           </UiButton>
           <UiButton
             size="sm"
@@ -793,7 +796,7 @@ export const StoryboardNode = memo(({ id, data, selected, width, height }: Story
             className={`nodrag ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
             onClick={(event) => {
               event.stopPropagation();
-              void handleExport();
+              void trackCanvasImport(handleExport());
             }}
             disabled={isAnyExporting}
           >

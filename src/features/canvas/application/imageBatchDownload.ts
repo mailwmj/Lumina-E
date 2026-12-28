@@ -1,3 +1,5 @@
+import { resolveNodeDisplayName } from '../domain/nodeDisplay';
+import { isDesktop } from '@/platform/runtime';
 import {
   isExportImageNode,
   isUploadNode,
@@ -47,7 +49,7 @@ export function resolveDownloadableCanvasImages(
     return [{
       nodeId: node.id,
       source,
-      suggestedFileName: resolveImageFileStem(
+      suggestedFileName: !isDesktop() ? resolveNodeDisplayName(node.type, node.data) : resolveImageFileStem(
         resolveImageFileName(source, `node-${node.id}`)
       ),
     }];

@@ -1,3 +1,6 @@
+import { resolveNodeDisplayName } from '../domain/nodeDisplay';
+import { isDesktop } from '@/platform/runtime';
+import { useCanvasStore } from '@/stores/canvasStore';
 import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { save } from '@tauri-apps/plugin-dialog';
 import { dirname, downloadDir, join } from '@tauri-apps/api/path';
@@ -14,7 +17,12 @@ export async function downloadImage(source: string, options: { nodeId?: string; 
   const settings = useSettingsStore.getState();
   const fileName = resolveImageFileName(resolved, options.nodeId ? `node-${options.nodeId}` : 'image.png');
   try {
-    if (options.targetDir) {
+    if (!isDesktop()) {
+      const node = useCanvasStore.getState().nodes.find(item => item.id === options.nodeId);
+      const selected = await save({ defaultPath: node ? resolveNodeDisplayName(node.type, node.data) : fileName });
+      if (!selected) return 'cancelled';
+      await saveImageSourceToPath(resolved, selected);
+    } else if (options.targetDir) {
       await saveImageSourceToDirectory(resolved, options.targetDir, resolveImageFileStem(fileName));
       settings.setLastDownloadDirectory(options.targetDir);
     } else {

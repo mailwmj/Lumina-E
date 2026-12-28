@@ -1,4 +1,4 @@
-import { supportsCommand } from '@/platform/runtime';
+import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NodeToolbar as ReactFlowNodeToolbar } from '@xyflow/react';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -103,7 +103,7 @@ export const MultiSelectionActionToolbar = memo(({
         void showErrorDialog(message, t('common.error'));
       }
       if (result.savedPaths.length > 0) {
-        setLastDownloadDirectory(targetDir);
+        if (isDesktop()) setLastDownloadDirectory(targetDir);
         setSavedFeedback();
       } else {
         setFeedback('idle');
@@ -176,7 +176,7 @@ export const MultiSelectionActionToolbar = memo(({
 
   const buttonLabel = feedback === 'saved'
     ? t('nodeToolbar.downloadedImages', { count: downloadableImages.length })
-    : t('nodeToolbar.downloadAllImages', { count: downloadableImages.length });
+    : t(isDesktop() ? 'nodeToolbar.downloadAllImages' : 'nodeToolbar.downloadSeparately', { count: downloadableImages.length });
 
   return (
     <ReactFlowNodeToolbar
@@ -217,6 +217,10 @@ export const MultiSelectionActionToolbar = memo(({
           disabled={feedback === 'saving'}
           onClick={(event) => {
             event.stopPropagation();
+            if (!isDesktop()) {
+              void downloadToDirectory('');
+              return;
+            }
             if (downloadPresetPaths.length === 0) {
               void chooseDirectoryAndDownload();
               return;
