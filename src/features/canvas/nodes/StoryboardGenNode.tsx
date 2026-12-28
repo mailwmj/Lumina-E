@@ -14,7 +14,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Position, useStoreApi, useUpdateNodeInternals } from '@xyflow/react';
-import { Loader2, Minus, Plus, Sparkles, Wand2 } from '@/components/ui/icons';
+import { Loader2, Sparkles, Wand2 } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -63,6 +63,7 @@ import {
   resolveImageModelResolution,
   UNCONFIGURED_IMAGE_MODEL,
 } from '@/features/canvas/models';
+import { StoryboardGridStepper } from '@/features/canvas/ui/StoryboardGridStepper';
 import { ModelParamsControls } from '@/features/canvas/ui/ModelParamsControls';
 import { buildGenerationRecord } from '@/features/canvas/application/generationRecordSnapshot';
 import { extractManagedError } from '@/commands/managed';
@@ -107,11 +108,6 @@ const STORYBOARD_GEN_NODE_MIN_WIDTH_PX = 380; // Must fit ModelParamsControls mi
 const STORYBOARD_GEN_NODE_MIN_HEIGHT_PX = 380; // Increased to fit all components including 3-row global prompt
 const STORYBOARD_GLOBAL_PROMPT_HEIGHT_PX = 54; // 3 rows * ~13px line height + padding
 const STORYBOARD_GLOBAL_PROMPT_MARGIN_PX = 8; // mb-2 = 0.5rem = 8px
-const GRID_CONTROL_CONTAINER_CLASS = 'flex h-5 items-center gap-0.5 rounded-full border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-1';
-const GRID_CONTROL_LABEL_CLASS = 'text-[9px] text-text-muted';
-const GRID_CONTROL_BUTTON_CLASS = 'flex h-3 w-3 items-center justify-center rounded text-text-muted transition-colors hover:bg-[var(--ui-hover)] hover:text-text-dark';
-const GRID_CONTROL_ICON_CLASS = 'h-1.5 w-1.5';
-const GRID_CONTROL_VALUE_CLASS = 'min-w-[14px] text-center text-[9px] font-semibold text-text-dark';
 const GRID_SUMMARY_CLASS = 'flex h-5 items-center rounded-full border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-1.5 font-mono text-[9px] text-text-muted';
 const FRAME_GRID_GAP_PX = 2;
 const CONTROL_ROW_HEIGHT_PX = 20;
@@ -240,57 +236,6 @@ function areFrameDescriptionDraftsEqual(
   }
 
   return true;
-}
-
-type GridStepperControlProps = {
-  label: string;
-  value: number;
-  onDecrease: () => void;
-  onIncrease: () => void;
-};
-
-function GridStepperControl({
-  label,
-  value,
-  onDecrease,
-  onIncrease,
-}: GridStepperControlProps) {
-  const { t } = useTranslation();
-  const decreaseLabel = t('common.decrease', { name: label });
-  const increaseLabel = t('common.increase', { name: label });
-
-  return (
-    <div className={`frame-stepper ${GRID_CONTROL_CONTAINER_CLASS}`}>
-      <span className={GRID_CONTROL_LABEL_CLASS}>{label}</span>
-      <UiTooltip content={decreaseLabel}>
-        <button
-          type="button"
-          aria-label={decreaseLabel}
-          className={GRID_CONTROL_BUTTON_CLASS}
-          onClick={(event) => {
-            event.stopPropagation();
-            onDecrease();
-          }}
-        >
-          <Minus className={GRID_CONTROL_ICON_CLASS} />
-        </button>
-      </UiTooltip>
-      <span className={GRID_CONTROL_VALUE_CLASS}>{value}</span>
-      <UiTooltip content={increaseLabel}>
-        <button
-          type="button"
-          aria-label={increaseLabel}
-          className={GRID_CONTROL_BUTTON_CLASS}
-          onClick={(event) => {
-            event.stopPropagation();
-            onIncrease();
-          }}
-        >
-          <Plus className={GRID_CONTROL_ICON_CLASS} />
-        </button>
-      </UiTooltip>
-    </div>
-  );
 }
 
 function ratioValueToAspectRatioString(ratioValue: number): string {
@@ -1377,13 +1322,13 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       {/* Frame summary + grid settings */}
       <div className="storyboard-options mb-2.5 flex shrink-0 items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <GridStepperControl
+          <StoryboardGridStepper
             label={t('node.storyboardGen.rowsShort')}
             value={nodeData.gridRows}
             onDecrease={() => handleRowChange(-1)}
             onIncrease={() => handleRowChange(1)}
           />
-          <GridStepperControl
+          <StoryboardGridStepper
             label={t('node.storyboardGen.colsShort')}
             value={nodeData.gridCols}
             onDecrease={() => handleColChange(-1)}
