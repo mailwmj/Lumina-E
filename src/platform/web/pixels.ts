@@ -7,7 +7,7 @@ export async function decode(source: string) {
   try {
     return await createImageBitmap(blob, { imageOrientation: 'from-image' });
   } catch (cause) {
-    throw new Error(i18n.t('studio.unreadable'), { cause });
+    throw Object.assign(new Error(i18n.t('studio.unreadable')), { cause });
   }
 }
 

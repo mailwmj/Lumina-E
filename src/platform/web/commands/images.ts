@@ -6,11 +6,11 @@ import { decode, png, region, saveImage } from '../pixels';
 import { embedMetadata, readMetadata } from '../storyboardPng';
 import { sourceBlob } from './assets';
 
-interface Grid {
+type Grid = {
   rows: number;
   cols: number;
   lineThickness?: number;
-}
+};
 
 async function split(source: string, grid: Grid, output: (blob: Blob) => Promise<string>) {
   const image = await decode(source);
