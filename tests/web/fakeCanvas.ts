@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
@@ -14,7 +15,7 @@ const json = z.string().refine(text => {
   catch (error) { if (error instanceof SyntaxError) return false; throw error; }
 });
 const saveSchema = z.strictObject({
-  baseRevision: z.int().positive().nullable(), name: nonempty, nodeCount: z.int().nonnegative(),
+  baseRevision: z.int().positive().nullable(), name: nonempty, nodeCount: z.int32().nonnegative(),
   thumbnailUrl: z.string().nullable(), nodesJson: json, edgesJson: json, viewportJson: json, historyJson: json,
 });
 const patchSchema = z.union([z.strictObject({ name: nonempty }), z.strictObject({ viewportJson: json })]);
@@ -107,7 +108,7 @@ function identify(bytes: Buffer) {
 function content(asset: Asset, headers: Headers) {
   const { bytes, info } = asset;
   const responseHeaders = new Headers({ 'content-type': info.mime, 'x-content-type-options': 'nosniff',
-    'cache-control': 'private, no-cache', 'accept-ranges': 'bytes', etag: '"' + info.id + '"' });
+    'cache-control': 'private, no-cache', 'accept-ranges': 'bytes', etag: '"' + createHash('sha256').update(bytes).digest('hex') + '"' });
   if (headers.get('if-none-match') === responseHeaders.get('etag')) return new Response(null, { status: 304, headers: responseHeaders });
   const range = headers.get('range');
   if (!range) return new Response(new Uint8Array(bytes), { headers: responseHeaders });
@@ -135,12 +136,12 @@ export class FakeCanvas {
 
   next(key: string, fault: Fault) { this.faults.push({ key, fault }); }
 
-  hold(key: string) {
+  hold(key: string, fault: Fault = {}) {
     let start!: () => void;
     let release!: () => void;
     const started = new Promise<void>(resolve => { start = resolve; });
     const waiting = new Promise<void>(resolve => { release = resolve; });
-    this.next(key, { wait: () => { start(); return waiting; } });
+    this.next(key, { ...fault, wait: () => { start(); return waiting; } });
     return { started, release };
   }
 
@@ -150,7 +151,8 @@ export class FakeCanvas {
     const url = new URL(req.url);
     const path = url.pathname.replace(/^\/api\/canvas/, '');
     const key = req.method + ' ' + path;
-    const index = this.faults.findIndex(item => item.key === key || item.key === key + url.search);
+    const index = this.faults.findIndex(item => item.key === key || item.key === key + url.search
+      || (item.key.endsWith('/*') && key.startsWith(item.key.slice(0, -1))));
     const fault = index < 0 ? undefined : this.faults.splice(index, 1)[0].fault;
     if (fault?.wait || fault?.delayMs) {
       await Promise.race([fault.wait?.() ?? new Promise(resolve => setTimeout(resolve, fault.delayMs)),
@@ -257,9 +259,10 @@ export class FakeCanvas {
       if (!asset) return fail(404);
       if (!part) return Response.json(asset.info);
       if (part === 'content') return content(asset, req.headers);
-      if (part === 'preview' && asset.info.kind === 'image') return new Response(readFileSync(new URL('preview.webp', import.meta.url)), {
-        headers: { 'content-type': 'image/webp', 'x-content-type-options': 'nosniff' },
-      });
+      if (part === 'preview' && asset.info.kind === 'image') {
+        return content({ ...asset, bytes: readFileSync(new URL('preview.webp', import.meta.url)),
+          info: { ...asset.info, mime: 'image/webp' } }, req.headers);
+      }
       return fail(404);
     }
     if (resource !== 'projects') return fail(404);
@@ -287,12 +290,14 @@ export class FakeCanvas {
       if (!parsed.success) return fail(422);
       const { baseRevision, ...body } = parsed.data;
       const previous = projects.get(id);
+      if (!previous && (baseRevision !== null || [...this.owners.values()].some(owner => owner.projects.has(id)))) return fail(404);
       if ((previous?.revision ?? null) !== baseRevision) return fail(409);
       const json = [body.nodesJson, body.edgesJson, body.historyJson, body.viewportJson];
       if (Buffer.byteLength(json.join('')) > 12 * 1024 * 1024) return fail(413);
       const missing = new Set<string>();
       const refs = [body.nodesJson, body.historyJson, body.thumbnailUrl].join(' ');
-      for (const [, key] of refs.matchAll(/\/api\/canvas\/assets\/([\da-f-]{36})\//gi)) {
+      for (const [, raw] of refs.matchAll(/\/api\/canvas\/assets\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\//gi)) {
+        const key = raw.toLowerCase();
         const asset = assets.get(key);
         if (asset) asset.projects.add(id);
         else missing.add(key);
@@ -319,6 +324,8 @@ export class FakeCanvas {
       if (!parsed.success) return fail(422);
       const patch = parsed.data;
       if ('name' in patch) Object.assign(project, { name: patch.name, updatedAt: Date.now() });
+      else if (Buffer.byteLength(project.nodesJson + project.edgesJson + project.historyJson + patch.viewportJson)
+        > 12 * 1024 * 1024) return fail(413);
       else project.viewportJson = patch.viewportJson;
       return empty();
     }
