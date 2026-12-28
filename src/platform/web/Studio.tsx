@@ -1,3 +1,5 @@
+import '@fontsource-variable/inter';
+import './theme.css';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
