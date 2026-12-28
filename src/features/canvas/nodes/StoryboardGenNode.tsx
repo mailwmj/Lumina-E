@@ -1,3 +1,4 @@
+import { supportsCommand } from '@/platform/runtime';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
   type MouseEvent as ReactMouseEvent,
@@ -1533,24 +1534,26 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
                   className="ui-scrollbar nodrag nowheel relative z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden bg-transparent px-1.5 py-1 text-left text-[10px] leading-4 text-transparent caret-text-dark selection:text-transparent placeholder:text-text-muted/40 focus:border-accent/50 focus:outline-none whitespace-pre-wrap break-words"
                   style={{ scrollbarGutter: 'stable' }}
                 />
-                <UiTooltip content={t('node.imageEdit.polishPrompt')}>
-                  <button
-                    type="button"
-                    aria-label={t('node.imageEdit.polishPrompt')}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void handlePolishFrame(index);
-                    }}
-                    disabled={polishingFrameIndex === index}
-                    className="absolute right-0.5 top-0.5 z-20 rounded bg-[var(--ui-surface-elevated)] p-0.5 opacity-0 transition-opacity hover:bg-[var(--ui-hover)] hover:opacity-100 focus:opacity-100 group-hover:opacity-100"
-                  >
-                    {polishingFrameIndex === index ? (
-                      <Loader2 className="h-3 w-3 animate-spin text-accent" />
-                    ) : (
-                      <Wand2 className="h-3 w-3 text-text-muted" />
-                    )}
-                  </button>
-                </UiTooltip>
+                {supportsCommand('polish_text') && (
+                  <UiTooltip content={t('node.imageEdit.polishPrompt')}>
+                    <button
+                      type="button"
+                      aria-label={t('node.imageEdit.polishPrompt')}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void handlePolishFrame(index);
+                      }}
+                      disabled={polishingFrameIndex === index}
+                      className="absolute right-0.5 top-0.5 z-20 rounded bg-[var(--ui-surface-elevated)] p-0.5 opacity-0 transition-opacity hover:bg-[var(--ui-hover)] hover:opacity-100 focus:opacity-100 group-hover:opacity-100"
+                    >
+                      {polishingFrameIndex === index ? (
+                        <Loader2 className="h-3 w-3 animate-spin text-accent" />
+                      ) : (
+                        <Wand2 className="h-3 w-3 text-text-muted" />
+                      )}
+                    </button>
+                  </UiTooltip>
+                )}
               </div>
             );
           })}

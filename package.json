@@ -8,6 +8,9 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:web": "vite --mode web",
+    "build:web": "vite build --mode web",
+    "check:web-commands": "node scripts/check-web-commands.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "node scripts/run-tauri.mjs",
@@ -27,7 +30,7 @@
     "lint": "eslint src --max-warnings=0",
     "test": "vitest run",
     "verify:all": "npm run verify && npm run canvas-agent:test && vite build && npm run check:white-label -- dist && cargo test --locked --manifest-path src-tauri/Cargo.toml",
-    "verify": "npm run typecheck && npm run lint && npm run test",
+    "verify": "npm run check:web-commands && npm run typecheck && npm run lint && npm run test",
     "bench:canvas-drag": "node bench/canvas-drag/run.mjs"
   },
   "dependencies": {

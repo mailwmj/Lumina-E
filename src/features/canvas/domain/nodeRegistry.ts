@@ -1,3 +1,4 @@
+import { isDesktop, supportsCommand } from '@/platform/runtime';
 import {
   AUTO_REQUEST_ASPECT_RATIO,
   CANVAS_NODE_TYPES,
@@ -943,6 +944,26 @@ export function getAgentCreatableNodeTypes(): CanvasNodeType[] {
     .map((definition) => definition.type);
 }
 
+function availableInMenu({ type }: CanvasNodeDefinition): boolean {
+  switch (type) {
+    case CANVAS_NODE_TYPES.model3dGen:
+    case CANVAS_NODE_TYPES.model3dResult:
+    case CANVAS_NODE_TYPES.model3dSplit:
+      return isDesktop();
+    case CANVAS_NODE_TYPES.textGeneration:
+      return supportsCommand('generate_text');
+    case CANVAS_NODE_TYPES.upload:
+      return supportsCommand('prepare_node_image_binary');
+    case CANVAS_NODE_TYPES.audioUpload:
+    case CANVAS_NODE_TYPES.videoUpload:
+    case CANVAS_NODE_TYPES.audioUploadRef:
+    case CANVAS_NODE_TYPES.videoUploadRef:
+      return supportsCommand('import_video_reference_bytes');
+    default:
+      return true;
+  }
+}
+
 export function getMenuNodeDefinitions(): CanvasNodeDefinition[] {
   const prioritizedTypes = new Set<CanvasNodeType>(menuNodeTypeOrder);
   const orderedDefinitions = menuNodeTypeOrder
@@ -951,7 +972,7 @@ export function getMenuNodeDefinitions(): CanvasNodeDefinition[] {
   const unprioritizedDefinitions = Object.values(canvasNodeDefinitions)
     .filter((definition) => definition.visibleInMenu && !prioritizedTypes.has(definition.type));
 
-  return [...orderedDefinitions, ...unprioritizedDefinitions];
+  return [...orderedDefinitions, ...unprioritizedDefinitions].filter(availableInMenu);
 }
 
 export function nodeHasSourceHandle(type: CanvasNodeType): boolean {
@@ -973,6 +994,7 @@ export function getNodeTargetDataTypes(type: CanvasNodeType): CanvasDataType[] {
 export function getConnectMenuNodeTypes(handleType: 'source' | 'target'): CanvasNodeType[] {
   const fromSource = handleType === 'source';
   return Object.values(canvasNodeDefinitions)
+    .filter(availableInMenu)
     .filter((definition) => (fromSource
       ? definition.connectivity.connectMenu.fromSource
       : definition.connectivity.connectMenu.fromTarget))

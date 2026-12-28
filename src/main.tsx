@@ -5,20 +5,21 @@ import { listenForRuntimeEvents, RuntimeErrorBoundary } from "./lib/logger/runti
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
-import App from "./App";
+import App from "@/App";
+import { isDesktop } from "@/platform/runtime";
 import "./i18n";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "./index.css";
 import "react-image-crop/dist/ReactCrop.css";
 
-const runtime = isTauri()
+const runtime = isDesktop() && isTauri()
   ? listenForRuntimeEvents(window, (event) => invoke<void>("record_runtime_event", { event }))
   : null;
 if (import.meta.hot && runtime) import.meta.hot.dispose(runtime.dispose);
 
 const devMockReady: Promise<unknown> =
-  import.meta.env.DEV && new URLSearchParams(location.search).has("mockCanvas")
+  isDesktop() && import.meta.env.DEV && new URLSearchParams(location.search).has("mockCanvas")
     ? import("./dev/mockCanvasIpc")
     : Promise.resolve();
 

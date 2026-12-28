@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 import { useTranslation } from 'react-i18next';
+import { isDesktop } from '@/platform/runtime';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
 import { type TextAnnotationNodeData } from '@/features/canvas/domain/canvasNodes';
@@ -85,6 +86,7 @@ export const TextAnnotationNode = memo(({
                       target="_blank"
                       rel="noreferrer"
                       onClick={(event) => {
+                        if (!isDesktop()) return;
                         event.preventDefault();
                         handleMarkdownLinkClick(href);
                       }}

@@ -26,6 +26,8 @@ jobs:
       - run: npm run canvas-agent:test
       - run: npx vite build
       - run: npm run check:white-label -- dist
+      - run: npm run build:web
+      - run: npm run check:white-label -- dist-web
 
   rust:
     runs-on: macos-latest

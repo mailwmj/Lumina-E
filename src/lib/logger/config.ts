@@ -1,7 +1,8 @@
+import { preferenceKey } from '@/platform/runtime';
 import type { LogConfig } from './types';
 import { DEFAULT_LOG_CONFIG } from './types';
 
-export const STORAGE_KEY = 'itv.log.config';
+export const STORAGE_KEY = preferenceKey('itv.log.config');
 
 /**
  * Load log config from localStorage, falling back to defaults.

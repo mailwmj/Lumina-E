@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { invoke } from '@tauri-apps/api/core';
 import type { LogConfig, LogEntry } from './types';
 import { isLevelEnabled, resolveLevel } from './levels';
@@ -17,7 +18,7 @@ export class Transport {
     if (config.console) this.writeConsole(entry, config);
     useLogStore.getState().appendEntry(entry);
 
-    if (config.persist && this.isTauri()) {
+    if (config.persist && isDesktop() && this.isTauri()) {
       // The WebView may exit before the timer or any earlier IPC finishes.
       if (entry.level === 'warn' || entry.level === 'error') {
         void this.flush([entry]);

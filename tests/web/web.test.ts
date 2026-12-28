@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { FakeCanvas } from '../../../tests/web/fakeCanvas';
+import { FakeCanvas } from './fakeCanvas';
 
 let api: FakeCanvas;
 beforeEach(() => {
@@ -10,8 +10,8 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 it('passes raw bytes and options to implementations without wrapping or copying', async () => {
-  const { invoke } = await import('./core');
-  const { commands } = await import('./commands');
+  const { invoke } = await import('@/platform/web/core');
+  const { commands } = await import('@/platform/web/commands');
   const handler = vi.fn();
   Object.assign(commands, { prepare_node_image_binary: handler });
   const bytes = new Uint8Array([255, 0, 1]);
@@ -21,14 +21,14 @@ it('passes raw bytes and options to implementations without wrapping or copying'
   expect(handler.mock.calls[0][1]).toBe(options);
   await expect(invoke('managed_logout')).rejects.toThrow(/desktopOnly/);
   await expect(invoke('unregistered')).rejects.toThrow(/unregistered/);
-  const { listen } = await import('./event');
+  const { listen } = await import('@/platform/web/event');
   expect(await listen('event', vi.fn())).toBeTypeOf('function');
 });
 
 it('maps the session, pins the first actor and resumes only after a successful recheck', async () => {
-  const { invoke } = await import('./core');
-  const { canvasRequest } = await import('./http');
-  const { webSession } = await import('./session');
+  const { invoke } = await import('@/platform/web/core');
+  const { canvasRequest } = await import('@/platform/web/http');
+  const { webSession } = await import('@/platform/web/session');
   const states: string[] = [];
   webSession.subscribe(() => states.push(webSession.getState().status));
   expect(await invoke('managed_restore')).toEqual({ account: {
@@ -45,8 +45,8 @@ it('maps the session, pins the first actor and resumes only after a successful r
 });
 
 it.each(['user', 'organization'] as const)('blocks writes before and after switching %s', async key => {
-  const { restoreSession, webSession } = await import('./session');
-  const { canvasRequest } = await import('./http');
+  const { restoreSession, webSession } = await import('@/platform/web/session');
+  const { canvasRequest } = await import('@/platform/web/http');
   await restoreSession();
   const actor = api.actor;
   api.session[key].id = 'changed';
@@ -59,7 +59,7 @@ it.each(['user', 'organization'] as const)('blocks writes before and after switc
 });
 
 it('keeps the complete relative return URL on initial 401', async () => {
-  const { restoreSession } = await import('./session');
+  const { restoreSession } = await import('@/platform/web/session');
   const assign = vi.fn();
   vi.stubGlobal('location', { pathname: '/studio/', search: '?p=a&lang=zh', hash: '#node', assign });
   api.next('GET /api/auth/session', { status: 401 });
@@ -68,7 +68,7 @@ it('keeps the complete relative return URL on initial 401', async () => {
 });
 
 it.each([403, false, 500])('handles unavailable and retryable sessions (%s)', async value => {
-  const { restoreSession, webSession } = await import('./session');
+  const { restoreSession, webSession } = await import('@/platform/web/session');
   if (value === false) api.session.canvas = false;
   else api.next('GET /api/auth/session', { status: value });
   await restoreSession();
@@ -83,8 +83,8 @@ it.each([
   [413, 'input_too_large', false], [422, 'invalid_input', false], [429, 'rate_limited', true],
   [503, 'control_plane_unavailable', true],
 ] as const)('classifies HTTP %i without showing server text', async (status, code, retryable) => {
-  const { restoreSession } = await import('./session');
-  const { canvasRequest } = await import('./http');
+  const { restoreSession } = await import('@/platform/web/session');
+  const { canvasRequest } = await import('@/platform/web/http');
   await restoreSession();
   api.next('GET /projects', { status, message: 'private text' });
   const request = canvasRequest('/projects');
@@ -93,8 +93,8 @@ it.each([
 });
 
 it('distinguishes disconnection and deadline while a request is held', async () => {
-  const { restoreSession } = await import('./session');
-  const { canvasRequest } = await import('./http');
+  const { restoreSession } = await import('@/platform/web/session');
+  const { canvasRequest } = await import('@/platform/web/http');
   await restoreSession();
   api.next('GET /projects', { disconnect: true });
   await expect(canvasRequest('/projects')).rejects.toMatchObject({ kind: 'network', retryable: true });
@@ -103,4 +103,38 @@ it('distinguishes disconnection and deadline while a request is held', async () 
   await gate.started;
   await expect(request).rejects.toMatchObject({ kind: 'timeout', code: 'upstream_timeout' });
   gate.release();
+});
+
+it('returns binary content with the original actor, preserving multipart headers', async () => {
+  const { restoreSession } = await import('@/platform/web/session');
+  const { canvasRequest } = await import('@/platform/web/http');
+  await restoreSession();
+  const id = crypto.randomUUID();
+  await canvasRequest(`/projects/${id}`, { method: 'PUT', body: JSON.stringify({
+    baseRevision: null, name: 'media', nodeCount: 0, nodesJson: '[]', edgesJson: '[]',
+    historyJson: '{}', viewportJson: '{}', thumbnailUrl: null,
+  }) });
+  const form = new FormData();
+  const bytes = await import('node:fs').then(fs => fs.readFileSync(new URL('mock.mp4', import.meta.url)));
+  form.set('file', new Blob([bytes]), 'clip.mp4');
+  form.set('kind', 'video');
+  const asset = await canvasRequest<{ id: string }>(`/projects/${id}/assets`, { method: 'POST', body: form });
+  const blob = await canvasRequest(`/assets/${asset.id}/content`, { responseType: 'blob' });
+  expect(blob.type).toBe('video/mp4');
+  expect(await blob.arrayBuffer()).toEqual(new Uint8Array(bytes).buffer);
+  expect(api.requests.at(-1)?.headers.get('X-Canvas-Actor')).toBe(api.actor);
+});
+
+it('does not let a delayed recheck unlock the editor after a newer change', async () => {
+  const { restoreSession, webSession } = await import('@/platform/web/session');
+  await restoreSession();
+  const gate = api.hold('GET /api/auth/session');
+  const late = restoreSession();
+  await gate.started;
+  api.session.user.id = 'bob';
+  await restoreSession();
+  api.session.user.id = 'alice';
+  gate.release();
+  await late;
+  expect(webSession.getState().status).toBe('changed');
 });

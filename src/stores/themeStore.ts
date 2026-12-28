@@ -1,3 +1,4 @@
+import { preferenceKey } from '@/platform/runtime';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
@@ -26,7 +27,7 @@ export const useThemeStore = create<ThemeState>()(
       },
     }),
     {
-      name: 'theme-storage',
+      name: preferenceKey('theme-storage'),
     }
   )
 );

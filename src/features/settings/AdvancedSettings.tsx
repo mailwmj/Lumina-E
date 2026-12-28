@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { useTranslation } from 'react-i18next';
 
 import { CrashReporting } from '@/features/settings/CrashReporting';
@@ -27,10 +28,12 @@ export function AdvancedSettings() {
         />
       </SettingsPageSection>
 
-      <SettingsPageSection title={t('settings.logging')}>
-        <LoggingSettings />
-        <CrashReporting />
-      </SettingsPageSection>
+      {isDesktop() && (
+        <SettingsPageSection title={t('settings.logging')}>
+          <LoggingSettings />
+          <CrashReporting />
+        </SettingsPageSection>
+      )}
     </div>
   );
 }

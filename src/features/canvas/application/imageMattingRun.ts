@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import type { TFunction } from 'i18next';
 import { v4 as uuidv4 } from 'uuid';
 import { create } from 'zustand';
@@ -109,15 +110,15 @@ const isNodeTokenActive = (flightKey: string, token: symbol): boolean =>
 const isModel3dTokenActive = (flightKey: string, token: symbol): boolean =>
   inFlightModel3dTokens.get(flightKey)?.token === token;
 
-let lastObservedProjectId = resolveActiveProjectId();
-useProjectStore.subscribe(() => {
+let lastObservedProjectId = isDesktop() ? resolveActiveProjectId() : null;
+if (isDesktop()) useProjectStore.subscribe(() => {
   const nextProjectId = resolveActiveProjectId();
   if (nextProjectId === lastObservedProjectId) return;
   lastObservedProjectId = nextProjectId;
   useImageMattingStore.setState({ nodes: {}, runningModel3dIds: {} });
 });
 
-useCanvasStore.subscribe((state, prevState) => {
+if (isDesktop()) useCanvasStore.subscribe((state, prevState) => {
   if (state.nodes === prevState.nodes) return;
   const runtime = useImageMattingStore.getState();
   if (

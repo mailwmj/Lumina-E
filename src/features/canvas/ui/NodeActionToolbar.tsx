@@ -1,3 +1,4 @@
+import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { useImageCopy } from './ImageCopyButton';
 import { downloadImage } from '../application/imageDownload';
 import {
@@ -134,7 +135,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
   const isStoryboardGen = isStoryboardGenNode(node);
   const isStoryboardSplit = isStoryboardSplitNode(node);
   const canCopyStoryboardText = isStoryboardGen || isStoryboardSplit;
-  const tools = useMemo(() => getNodeToolPlugins(node), [node]);
+  const tools = useMemo(() => supportsCommand('crop_image_source') ? getNodeToolPlugins(node) : [], [node]);
   const ungroupNode = useCanvasStore((state) => state.ungroupNode);
   const canReupload = isUploadNode(node) && Boolean(node.data.imageUrl);
   const downloadPresetPaths = useSettingsStore((state) => state.downloadPresetPaths);
@@ -390,7 +391,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     [closeDownloadMenu, node.id, setLastDownloadDirectory, videoSource]
   );
 
-  const isModel3dResultReady = isModel3dResultNode(node)
+  const isModel3dResultReady = isDesktop() && isModel3dResultNode(node)
     && !node.data.isGenerating
     && !node.data.generationError;
   const model3dDownloadOptions = useMemo(
@@ -436,13 +437,13 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
     && !node.data.isGenerating
     && !node.data.generationError;
   const copyImageSource = (isUploadNode(node) || isExportImageNode(node)) ? node.data.imageUrl || null : null;
-  const canCopyImage = Boolean(copyImageSource);
+  const canCopyImage = supportsCommand('copy_image_source_to_clipboard') && Boolean(copyImageSource);
   const imageCopy = useImageCopy(copyImageSource);
   const isImageNode = isUploadNode(node) || isExportImageNode(node);
   // Without an image_matting model in the catalog the entry point must not exist at all.
   const managedModels = useManagedCatalogStore((state) => state.models);
   const hasImageMattingModel = useMemo(
-    () => listManagedImageMattingModels(managedModels).length > 0,
+    () => isDesktop() && listManagedImageMattingModels(managedModels).length > 0,
     [managedModels]
   );
   const canRemoveBackground = hasImageMattingModel
@@ -514,7 +515,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
       onSelect: () => canvasEventBus.publish('agent/add-references', { nodeIds: [node.id] }),
     });
   }
-  if (hasOrigin) {
+  if (isDesktop() && hasOrigin) {
     actions.push({
       id: 'openConversation', icon: <MessageSquareText className={ICON_CLASS} />, label: t('agent.toolbar.openConversation'),
       onSelect: () => canvasEventBus.publish('agent/open-origin', { nodeId: node.id }),
@@ -566,7 +567,8 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
         onSelect: () => void handleRemoveBackground(),
       });
     }
-    if (canHandleImage || canHandleVideo) {
+    if ((canHandleImage && supportsCommand('save_image_source_to_path'))
+      || (canHandleVideo && supportsCommand('save_video_source_to_path'))) {
       actions.push({
         id: 'download', icon: <Download className={ICON_CLASS} />, label: t('nodeToolbar.download'),
         onSelect: (event) => {

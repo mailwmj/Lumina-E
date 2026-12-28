@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { logger } from '@/lib/logger';
 
@@ -8,7 +9,7 @@ export interface RuntimeSystemInfo {
 }
 
 export async function getRuntimeSystemInfo(): Promise<RuntimeSystemInfo | null> {
-  if (!isTauri()) {
+  if (!isDesktop() || !isTauri()) {
     return null;
   }
 

@@ -1,3 +1,4 @@
+import { preferenceKey } from '@/platform/runtime';
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
@@ -20,6 +21,7 @@ i18n
       escapeValue: false,
     },
     detection: {
+      lookupLocalStorage: preferenceKey('i18nextLng'),
       order: ['localStorage', 'navigator'],
       caches: ['localStorage'],
     },

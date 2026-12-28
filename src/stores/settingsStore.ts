@@ -1,3 +1,4 @@
+import { isDesktop, preferenceKey } from '@/platform/runtime';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { logger } from '@/lib/logger';
@@ -721,7 +722,13 @@ export const useSettingsStore = create<SettingsState>()(
       setActiveVideoApiId: (id) => set({ activeVideoApiId: id }),
     }),
     {
-      name: 'settings-storage',
+      name: preferenceKey('settings-storage'),
+      partialize: (state) => {
+        if (isDesktop()) return state;
+        const { imagePolishConfig, textPolishConfig, externalAgentConnection, videoApis,
+          downloadPresetPaths, lastDownloadDirectory, ...preferences } = state;
+        return preferences;
+      },
       version: 35,
       onRehydrateStorage: () => {
         return (_state, error) => {

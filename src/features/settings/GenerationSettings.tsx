@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { useTranslation } from 'react-i18next';
 
 import { AgentSettings } from '@/features/settings/AgentSettings';
@@ -12,18 +13,22 @@ export function GenerationSettings() {
 
   return (
     <div>
-      <SettingsPageSection title={t('settings.sectionPromptPolish')}>
-        <PromptPolishSettings
-          imagePolishConfig={settings.imagePolishConfig}
-          textPolishConfig={settings.textPolishConfig}
-          onImagePolishConfigChange={settings.setImagePolishConfig}
-          onTextPolishConfigChange={settings.setTextPolishConfig}
-        />
-      </SettingsPageSection>
+      {isDesktop() && (
+        <SettingsPageSection title={t('settings.sectionPromptPolish')}>
+          <PromptPolishSettings
+            imagePolishConfig={settings.imagePolishConfig}
+            textPolishConfig={settings.textPolishConfig}
+            onImagePolishConfigChange={settings.setImagePolishConfig}
+            onTextPolishConfigChange={settings.setTextPolishConfig}
+          />
+        </SettingsPageSection>
+      )}
 
-      <SettingsPageSection title={t('settings.sectionAgent')}>
-        <AgentSettings />
-      </SettingsPageSection>
+      {isDesktop() && (
+        <SettingsPageSection title={t('settings.sectionAgent')}>
+          <AgentSettings />
+        </SettingsPageSection>
+      )}
 
       <SettingsPageSection title={t('settings.sectionStoryboard')}>
         <SettingsCheckboxCard

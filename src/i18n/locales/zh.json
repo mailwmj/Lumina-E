@@ -1,4 +1,16 @@
 {
+  "studio": {
+    "back": "返回 Pic Agent",
+    "preview": "预览画布",
+    "previewTitle": "预览画布（不保存）",
+    "previewHint": "可以先试用空画布。预览中的内容不会保存。",
+    "unavailable": "当前账号暂时无法使用画布。",
+    "error": "暂时无法验证登录状态，请重试。",
+    "expired": "登录已失效，画布已暂停。请在新标签页登录原账号，再回到这里继续编辑。",
+    "changed": "账号或企业已更换。重新载入后将打开当前账号的画布，未保存的内容将丢失。",
+    "reload": "重新载入",
+    "retry": "重试"
+  },
   "credits": {
     "estimate": "预计消耗 {{amount}} 积分",
     "unknown": "积分暂时无法估算"

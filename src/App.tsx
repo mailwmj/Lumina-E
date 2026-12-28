@@ -8,8 +8,6 @@ import { Loader2 } from './components/ui/icons';
 import { TitleBar } from './components/TitleBar';
 import { LogPanel } from '@/lib/logger/LogPanel';
 import { useLogPanelHotkey } from '@/lib/logger/useLogPanelHotkey';
-import { SettingsDialog } from './components/SettingsDialog';
-import { GlobalErrorDialog } from './components/GlobalErrorDialog';
 import { ProjectRecovery } from './features/project/ProjectRecovery';
 import { ProjectManager } from './features/project/ProjectManager';
 import { BatchImageCropWorkbench } from './features/batch-image-crop/BatchImageCropWorkbench';
@@ -17,9 +15,7 @@ import { listenManagedSessionChanged } from './commands/managed';
 import { ChangePasswordPage } from './features/managed/ChangePasswordPage';
 import { LoginPage } from './features/managed/LoginPage';
 import { useManagedSessionStore } from './features/managed/managedSessionStore';
-import { useThemeStore } from './stores/themeStore';
 import { flushAllPendingPersists, useProjectStore } from './stores/projectStore';
-import { useSettingsStore } from './stores/settingsStore';
 import { logger } from '@/lib/logger';
 import { AppUpdateNotice } from '@/features/app-update/AppUpdateNotice';
 import type { UpdateSettings } from '@/features/app-update/AppUpdateSettings';
@@ -28,19 +24,7 @@ import { useCanvasStore } from '@/stores/canvasStore';
 import { flushCanvasPersist } from '@/features/canvas/application/canvasPersistFlush';
 import { flushAgentThreadPersists } from '@/features/agent/application/agentThreadService';
 import { createWindowCloseHandler } from '@/application/windowClose';
-import {
-  subscribeOpenGlobalErrorDialog,
-  type GlobalErrorDialogDetail,
-} from './features/app/errorDialogEvents';
-import {
-  subscribeOpenSettingsDialog,
-  type OpenSettingsEventDetail,
-} from './features/settings/settingsEvents';
-import {
-  getAccentForeground,
-  hexToRgbChannels,
-  normalizeAccentColor,
-} from './features/settings/application/accentColor';
+import { useAppShell } from './useAppShell';
 
 async function flushBeforeExit() {
   flushCanvasPersist();
@@ -59,11 +43,7 @@ function DesktopApp() {
 function AppShell({ appUpdate }: { appUpdate?: UpdateSettings }) {
   const { t } = useTranslation();
   useLogPanelHotkey();
-  const { theme } = useThemeStore();
-  const accentColor = useSettingsStore((state) => state.accentColor);
-  const [showSettings, setShowSettings] = useState(false);
-  const [settingsTarget, setSettingsTarget] = useState<OpenSettingsEventDetail>({});
-  const [globalError, setGlobalError] = useState<GlobalErrorDialogDetail | null>(null);
+  const { openSettings, closeSettings, dialogs } = useAppShell(appUpdate);
   const [activeHomeTool, setActiveHomeTool] = useState<'batch-crop' | null>(null);
   const homeToolBackHandlerRef = useRef<() => void>(() => undefined);
   const beforeWindowCloseRef = useRef<(() => boolean) | null>(null);
@@ -77,26 +57,6 @@ function AppShell({ appUpdate }: { appUpdate?: UpdateSettings }) {
   const managedStatus = useManagedSessionStore((state) => state.status);
   const restoreManagedSession = useManagedSessionStore((state) => state.restore);
   const handleManagedSessionChanged = useManagedSessionStore((state) => state.handleSessionChanged);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-  }, [theme]);
-
-  useEffect(() => {
-    const root = document.documentElement;
-    const isMac =
-      typeof navigator !== 'undefined'
-      && /(Mac|iPhone|iPad|iPod)/i.test(`${navigator.platform} ${navigator.userAgent}`);
-    root.dataset.platform = isMac ? 'macos' : 'default';
-  }, []);
-
-  useEffect(() => {
-    const root = document.documentElement;
-    const normalized = normalizeAccentColor(accentColor);
-    root.style.setProperty('--accent', normalized);
-    root.style.setProperty('--accent-rgb', hexToRgbChannels(normalized));
-    root.style.setProperty('--accent-foreground', getAccentForeground(normalized));
-  }, [accentColor]);
 
   useEffect(() => {
     let disposed = false;
@@ -118,28 +78,13 @@ function AppShell({ appUpdate }: { appUpdate?: UpdateSettings }) {
 
   useEffect(() => {
     if (!managedSession) {
-      setShowSettings(false);
+      closeSettings();
       return;
     }
     if (!managedSession.account.must_change_password) {
       void hydrate();
     }
-  }, [hydrate, managedSession]);
-
-  useEffect(() => {
-    const unsubscribe = subscribeOpenGlobalErrorDialog((detail) => {
-      setGlobalError(detail);
-    });
-    return unsubscribe;
-  }, []);
-
-  useEffect(() => {
-    const unsubscribe = subscribeOpenSettingsDialog((detail) => {
-      setSettingsTarget(detail);
-      setShowSettings(true);
-    });
-    return unsubscribe;
-  }, []);
+  }, [hydrate, managedSession, closeSettings]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -243,10 +188,7 @@ function AppShell({ appUpdate }: { appUpdate?: UpdateSettings }) {
     <ReactFlowProvider>
       <div className="w-full h-full flex flex-col bg-bg-dark">
         <TitleBar
-          onSettingsClick={() => {
-            setSettingsTarget({});
-            setShowSettings(true);
-          }}
+          onSettingsClick={openSettings}
           showBackButton={Boolean(currentProjectId || activeHomeTool)}
           onBackClick={activeHomeTool ? () => homeToolBackHandlerRef.current() : closeProject}
           contextTitle={activeHomeTool ? t('batchCrop.entry') : undefined}
@@ -266,20 +208,7 @@ function AppShell({ appUpdate }: { appUpdate?: UpdateSettings }) {
           )}
         </main>
 
-        <SettingsDialog
-          isOpen={showSettings}
-          onClose={() => setShowSettings(false)}
-          initialCategory={settingsTarget.category}
-          appUpdate={appUpdate}
-        />
-        <GlobalErrorDialog
-          isOpen={Boolean(globalError)}
-          title={globalError?.title ?? ''}
-          message={globalError?.message ?? ''}
-          details={globalError?.details}
-          copyText={globalError?.copyText}
-          onClose={() => setGlobalError(null)}
-        />
+        {dialogs}
         {import.meta.env.DEV && <LogPanel />}
       </div>
     </ReactFlowProvider>

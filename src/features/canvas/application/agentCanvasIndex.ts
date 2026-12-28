@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { create } from 'zustand';
 import type { CanvasNode } from '../domain/canvasNodes';
 import { getNodeSourceDataTypes } from '../domain/nodeRegistry';
@@ -18,7 +19,7 @@ export const useAgentCanvasIndex = create<AgentCanvasIndexState>((set) => ({
 
 // Accept the same data projection used by the toolbars as well as full canvas nodes.
 export function canAddNodeToAgentChat(node: Pick<CanvasNode, 'type' | 'data'>): boolean {
-  return Boolean(node.type && getNodeSourceDataTypes(node.type).includes('image'))
+  return isDesktop() && Boolean(node.type && getNodeSourceDataTypes(node.type).includes('image'))
     && Boolean(node.data.previewImageUrl || node.data.imageUrl)
     && node.data.isGenerating !== true;
 }

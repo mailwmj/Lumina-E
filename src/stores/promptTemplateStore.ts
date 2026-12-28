@@ -1,3 +1,4 @@
+import { isDesktop, preferenceKey } from '@/platform/runtime';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { logger } from '@/lib/logger';
@@ -58,7 +59,8 @@ export const usePromptTemplateStore = create<PromptTemplateState>()(
       },
     }),
     {
-      name: 'prompt-template-storage',
+      name: preferenceKey('prompt-template-storage'),
+      skipHydration: !isDesktop(),
       version: 1,
       onRehydrateStorage: () => {
         return (_state, error) => {

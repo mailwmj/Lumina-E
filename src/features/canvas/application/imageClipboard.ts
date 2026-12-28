@@ -1,3 +1,4 @@
+import { supportsCommand } from '@/platform/runtime';
 import { copyImageSourceToClipboard } from '@/commands/image';
 import { logger } from '@/lib/logger';
 import { isExportImageNode, isImageEditNode, isUploadNode, type CanvasWorkflowNode } from '../domain/canvasNodes';
@@ -41,7 +42,7 @@ export class CanvasImageClipboardSession {
     this.clear();
     if (!nodes.length || isCanvasTypingTarget(target)) return null;
     this.claimNodes();
-    if (nodes.length !== 1) return null;
+    if (!supportsCommand('copy_image_source_to_clipboard') || nodes.length !== 1) return null;
     const source = getNodeClipboardImage(nodes[0]);
     if (!source) return null;
     const copy = this.ports.copy(source);

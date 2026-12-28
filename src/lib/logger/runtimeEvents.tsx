@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { Component, type ReactNode } from 'react';
 import { loadConfig } from './config';
 
@@ -19,7 +20,7 @@ type Fault = {
 export type RuntimeEvent = Fault | { kind: 'action'; action: Action };
 
 export function recordRuntimeAction(action: Action): void {
-  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+  if (isDesktop() && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
     window.dispatchEvent(new CustomEvent(ACTION_EVENT, { detail: action }));
   }
 }

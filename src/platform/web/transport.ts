@@ -44,16 +44,17 @@ async function responseError(response: Response, path: string) {
   return new CanvasError(byStatus[status] ?? apiCodes.get(apiCode ?? '') ?? 'invalid_input', false, 'http', status, apiCode);
 }
 
-export type RequestOptions = RequestInit & { timeoutMs?: number };
+export type RequestOptions = RequestInit & { timeoutMs?: number; responseType?: 'blob' | 'json' };
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { timeoutMs = 30000, ...init } = options;
+  const { timeoutMs = 30000, responseType, ...init } = options;
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
   try {
     const response = await fetch(path, { ...init, credentials: 'same-origin', cache: 'no-store', signal });
     if (!response.ok) throw await responseError(response, path);
     if (response.status === 204) return undefined as T;
+    if (responseType === 'blob') return await response.blob() as T;
     return await response.json();
   } catch (error) {
     if (init.signal?.aborted) throw error;

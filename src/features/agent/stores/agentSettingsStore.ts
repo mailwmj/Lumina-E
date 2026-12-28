@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
@@ -75,6 +76,7 @@ export const useAgentSettingsStore = create<AgentSettingsState>()(
     }),
     {
       name: 'agent-settings-storage',
+      skipHydration: !isDesktop(),
       version: 2,
       migrate: (persisted) => {
         const record = (persisted ?? {}) as Partial<AgentSettingsState>;

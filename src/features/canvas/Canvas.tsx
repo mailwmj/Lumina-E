@@ -1,3 +1,4 @@
+import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { recordRuntimeAction } from '@/lib/logger/runtimeEvents';
 import { copyCanvasSelection, handleCanvasPasteShortcut, handleCanvasImagePaste } from './application/canvasClipboard';
 import { CanvasImageClipboardSession, isCanvasTypingTarget } from './application/imageClipboard';
@@ -665,6 +666,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
   useEffect(() => {
     const pendingRelayNodes = nodes.filter((node) => {
+      if (!isDesktop() && node.type === CANVAS_NODE_TYPES.model3dResult) return false;
       if (node.type !== CANVAS_NODE_TYPES.model3dResult && node.type !== CANVAS_NODE_TYPES.exportVideo) {
         return false;
       }
@@ -699,6 +701,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   }, [nodes, t]);
 
   useEffect(() => {
+    if (!isDesktop()) return;
     // Legacy v0.2.65 compatibility: resume older saved matting placeholders (no new ones are created).
     const pendingMattingNodes = nodes.filter((node) => {
       if (node.type !== CANVAS_NODE_TYPES.exportImage) return false;
@@ -1328,6 +1331,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
   const addCanvasMedia = useCallback(async (sources: (string | File)[], position: { x: number; y: number }) => {
     const projectId = getCurrentProject()?.id;
+    if (!supportsCommand('prepare_node_image_binary')) {
+      void showErrorDialog(t('studio.previewHint'), t('studio.preview'));
+      return;
+    }
     const { items, failures } = await prepareCanvasMediaImportBatch(sources, projectId, useUploadFilenameAsNodeTitle);
     if (projectId !== getCurrentProject()?.id) return;
     if (items.length > 0) {
@@ -1616,13 +1623,13 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         const sizeMap = new Map<string, { width: number; height: number }>();
         for (const sourceNode of sourceNodes) {
           let data = cloneNodeData(sourceNode.data);
-          if (sourceNode.type === CANVAS_NODE_TYPES.model3dResult) {
+          if (isDesktop() && sourceNode.type === CANVAS_NODE_TYPES.model3dResult) {
             data = sanitizeDuplicatedModel3dNodeData(data as Record<string, unknown>) as typeof data;
           }
           if (sourceNode.type === CANVAS_NODE_TYPES.exportVideo) {
             data = { ...data, videoRequestId: null, relayJobId: null };
           }
-          if (sourceNode.type === CANVAS_NODE_TYPES.exportImage && 'relayJobId' in (data as Record<string, unknown>)) {
+          if (isDesktop() && sourceNode.type === CANVAS_NODE_TYPES.exportImage && 'relayJobId' in (data as Record<string, unknown>)) {
             data = sanitizeDuplicatedMattingNodeData(data as Record<string, unknown>) as typeof data;
           }
           if ('isGenerating' in (data as Record<string, unknown>)) {
@@ -2285,13 +2292,15 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         <SelectedNodeOverlay />
       </ReactFlow>
 
-      <CanvasExternalAgentBridge
-        projectId={currentProjectId ?? ''}
-        projectName={currentProjectName}
-        nodes={nodes}
-        edges={edges}
-        selectedNodeIds={selectedNodeIds}
-      />
+      {isDesktop() && (
+        <CanvasExternalAgentBridge
+          projectId={currentProjectId ?? ''}
+          projectName={currentProjectName}
+          nodes={nodes}
+          edges={edges}
+          selectedNodeIds={selectedNodeIds}
+        />
+      )}
 
       <MultiSelectionConnector
         enabled={hasMultiSelectionConnector}

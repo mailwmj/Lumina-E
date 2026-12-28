@@ -1,3 +1,4 @@
+import { supportsCommand } from '@/platform/runtime';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NodeToolbar as ReactFlowNodeToolbar } from '@xyflow/react';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -50,7 +51,7 @@ export const MultiSelectionActionToolbar = memo(({
   const lastDownloadDirectory = useSettingsStore((state) => state.lastDownloadDirectory);
   const setLastDownloadDirectory = useSettingsStore((state) => state.setLastDownloadDirectory);
   const downloadableImages = useMemo(
-    () => resolveDownloadableCanvasImages(selectedNodes),
+    () => supportsCommand('save_image_source_to_directory') ? resolveDownloadableCanvasImages(selectedNodes) : [],
     [selectedNodes]
   );
   const selectedNodeIds = useMemo(

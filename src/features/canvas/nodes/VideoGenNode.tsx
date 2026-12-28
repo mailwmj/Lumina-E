@@ -1,3 +1,4 @@
+import { supportsCommand } from '@/platform/runtime';
 import { credits } from '@/features/managed/generationCredits';
 import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
@@ -631,25 +632,27 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
           </UiSelect>
         </div>
 
-        <UiTooltip content={t('node.imageEdit.polishPrompt')}>
-          <UiButton
-            aria-label={t('node.imageEdit.polishPrompt')}
-            onClick={(event) => {
-              event.stopPropagation();
-              void handlePolish();
-            }}
-            variant="muted"
-            size="sm"
-            className={`nodrag nowheel shrink-0 ${NODE_CONTROL_ICON_BUTTON_CLASS}`}
-            disabled={isPolishing || !model || !!pendingImage}
-          >
-            {isPolishing ? (
-              <Loader2 className={`${NODE_CONTROL_ICON_CLASS} animate-spin`} strokeWidth={2.8} />
-            ) : (
-              <Wand2 className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
-            )}
-          </UiButton>
-        </UiTooltip>
+        {supportsCommand('polish_text') && (
+          <UiTooltip content={t('node.imageEdit.polishPrompt')}>
+            <UiButton
+              aria-label={t('node.imageEdit.polishPrompt')}
+              onClick={(event) => {
+                event.stopPropagation();
+                void handlePolish();
+              }}
+              variant="muted"
+              size="sm"
+              className={`nodrag nowheel shrink-0 ${NODE_CONTROL_ICON_BUTTON_CLASS}`}
+              disabled={isPolishing || !model || !!pendingImage}
+            >
+              {isPolishing ? (
+                <Loader2 className={`${NODE_CONTROL_ICON_CLASS} animate-spin`} strokeWidth={2.8} />
+              ) : (
+                <Wand2 className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
+              )}
+            </UiButton>
+          </UiTooltip>
+        )}
 
         <div className="ml-auto" />
 

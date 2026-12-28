@@ -2,22 +2,40 @@ import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { crc32, deflateSync } from 'node:zlib';
+import { z } from 'zod';
 import sizeOf from 'buffer-image-size';
-import type { Route } from 'playwright-core';
+import type { Frame, Route } from 'playwright-core';
 import type { PublicModel } from '../../src/commands/managed';
 import type { ProjectRecord } from '../../src/commands/projectState';
 
-const ratios = ['1:1', '16:9', '9:16', '4:3', '3:4'];
+const nonempty = z.string().min(1);
+const json = z.string().refine(text => {
+  try { JSON.parse(text); return true; }
+  catch (error) { if (error instanceof SyntaxError) return false; throw error; }
+});
+const saveSchema = z.strictObject({
+  baseRevision: z.int().positive().nullable(), name: nonempty, nodeCount: z.int().nonnegative(),
+  thumbnailUrl: z.string().nullable(), nodesJson: json, edgesJson: json, viewportJson: json, historyJson: json,
+});
+const patchSchema = z.union([z.strictObject({ name: nonempty }), z.strictObject({ viewportJson: json })]);
+const base = { clientRequestId: z.uuid(), projectId: z.uuid(), modelId: nonempty, prompt: nonempty,
+  aspectRatio: nonempty, resolution: nonempty };
+const ids = z.array(z.uuid());
+const jobSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ ...base, kind: z.literal('image'), referenceAssetIds: ids, transparentBackground: z.boolean() }),
+  z.strictObject({ ...base, kind: z.literal('video'), mode: z.enum(['text', 'reference', 'frames']),
+    seconds: z.int().positive(), imageAssetIds: ids, videoAssetIds: ids, audioAssetIds: ids }),
+]);
 const models = [
-  { public_model_id: 'mock-image', capability: 'image', display_name: '模拟图片', sort_order: 1,
-    supports_edit: true, max_reference_images: 8, options: {
-      aspect_ratios: ratios, resolutions: ['1K', '2K'], default_aspect_ratio: '1:1', default_resolution: '1K',
+  { public_model_id: 'mock-image', capability: 'image', display_name: '模拟图片模型', sort_order: 1,
+    supports_edit: true, max_reference_images: 4, options: {
+      aspect_ratios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'], resolutions: ['1K', '2K'], default_aspect_ratio: '1:1', default_resolution: '1K',
       supports_transparent_background: true, image_prices: { generate: { '1K': 0, '2K': 0 }, edit: { '1K': 0, '2K': 0 } },
     } },
-  { public_model_id: 'mock-video', capability: 'video', display_name: '模拟视频', sort_order: 2,
-    options: { modes: ['text', 'reference', 'frames'], aspect_ratios: ratios, resolutions: ['720p', '1080p'],
+  { public_model_id: 'mock-video', capability: 'video', display_name: '模拟视频模型', sort_order: 2,
+    options: { modes: ['text', 'reference', 'frames'], aspect_ratios: ['16:9', '9:16', '1:1'], resolutions: ['720p', '1080p'],
       durations: [5, 10], default_duration: 5, default_resolution: '720p', default_aspect_ratio: '16:9',
-      max_images: 8, max_videos: 3, max_audios: 3, max_total: 12, min_images: 0, reference_landscape_only: false,
+      max_images: 4, max_videos: 2, max_audios: 2, max_total: 6, min_images: 0, reference_landscape_only: false,
       billing_unit: 'second', sale_prices: { '720p': 0, '1080p': 0 }, rules: { video_max_ms: 15000 } } },
 ] satisfies PublicModel[];
 
@@ -29,7 +47,8 @@ interface Asset {
   info: { id: string; kind: Kind; mime: string; sizeBytes: number; width: number | null; height: number | null; hasAlpha: boolean | null };
 }
 interface Job {
-  input: Record<string, any>;
+  rendered?: Promise<void>;
+  input: z.infer<typeof jobSchema>;
   due: number;
   result: { id: string; clientRequestId: string; kind: 'image' | 'video'; status: string;
     error: { code: string; retryable: boolean } | null;
@@ -53,7 +72,7 @@ function fail(status: number, code = codes[status] ?? 'unavailable', message = '
 }
 const empty = () => new Response(null, { status: 204 });
 
-function generatedPng(input: Job['input']) {
+function generatedPng(input: Extract<Job['input'], { kind: 'image' }>) {
   const [w, h] = input.aspectRatio.split(':').map(Number);
   const scale = parseInt(input.resolution) * 1024 / Math.max(w, h);
   const width = Math.round(w * scale);
@@ -77,7 +96,7 @@ function generatedPng(input: Job['input']) {
 }
 
 function identify(bytes: Buffer) {
-  if (bytes.toString('ascii', 4, 8) === 'ftyp') return 'video/mp4';
+  if (bytes.toString('ascii', 4, 8) === 'ftyp' && bytes.toString('ascii', 8, 12) !== 'qt  ') return 'video/mp4';
   if (bytes.toString('ascii', 8, 12) === 'WAVE') return 'audio/wav';
   if (bytes.toString('ascii', 0, 3) === 'ID3' || (bytes[0] === 255 && (bytes[1] & 224) === 224)) return 'audio/mpeg';
   if (bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
@@ -148,11 +167,57 @@ export class FakeCanvas {
     return response;
   };
 
+  // Use the test page's browser codecs for full-fidelity browser checks.
+  // Node-only store tests use the deterministic PNG and WebP fixtures.
+  private async render(frame: Frame, asset: Asset, job?: Job) {
+    const data = await frame.evaluate(async ({ src, info, prompt }) => {
+      const image = await createImageBitmap(await (await fetch(src)).blob());
+      const scale = prompt ? 1 : Math.min(1, 1024 / Math.max(image.width, image.height));
+      const canvas = new OffscreenCanvas(Math.round(image.width * scale), Math.round(image.height * scale));
+      const ctx = canvas.getContext('2d', { alpha: Boolean(info.hasAlpha) })!;
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      image.close();
+      if (prompt) {
+        ctx.font = 'bold 32px sans-serif';
+        ctx.fillStyle = 'white';
+        ctx.shadowColor = 'black';
+        ctx.shadowBlur = 4;
+        ctx.fillText('模拟图片 · 模拟图片模型', 32, 70);
+        ctx.fillText(prompt.slice(0, 36), 32, 130, canvas.width - 64);
+      }
+      const blob = await canvas.convertToBlob({ type: prompt ? 'image/png' : 'image/webp' });
+      const reader = new FileReader();
+      return new Promise<string>((resolve, reject) => {
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+    }, { src: 'data:' + asset.info.mime + ';base64,' + asset.bytes.toString('base64'), info: asset.info, prompt: job?.input.prompt });
+    return Buffer.from(data, 'base64');
+  }
+
   route = async (route: Route) => {
     const req = route.request();
     try {
+      const path = new URL(req.url()).pathname;
+      const { assets, jobs } = this.data;
       const res = await this.fetch(req.url(), { method: req.method(), headers: req.headers(), body: req.postDataBuffer() });
-      await route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer()) });
+      let body = Buffer.from(await res.arrayBuffer());
+      if (res.ok && path.endsWith('/preview')) {
+        body = await this.render(req.frame(), assets.get(path.split('/').at(-2)!)!);
+      }
+      if (res.ok && path.startsWith('/api/canvas/jobs/')) {
+        const job = jobs.get(JSON.parse(body.toString()).id);
+        if (job?.result.kind === 'image' && job.result.output && !job.rendered) {
+          const asset = assets.get(job.result.output.assetId)!;
+          job.rendered = this.render(req.frame(), asset, job).then(bytes => {
+            asset.bytes = bytes;
+            asset.info.sizeBytes = bytes.length;
+          });
+        }
+        await job?.rendered;
+      }
+      await route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body });
     } catch (error) {
       if (!(error instanceof TypeError && ['Disconnected', 'Response lost'].includes(error.message))) throw error;
       await route.abort('failed');
@@ -163,7 +228,7 @@ export class FakeCanvas {
     const id = crypto.randomUUID();
     const dimensions = kind === 'image' ? sizeOf(bytes) : null;
     const hasAlpha = kind !== 'image' ? null : mime === 'image/png' ? [4, 6].includes(bytes[25]) || bytes.includes('tRNS')
-      : mime === 'image/webp' && (bytes.includes('ALPH') || Boolean(bytes[24] & 16));
+      : mime === 'image/webp' && (bytes.includes('ALPH') || (bytes.includes('VP8L') && Boolean(bytes[24] & 16)));
     const info = { id, kind, mime, sizeBytes: bytes.length, width: dimensions?.width ?? null, height: dimensions?.height ?? null, hasAlpha };
     this.data.assets.set(id, { projects: new Set([project]), bytes, info });
     return info;
@@ -175,7 +240,10 @@ export class FakeCanvas {
     const method = req.method;
     if (path === '/models') return Response.json({ items: models });
     if (resource === 'jobs') {
-      if (method === 'POST' && !id) return this.submit(await req.json());
+      if (method === 'POST' && !id) {
+        const parsed = jobSchema.safeParse(await req.json());
+        return parsed.success ? this.submit(parsed.data) : fail(422);
+      }
       const job = id === 'by-request'
         ? [...jobs.values()].find(j => j.input.clientRequestId === part && j.input.projectId === query.get('projectId') && j.input.kind === query.get('kind'))
         : jobs.get(id);
@@ -215,12 +283,13 @@ export class FakeCanvas {
       return empty();
     }
     if (method === 'PUT') {
-      const { baseRevision, ...body } = await req.json();
+      const parsed = saveSchema.safeParse(await req.json());
+      if (!parsed.success) return fail(422);
+      const { baseRevision, ...body } = parsed.data;
       const previous = projects.get(id);
       if ((previous?.revision ?? null) !== baseRevision) return fail(409);
       const json = [body.nodesJson, body.edgesJson, body.historyJson, body.viewportJson];
       if (Buffer.byteLength(json.join('')) > 12 * 1024 * 1024) return fail(413);
-      try { json.forEach(text => JSON.parse(text)); } catch { return fail(422); }
       const missing = new Set<string>();
       const refs = [body.nodesJson, body.historyJson, body.thumbnailUrl].join(' ');
       for (const [, key] of refs.matchAll(/\/api\/canvas\/assets\/([\da-f-]{36})\//gi)) {
@@ -243,10 +312,12 @@ export class FakeCanvas {
       const bytes = Buffer.from(await file.arrayBuffer());
       const mime = identify(bytes);
       if (!mime || !mime.startsWith(kind + '/')) return fail(422);
-      return Response.json(this.addAsset(id, bytes, kind, mime));
+      return Response.json(this.addAsset(id, bytes, kind, mime), { status: 201 });
     }
     if (method === 'PATCH') {
-      const patch = await req.json();
+      const parsed = patchSchema.safeParse(await req.json());
+      if (!parsed.success) return fail(422);
+      const patch = parsed.data;
       if ('name' in patch) Object.assign(project, { name: patch.name, updatedAt: Date.now() });
       else project.viewportJson = patch.viewportJson;
       return empty();
@@ -261,17 +332,19 @@ export class FakeCanvas {
     if (prior) return isDeepStrictEqual(input, prior.input) ? Response.json(prior.result) : fail(409, 'idempotency_conflict');
     if (!projects.has(projectId)) return fail(404);
     const model = models.find(m => m.public_model_id === modelId && m.capability === kind);
-    if (!model || !prompt || !model.options.aspect_ratios.includes(aspectRatio) || !model.options.resolutions.includes(resolution)) return fail(422);
+    if (!model || !prompt.trim() || !model.options.aspect_ratios.includes(aspectRatio) || !model.options.resolutions.includes(resolution)) return fail(422);
     const valid = (ids: string[], type: Kind, max: number) => Array.isArray(ids) && ids.length <= max && ids.every(key => assets.get(key)?.info.kind === type);
-    if (model.capability === 'video') {
+    if (input.kind === 'video' && model.capability === 'video') {
       const { mode, imageAssetIds: images, videoAssetIds: videos, audioAssetIds: audio } = input;
       const options = model.options;
       if (!options.modes.includes(mode) || !options.durations.includes(input.seconds)
         || !valid(images, 'image', options.max_images) || !valid(videos, 'video', options.max_videos) || !valid(audio, 'audio', options.max_audios)
         || images.length + videos.length + audio.length > options.max_total
         || (mode === 'text' && (images.length || videos.length || audio.length))
+        || (mode === 'reference' && !images.length && !videos.length && !audio.length)
         || (mode === 'frames' && (!images.length || images.length > 2 || videos.length || audio.length))) return fail(422);
-    } else if (!valid(input.referenceAssetIds, 'image', model.max_reference_images)) return fail(422);
+    } else if (input.kind !== 'image' || model.capability !== 'image'
+      || !valid(input.referenceAssetIds, 'image', model.max_reference_images)) return fail(422);
     const id = crypto.randomUUID();
     const result = { id, clientRequestId, kind, status: 'running', output: null, error: null };
     jobs.set(id, { input, result, due: Date.now() + (prompt.includes('[mock:slow]') ? 10000 : 1500) });
@@ -286,7 +359,7 @@ export class FakeCanvas {
       result.error = { code: 'upstream_failed', retryable: true };
       return;
     }
-    const video = result.kind === 'video';
+    const video = input.kind === 'video';
     const bytes = video ? readFileSync(new URL('mock.mp4', import.meta.url)) : generatedPng(input);
     const asset = this.addAsset(input.projectId, bytes, result.kind, video ? 'video/mp4' : 'image/png');
     result.output = { assetId: asset.id, mime: asset.mime, width: asset.width, height: asset.height };

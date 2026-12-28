@@ -40,3 +40,26 @@ it('enforces revisions, reference retention, actor isolation, range reads and lo
   api.session.user.id = 'other';
   expect((await api.fetch(content)).status).toBe(404);
 });
+
+it('rejects payloads outside the canvas schema and models the three video modes', async () => {
+  const api = new FakeCanvas();
+  const headers = { 'X-Canvas-Actor': api.actor, 'content-type': 'application/json' };
+  const projectId = crypto.randomUUID();
+  const project = { baseRevision: null, name: 'test', nodeCount: 0, nodesJson: '[]', edgesJson: '[]',
+    historyJson: '{}', viewportJson: '{}', thumbnailUrl: null };
+  const save = (body: unknown) => api.fetch('/api/canvas/projects/' + projectId, { headers, method: 'PUT', body: JSON.stringify(body) });
+  expect((await save({ ...project, createdAt: 123 })).status).toBe(422);
+  expect((await save(project)).status).toBe(200);
+  const input = { kind: 'video', modelId: 'mock-video', mode: 'text', seconds: 5, prompt: 'clip', aspectRatio: '16:9', resolution: '720p',
+    imageAssetIds: [], videoAssetIds: [], audioAssetIds: [], clientRequestId: crypto.randomUUID(), projectId };
+  const submit = (body: unknown) => api.fetch('/api/canvas/jobs', { headers, method: 'POST', body: JSON.stringify(body) });
+  for (const patch of [{ mode: 'frames' }, { mode: 'reference' }, { extra_params: {} }, { aspectRatio: '4:3' }]) {
+    expect((await submit({ ...input, ...patch })).status).toBe(422);
+  }
+  const { id } = await (await submit(input)).json();
+  const lookup = '/api/canvas/jobs/by-request/' + input.clientRequestId + '?kind=video&projectId=' + projectId;
+  expect(await (await api.fetch(lookup, { headers })).json()).toMatchObject({ id, status: 'running' });
+  await api.fetch('/api/canvas/jobs/' + id + '/cancel', { method: 'POST', headers });
+  api.finish(id);
+  expect(await (await api.fetch(lookup, { headers })).json()).toMatchObject({ status: 'cancelled', output: null });
+});

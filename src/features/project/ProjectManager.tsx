@@ -59,10 +59,11 @@ function DeleteConfirmDialog({
 }
 
 interface ProjectManagerProps {
-  onOpenBatchCrop: () => void;
+  onOpenBatchCrop?: () => void;
+  onPreview?: () => void;
 }
 
-export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
+export function ProjectManager({ onOpenBatchCrop, onPreview }: ProjectManagerProps) {
   const { t, i18n } = useTranslation();
   const [showRenameDialog, setShowRenameDialog] = useState(false);
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
@@ -158,10 +159,12 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
             )}
           </div>
           <div className="flex items-center gap-3">
-            <UiButton type="button" disabled={isOpeningProject} onClick={onOpenBatchCrop} className="gap-2">
-              <Crop className="h-4 w-4" />
-              {t('batchCrop.entry')}
-            </UiButton>
+            {onOpenBatchCrop && (
+              <UiButton type="button" disabled={isOpeningProject} onClick={onOpenBatchCrop} className="gap-2">
+                <Crop className="h-4 w-4" />
+                {t('batchCrop.entry')}
+              </UiButton>
+            )}
             {projects.length > 0 && (
               <UiButton type="button" disabled={isOpeningProject} variant="primary" onClick={handleCreateProject} className="gap-2">
                 <Plus className="h-4 w-4" />
@@ -236,9 +239,9 @@ export function ProjectManager({ onOpenBatchCrop }: ProjectManagerProps) {
           <section className="flex flex-1 flex-col items-center justify-center px-6 pb-16 text-center">
             <NodeFlowIllustration />
             <h2 className="mt-6 text-xl font-semibold leading-tight">{t('project.empty')}</h2>
-            <p className="mt-2 max-w-md text-balance text-sm leading-normal text-text-muted">{t('project.emptyHint')}</p>
-            <UiButton variant="primary" disabled={isOpeningProject} onClick={handleCreateProject} className="mt-6 gap-2">
-              <Plus className="h-4 w-4" />{t('project.createFirst')}
+            <p className="mt-2 max-w-md text-balance text-sm leading-normal text-text-muted">{t(onPreview ? 'studio.previewHint' : 'project.emptyHint')}</p>
+            <UiButton variant="primary" disabled={isOpeningProject} onClick={onPreview ?? handleCreateProject} className="mt-6 gap-2">
+              <Plus className="h-4 w-4" />{t(onPreview ? 'studio.preview' : 'project.createFirst')}
             </UiButton>
           </section>
         ) : sortedProjects.length === 0 ? (

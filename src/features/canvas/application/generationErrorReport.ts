@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 export interface GenerationDebugContext {
   sourceType: 'imageEdit' | 'storyboardGen' | 'unknown';
   providerId?: string;
@@ -83,6 +84,7 @@ export async function getRuntimeDiagnostics(): Promise<
       const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
       const osInfo = parseOsInfo(userAgent);
 
+      if (!isDesktop()) return { appVersion: 'web', ...osInfo, userAgent };
       let appVersion = 'unknown';
       let resolvedOsName = osInfo.osName;
       let resolvedOsVersion = osInfo.osVersion;

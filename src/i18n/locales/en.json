@@ -1,4 +1,16 @@
 {
+  "studio": {
+    "back": "Back to Pic Agent",
+    "preview": "Preview canvas",
+    "previewTitle": "Canvas preview (not saved)",
+    "previewHint": "Try a blank canvas. Changes in this preview will not be saved.",
+    "unavailable": "Canvas is unavailable for this account.",
+    "error": "We could not verify your session. Please try again.",
+    "expired": "Editing is paused. Sign back in with the same account in a new tab, then return here.",
+    "changed": "Your account or organization has changed. Reload to open the current account’s canvas. Unsaved changes will be lost.",
+    "reload": "Reload",
+    "retry": "Retry"
+  },
   "credits": {
     "estimate": "Estimated cost {{amount}} credits",
     "unknown": "Credit estimate unavailable"

@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -29,11 +30,11 @@ interface SettingsDialogProps {
   appUpdate?: UpdateSettings;
 }
 
-const navigation = [
+const navigation: readonly (readonly SettingsCategory[])[] = isDesktop() ? [
   ['account', 'overview'],
   ['generation', 'canvasAppearance', 'files', 'integration', 'advanced'],
   ['feedback', 'about'],
-] as const;
+] : [['canvasAppearance', 'generation', 'advanced']];
 
 const icons = {
   account: User,
@@ -56,7 +57,8 @@ export function SettingsDialog({
   const { t } = useTranslation();
   const externalAgentConnection = useSettingsStore((state) => state.externalAgentConnection);
   const setExternalAgentConnection = useSettingsStore((state) => state.setExternalAgentConnection);
-  const [activeCategory, setActiveCategory] = useState<SettingsCategory>(initialCategory);
+  const category = isDesktop() || navigation[0].includes(initialCategory) ? initialCategory : 'canvasAppearance';
+  const [activeCategory, setActiveCategory] = useState<SettingsCategory>(category);
   const { shouldRender, isVisible } = useDialogTransition(isOpen, UI_DIALOG_TRANSITION_MS);
   const modalRef = useModalFocus(isOpen, shouldRender, onClose);
 
@@ -64,12 +66,12 @@ export function SettingsDialog({
     if (!isOpen) {
       return;
     }
-    setActiveCategory(initialCategory);
-  }, [initialCategory, isOpen]);
+    setActiveCategory(category);
+  }, [category, isOpen]);
 
   if (!shouldRender) return null;
 
-  const autoSaves = navigation[1].some((category) => category === activeCategory);
+  const autoSaves = !isDesktop() || navigation[1].includes(activeCategory);
 
   return (
     <div className={`fixed ${UI_CONTENT_OVERLAY_INSET_CLASS} z-50 flex items-center justify-center`} {...(!isOpen ? { inert: '' } : {})}>

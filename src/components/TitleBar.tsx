@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { useCallback, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -65,7 +66,7 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
   );
   const retryPersist = useProjectStore((state) => state.retryCurrentProjectPersist);
 
-  const appWindow = isTauri() ? getCurrentWindow() : null;
+  const appWindow = isDesktop() && isTauri() ? getCurrentWindow() : null;
   const isZh = i18n.language.startsWith('zh');
   const isMac =
     typeof navigator !== 'undefined'
@@ -158,8 +159,8 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
       ) : null}
 
       <div
-        className="flex-1 min-w-0 h-full flex items-center px-4 cursor-move"
-        onMouseDown={handleDragStart}
+        className={`flex-1 min-w-0 h-full flex items-center px-4 ${isDesktop() ? 'cursor-move' : ''}`}
+        onMouseDown={isDesktop() ? handleDragStart : undefined}
       >
         {showBackButton && onBackClick && (
           <TitleBarButton
@@ -218,7 +219,10 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
           </TitleBarButton>
         ) : null}
 
-        {!isMac ? (
+        {!isDesktop() && (
+          <a href="/" className="mx-2 text-xs text-text-muted hover:text-text-dark">{t('studio.back')}</a>
+        )}
+        {isDesktop() && !isMac ? (
           <>
             <div className="mx-1 h-4 w-px bg-[var(--ui-border-soft)]" />
 

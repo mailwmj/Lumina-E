@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { memo, type ComponentType } from 'react';
 import type { NodeTypes } from '@xyflow/react';
 
@@ -61,9 +62,12 @@ const rawNodeTypes = {
   exportVideoNode: VideoResultNode,
   groupNode: GroupNode,
   imageNode: ImageEditNode,
-  model3dGenNode: Model3DGenNode,
-  model3dResultNode: Model3DResultNode,
-  model3dSplitNode: Model3DSplitNode,
+  ...(isDesktop() && {
+    model3dGenNode: Model3DGenNode,
+    model3dResultNode: Model3DResultNode,
+    model3dSplitNode: Model3DSplitNode,
+    textGenerationNode: TextGenerationNode,
+  }),
   audioUploadNode: AudioUploadNode,
   videoUploadNode: VideoUploadNode,
   audioUploadRefNode: AudioUploadNode,
@@ -72,7 +76,6 @@ const rawNodeTypes = {
   storyboardGenNode: StoryboardGenNode,
   storyboardNode: StoryboardNode,
   textAnnotationNode: TextAnnotationNode,
-  textGenerationNode: TextGenerationNode,
   uploadNode: UploadNode,
   videoFrameNode: VideoGenNode,
   videoSingleNode: VideoGenNode,
