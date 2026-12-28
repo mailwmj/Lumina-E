@@ -1,5 +1,5 @@
 import { isDesktop } from '@/platform/runtime';
-import { useCallback, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { requestWindowClose } from '@/application/windowClose';
@@ -71,10 +71,14 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
   const isMac =
     typeof navigator !== 'undefined'
     && /(Mac|iPhone|iPad|iPod)/i.test(`${navigator.platform} ${navigator.userAgent}`);
-  const appTitle = t('app.title');
+  const appTitle = isDesktop() ? t('app.title') : t('settings.sectionCanvas');
   const titleText = contextTitle
     ? `${contextTitle} - ${appTitle}`
     : currentProjectName || appTitle;
+
+  useLayoutEffect(() => {
+    if (!isDesktop()) document.title = titleText;
+  }, [titleText]);
 
   const handleMinimize = useCallback(async () => {
     if (!appWindow) return;
@@ -186,7 +190,7 @@ export function TitleBar({ onSettingsClick, showBackButton, onBackClick, context
             </UiButton>
           </div>
         )}
-        {!isZh && !currentProjectName && !contextTitle ? (
+        {isDesktop() && !isZh && !currentProjectName && !contextTitle ? (
           <span className="min-w-0 truncate text-xs text-text-muted ml-2">{t('app.subtitle')}</span>
         ) : null}
       </div>

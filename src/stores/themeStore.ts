@@ -1,6 +1,6 @@
-import { preferenceKey } from '@/platform/runtime';
+import { isDesktop } from '@/platform/runtime';
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, type PersistStorage } from 'zustand/middleware';
 
 type Theme = 'dark' | 'light';
 
@@ -10,24 +10,28 @@ interface ThemeState {
   toggleTheme: () => void;
 }
 
+const sharedThemeKey = 'pic-agent:theme';
+const sharedStorage: PersistStorage<Pick<ThemeState, 'theme'>> = {
+  getItem: key => ({ state: { theme: localStorage.getItem(key) === 'light' ? 'light' : 'dark' } }),
+  setItem: (key, { state }) => localStorage.setItem(key, state.theme),
+  removeItem: key => localStorage.removeItem(key),
+};
+
 export const useThemeStore = create<ThemeState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       theme: 'dark',
-      setTheme: (theme) => {
-        set({ theme });
-        document.documentElement.classList.toggle('dark', theme === 'dark');
-      },
-      toggleTheme: () => {
-        set((state) => {
-          const newTheme = state.theme === 'dark' ? 'light' : 'dark';
-          document.documentElement.classList.toggle('dark', newTheme === 'dark');
-          return { theme: newTheme };
-        });
-      },
+      setTheme: theme => set({ theme }),
+      toggleTheme: () => get().setTheme(get().theme === 'dark' ? 'light' : 'dark'),
     }),
-    {
-      name: preferenceKey('theme-storage'),
-    }
+    isDesktop() ? { name: 'theme-storage' } : { name: sharedThemeKey, storage: sharedStorage }
   )
 );
+
+export function listenForThemeChanges() {
+  const sync = (event: StorageEvent) => {
+    if (event.key === sharedThemeKey || event.key === null) void useThemeStore.persist.rehydrate();
+  };
+  window.addEventListener('storage', sync);
+  return () => window.removeEventListener('storage', sync);
+}

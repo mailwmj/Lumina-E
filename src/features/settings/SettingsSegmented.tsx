@@ -17,7 +17,7 @@ export function SettingsSegmented<TValue extends string>({
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className="grid h-10 w-[212px] auto-cols-fr grid-flow-col rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-[3px]"
+      className="ui-segmented grid h-10 w-[212px] auto-cols-fr grid-flow-col rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-[3px]"
     >
       {options.map((option) => (
         <button

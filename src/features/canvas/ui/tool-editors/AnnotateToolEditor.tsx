@@ -24,8 +24,8 @@ import {
   type AnnotationToolType,
 } from '@/features/canvas/tools/annotation';
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
-import { getAccentForeground, normalizeAccentColor } from '@/features/settings/application/accentColor';
-import { useSettingsStore } from '@/stores/settingsStore';
+import { getAccentForeground } from '@/features/settings/application/accentColor';
+import { useAccentColor } from '@/features/settings/useAccentColor';
 import type { VisualToolEditorProps } from './types';
 
 const VIEWPORT_PADDING_PX = 16;
@@ -198,7 +198,7 @@ function pruneUndefinedToolOptionsPatch(patch: Partial<ToolOptions>): Partial<To
 }
 
 export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }: VisualToolEditorProps) {
-  const accentColor = normalizeAccentColor(useSettingsStore((state) => state.accentColor));
+  const accentColor = useAccentColor();
   const accentForeground = getAccentForeground(accentColor);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [tool, setTool] = useState<AnnotationToolType>('rect');

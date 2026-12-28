@@ -8,6 +8,7 @@ import { SettingsPageSection } from '@/features/settings/SettingsPageSection';
 import { SettingsSegmented } from '@/features/settings/SettingsSegmented';
 import { SettingsTextInput } from '@/features/settings/SettingsTextField';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { isDesktop } from '@/platform/runtime';
 import { useThemeStore } from '@/stores/themeStore';
 
 function SettingsRow({ title, children }: { title: string; children: ReactNode }) {
@@ -58,36 +59,38 @@ export function CanvasAppearanceSettings() {
           />
         </SettingsRow>
 
-        <SettingsRow title={t('settings.accentColor')}>
-          <div className="flex w-[212px] items-center gap-2">
-            <label
-              className="relative h-8 w-8 shrink-0 overflow-hidden rounded-lg border border-[var(--ui-border-soft)] focus-within:ring-2 focus-within:ring-accent/60"
-              style={{ backgroundColor: accentColor }}
-            >
-              <input
-                type="color"
+        {isDesktop() && (
+          <SettingsRow title={t('settings.accentColor')}>
+            <div className="flex w-[212px] items-center gap-2">
+              <label
+                className="relative h-8 w-8 shrink-0 overflow-hidden rounded-lg border border-[var(--ui-border-soft)] focus-within:ring-2 focus-within:ring-accent/60"
+                style={{ backgroundColor: accentColor }}
+              >
+                <input
+                  type="color"
+                  aria-label={t('settings.accentColor')}
+                  value={accentColor}
+                  onChange={(event) => setAccentColor(event.target.value)}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </label>
+              <SettingsTextInput
                 aria-label={t('settings.accentColor')}
                 value={accentColor}
-                onChange={(event) => setAccentColor(event.target.value)}
-                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                onCommit={setAccentColor}
+                placeholder={DEFAULT_ACCENT_COLOR}
+                className="h-9 min-w-0 flex-1 font-mono"
               />
-            </label>
-            <SettingsTextInput
-              aria-label={t('settings.accentColor')}
-              value={accentColor}
-              onCommit={setAccentColor}
-              placeholder={DEFAULT_ACCENT_COLOR}
-              className="h-9 min-w-0 flex-1 font-mono"
-            />
-            <UiIconButton
-              label={t('settings.resetAccentColor')}
-              className="h-8 w-8 shrink-0"
-              onClick={() => setAccentColor(DEFAULT_ACCENT_COLOR)}
-            >
-              <RotateCcw size={16} />
-            </UiIconButton>
-          </div>
-        </SettingsRow>
+              <UiIconButton
+                label={t('settings.resetAccentColor')}
+                className="h-8 w-8 shrink-0"
+                onClick={() => setAccentColor(DEFAULT_ACCENT_COLOR)}
+              >
+                <RotateCcw size={16} />
+              </UiIconButton>
+            </div>
+          </SettingsRow>
+        )}
       </SettingsPageSection>
 
       <SettingsPageSection title={t('settings.sectionCanvas')}>

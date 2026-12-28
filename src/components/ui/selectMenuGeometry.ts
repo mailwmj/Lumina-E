@@ -2,8 +2,6 @@ const SELECT_MENU_MIN_WIDTH = 160;
 const SELECT_MENU_VIEWPORT_INSET = 8;
 const SELECT_MENU_MAX_HEIGHT = 320;
 const SELECT_MENU_MIN_HEIGHT = 60;
-const SELECT_MENU_OPTION_HEIGHT = 36;
-const SELECT_MENU_VERTICAL_CHROME = 10;
 
 interface SelectMenuHorizontalGeometry {
   left: number;
@@ -37,14 +35,11 @@ interface SelectMenuVerticalGeometry {
 export function resolveSelectMenuVerticalGeometry(
   triggerTop: number,
   triggerBottom: number,
-  optionCount: number,
+  measuredHeight: number,
   viewportHeight: number
 ): SelectMenuVerticalGeometry {
   const naturalHeight = Math.min(
-    Math.max(
-      optionCount * SELECT_MENU_OPTION_HEIGHT + SELECT_MENU_VERTICAL_CHROME,
-      SELECT_MENU_MIN_HEIGHT
-    ),
+    Math.max(measuredHeight, SELECT_MENU_MIN_HEIGHT),
     SELECT_MENU_MAX_HEIGHT
   );
   const spaceAbove = Math.max(0, triggerTop - SELECT_MENU_VIEWPORT_INSET);

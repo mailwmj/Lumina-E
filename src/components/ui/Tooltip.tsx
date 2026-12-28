@@ -105,7 +105,7 @@ export function UiTooltip({ content, children, delay = 420 }: UiTooltipProps) {
             <div
               id={id}
               role="tooltip"
-              className="pointer-events-none fixed z-[220] max-w-48 whitespace-normal rounded-md border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] px-2 py-1 text-center text-[11px] leading-4 text-text-dark shadow-[var(--ui-shadow-tooltip)]"
+              className="pointer-events-none fixed z-[220] ui-tooltip whitespace-normal border text-center"
               style={{
                 left: position.left,
                 top: position.top,
