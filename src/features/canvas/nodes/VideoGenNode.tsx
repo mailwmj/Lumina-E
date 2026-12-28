@@ -1,4 +1,4 @@
-import { supportsCommand } from '@/platform/runtime';
+import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { credits } from '@/features/managed/generationCredits';
 import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
@@ -494,7 +494,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
           {estimate != null && (
             <span className="float-right font-mono text-text-dark">
               {plan?.referenceCostWarning && <span className="mr-2 text-amber-500">{t('node.videoGen.referenceWarning')}</span>}
-              {plan?.unitSale != null && (
+              {isDesktop() && plan?.unitSale != null && (
                 <span className="mr-2 text-text-muted">
                   {t(options?.billing_unit === 'second' ? 'node.videoGen.perSecond' : 'node.videoGen.perVideo', { amount: credits(plan.unitSale) })}
                   {options?.billing_unit === 'video' && plan.durations.length > 0 && (

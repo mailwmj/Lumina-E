@@ -1377,9 +1377,11 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
               </button>
             </div>
           )}
-          <div className={GRID_SUMMARY_CLASS}>
-            {t('node.storyboardGen.frameCount', { count: totalFrames })}
-          </div>
+          {isDesktop() && (
+            <div className={GRID_SUMMARY_CLASS}>
+              {t('node.storyboardGen.frameCount', { count: totalFrames })}
+            </div>
+          )}
         </div>
       </div>
 
