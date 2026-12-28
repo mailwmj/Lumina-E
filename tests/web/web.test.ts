@@ -58,13 +58,14 @@ it.each(['user', 'organization'] as const)('blocks writes before and after switc
   expect(api.requests).toHaveLength(3);
 });
 
-it('keeps the complete relative return URL on initial 401', async () => {
-  const { restoreSession } = await import('@/platform/web/session');
+it('locks the embedded page on initial 401 without navigating', async () => {
+  const { restoreSession, webSession } = await import('@/platform/web/session');
   const assign = vi.fn();
   vi.stubGlobal('location', { pathname: '/studio/', search: '?p=a&lang=zh', hash: '#node', assign });
   api.next('GET /api/auth/session', { status: 401 });
   await restoreSession();
-  expect(assign).toHaveBeenCalledWith('/login?next=' + encodeURIComponent('/studio/?p=a&lang=zh#node'));
+  expect(assign).not.toHaveBeenCalled();
+  expect(webSession.getState().status).toBe('expired');
 });
 
 it.each([403, false, 500])('handles unavailable and retryable sessions (%s)', async value => {

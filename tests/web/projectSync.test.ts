@@ -470,3 +470,38 @@ it('does not resume a write while the session is locked during the check', async
   await a.flushAllPendingPersists();
   expect(JSON.parse((await detail(id)).nodesJson)[0].id).toBe('pending');
 });
+
+it('reports failed saves to the host, refuses to close and clears unsaved after automatic recovery', async () => {
+  const { a, id } = await create();
+  const origin = 'https://pic.test';
+  const postMessage = vi.fn();
+  const parent = { postMessage };
+  Object.assign(window, { parent, location: { origin } });
+  Object.assign(document, { querySelectorAll: () => [] });
+  const { connectHost } = await import('@/platform/web/host');
+  cleanups.push(connectHost());
+  const send = (data: unknown, source = parent, from = origin) => {
+    window.dispatchEvent(Object.assign(new Event('message'), { data, source, origin: from }));
+  };
+  const reported = (unsaved: boolean) => expect(postMessage).toHaveBeenLastCalledWith(
+    { type: 'studio:state', projectId: id, unsaved }, origin);
+  reported(false);
+  api.next('PUT ' + path(id), { status: 503 });
+  a.edit('draft');
+  reported(true);
+  const hide = { type: 'studio:visible', visible: false };
+  send(hide, { postMessage: vi.fn() });
+  send(hide, parent, 'https://other.test');
+  expect(puts()).toHaveLength(1);
+  send(hide);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(puts()).toHaveLength(2);
+  send({ type: 'studio:open', projectId: null });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(a.state().currentProjectId).toBe(id);
+  reported(true);
+  window.dispatchEvent(new Event('online'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect((await detail(id)).nodesJson).toContain('draft');
+  reported(false);
+});
