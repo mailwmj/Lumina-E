@@ -63,3 +63,23 @@ it('rejects payloads outside the canvas schema and models the three video modes'
   api.finish(id);
   expect(await (await api.fetch(lookup, { headers })).json()).toMatchObject({ status: 'cancelled', output: null });
 });
+
+it('returns missing for unreadable inputs and reports lost delivery on lookup, replay and cancel', async () => {
+  const api = new FakeCanvas();
+  const projectId = crypto.randomUUID();
+  const send = async (method: string, path: string, body?: object) => api.fetch('/api/canvas' + path, {
+    method, headers: { 'X-Canvas-Actor': api.actor }, body: JSON.stringify(body),
+  });
+  await send('PUT', '/projects/' + projectId, { baseRevision: null, name: 'a', nodeCount: 0, nodesJson: '[]',
+    edgesJson: '[]', historyJson: '{}', viewportJson: '{}', thumbnailUrl: null });
+  const request = { kind: 'image', modelId: 'mock-image', prompt: 'test', aspectRatio: '1:1', resolution: '1K',
+    referenceAssetIds: [], transparentBackground: false, clientRequestId: crypto.randomUUID(), projectId };
+  expect((await send('POST', '/jobs', { ...request, referenceAssetIds: [crypto.randomUUID()] })).status).toBe(404);
+  const { id } = await (await send('POST', '/jobs', request)).json();
+  api.finish(id);
+  await send('DELETE', '/projects/' + projectId);
+  for (const response of [await send('GET', '/jobs/' + id), await send('POST', '/jobs', request),
+    await send('POST', '/jobs/' + id + '/cancel')]) {
+    expect(await response.json()).toMatchObject({ id, status: 'failed', output: null, error: { code: 'source_not_found', retryable: false } });
+  }
+});

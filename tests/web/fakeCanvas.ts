@@ -126,6 +126,7 @@ function content(asset: Asset, headers: Headers) {
 export class FakeCanvas {
   session = { user: { id: 'alice', account: 'alice', name: '甲' }, organization: { id: 'studio', name: '设计部' }, role: 'artist', canvas: true };
   get actor() { return this.session.organization.id + ':' + this.session.user.id; }
+  get jobCount() { return this.data.jobs.size; }
   requests: Request[] = [];
   private faults: { key: string; fault: Fault }[] = [];
   private owners = new Map<string, { projects: Map<string, Project>; assets: Map<string, Asset>; jobs: Map<string, Job> }>();
@@ -252,7 +253,7 @@ export class FakeCanvas {
       if (!job) return fail(404);
       if (Date.now() >= job.due) this.finish(job.result.id);
       if (part === 'cancel' && job.result.status === 'running') job.result.status = 'cancelled';
-      return Response.json(job.result);
+      return this.jobResponse(job);
     }
     if (resource === 'assets') {
       const asset = assets.get(id);
@@ -332,26 +333,41 @@ export class FakeCanvas {
     return Response.json(project);
   }
 
+  private jobResponse({ result }: Job) {
+    if (result.output && !this.data.assets.has(result.output.assetId)) {
+      return Response.json({ ...result, status: 'failed', output: null, error: { code: 'source_not_found', retryable: false } });
+    }
+    return Response.json(result);
+  }
+
   private submit(input: Job['input']) {
     const { jobs, projects, assets } = this.data;
     const { clientRequestId, kind, modelId, projectId, aspectRatio, resolution, prompt } = input;
     const prior = [...jobs.values()].find(j => j.input.clientRequestId === clientRequestId);
-    if (prior) return isDeepStrictEqual(input, prior.input) ? Response.json(prior.result) : fail(409, 'idempotency_conflict');
+    if (prior) return isDeepStrictEqual(input, prior.input) ? this.jobResponse(prior) : fail(409, 'idempotency_conflict');
     if (!projects.has(projectId)) return fail(404);
     const model = models.find(m => m.public_model_id === modelId && m.capability === kind);
     if (!model || !prompt.trim() || !model.options.aspect_ratios.includes(aspectRatio) || !model.options.resolutions.includes(resolution)) return fail(422);
-    const valid = (ids: string[], type: Kind, max: number) => Array.isArray(ids) && ids.length <= max && ids.every(key => assets.get(key)?.info.kind === type);
     if (input.kind === 'video' && model.capability === 'video') {
       const { mode, imageAssetIds: images, videoAssetIds: videos, audioAssetIds: audio } = input;
       const options = model.options;
       if (!options.modes.includes(mode) || !options.durations.includes(input.seconds)
-        || !valid(images, 'image', options.max_images) || !valid(videos, 'video', options.max_videos) || !valid(audio, 'audio', options.max_audios)
+        || images.length > options.max_images || videos.length > options.max_videos || audio.length > options.max_audios
         || images.length + videos.length + audio.length > options.max_total
         || (mode === 'text' && (images.length || videos.length || audio.length))
         || (mode === 'reference' && !images.length && !videos.length && !audio.length)
         || (mode === 'frames' && (!images.length || images.length > 2 || videos.length || audio.length))) return fail(422);
     } else if (input.kind !== 'image' || model.capability !== 'image'
-      || !valid(input.referenceAssetIds, 'image', model.max_reference_images)) return fail(422);
+      || input.referenceAssetIds.length > model.max_reference_images) return fail(422);
+    const groups = input.kind === 'image' ? { image: input.referenceAssetIds }
+      : { image: input.imageAssetIds, video: input.videoAssetIds, audio: input.audioAssetIds };
+    for (const [expected, ids] of Object.entries(groups)) {
+      for (const key of ids) {
+        const asset = assets.get(key);
+        if (!asset) return fail(404);
+        if (asset.info.kind !== expected) return fail(422);
+      }
+    }
     const id = crypto.randomUUID();
     const result = { id, clientRequestId, kind, status: 'running', output: null, error: null };
     jobs.set(id, { input, result, due: Date.now() + (prompt.includes('[mock:slow]') ? 10000 : 1500) });
