@@ -129,7 +129,11 @@ export function createImageOutputBatchNodes({
     generationBatchId,
   });
   targetResultNodeIds.forEach((nodeId, outputIndex) => {
-    updateNodeData?.(nodeId, buildData(outputIndex));
+    const previous = existingNodes.find(node => node.id === nodeId)?.data as ExportImageNodeData;
+    updateNodeData?.(nodeId, {
+      ...buildData(outputIndex),
+      ...(previous?.liveBilling && { generationJobId: previous.generationJobId }),
+    });
   });
   const nodeIds = placements.length > 0 ? addNodeBatch(
     placements.map((placement, index) => ({
@@ -194,6 +198,7 @@ export function isImageGenerationOutput(data: ExportImageNodeData): boolean {
 export function isReusableFailedImageOutput(node: CanvasNode): boolean {
   const data = node.data as Record<string, unknown>;
   return node.type === CANVAS_NODE_TYPES.exportImage
+    && (!data.liveBilling || (data.liveBilling === 'uncharged' && data.generationErrorRetryable === true))
     && isImageGenerationOutput(node.data as ExportImageNodeData)
     && typeof data.generationError === 'string' && data.generationError.trim().length > 0
     && !data.imageUrl && !data.isGenerating;

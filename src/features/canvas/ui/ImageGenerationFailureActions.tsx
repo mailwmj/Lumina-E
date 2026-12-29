@@ -33,20 +33,21 @@ export interface ImageGenerationFailureActionsProps {
 
 // Storyboards generate from the current frame drafts. Return to the original
 // editor so the user can review the frames and price before submitting again.
-function RetryStoryboard({ id }: { id: string }) {
+function ReturnToGenerator({ id, imageSource }: { id: string; imageSource?: string | null }) {
   const { t } = useTranslation();
   const flow = useReactFlow();
-  const source = useCanvasStore(({ edges, nodes }) => edges.find(edge =>
+  const storyboard = useCanvasStore(({ edges, nodes }) => edges.find(edge =>
     edge.target === id && nodes.some(node => node.id === edge.source && isStoryboardGenNode(node))
   )?.source);
+  const source = imageSource ?? storyboard;
   if (!source) return null;
   return (
     <UiButton type="button" size="sm" onClick={async event => {
       event.stopPropagation();
       await locateReferencedNode(source, { ...flow, setSelectedNode: useCanvasStore.getState().setSelectedNode });
-      document.getElementById(`storyboard-generate-${source}`)?.focus({ preventScroll: true });
+      document.getElementById(`${imageSource ? 'image' : 'storyboard'}-generate-${source}`)?.focus({ preventScroll: true });
     }}>
-      {t('studio.retryStoryboard')}
+      {imageSource ? '回到生成节点' : t('studio.retryStoryboard')}
     </UiButton>
   );
 }
@@ -106,6 +107,10 @@ export function ImageGenerationFailureActions({
     }
   };
 
+  if ('liveBilling' in data && data.liveBilling) {
+    return data.liveBilling === 'uncharged' && data.generationErrorRetryable
+      ? <div className="nodrag"><ReturnToGenerator id={id} imageSource={sourceNodeId} /></div> : null;
+  }
   const canRetry = canRetryProp ?? (isImageGenerationOutput(data as ExportImageNodeData) && data.generationErrorRetryable !== false);
   const retryDisabled = retryDisabledProp ?? !sourceNodeId;
   const retryTooltip = retryTooltipProp ?? (!sourceNodeId ? t('node.imageNode.retrySourceMissing') : t('node.imageNode.retry'));
@@ -114,7 +119,7 @@ export function ImageGenerationFailureActions({
     <>
       <div className="nodrag nowheel flex gap-2">
         {!isDesktop() && 'resultKind' in data && data.resultKind === 'storyboardGenOutput'
-          && data.generationErrorRetryable !== false && <RetryStoryboard id={id} />}
+          && data.generationErrorRetryable !== false && <ReturnToGenerator id={id} />}
         {canRetry && <UiTooltip content={retryTooltip}>
           <span>
             <UiButton

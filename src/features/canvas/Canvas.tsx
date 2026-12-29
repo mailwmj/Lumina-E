@@ -1709,6 +1709,10 @@ export function Canvas({ toolbarActions }: CanvasProps) {
           if ('generationStartedAt' in (data as Record<string, unknown>)) {
             (data as { generationStartedAt?: number | null }).generationStartedAt = null;
           }
+          if (data.liveBilling) {
+            delete data.liveBilling;
+            delete data.generationSubmitting;
+          }
           if ('generationJobId' in (data as Record<string, unknown>)) {
             (data as { generationJobId?: string | null }).generationJobId = null;
           }

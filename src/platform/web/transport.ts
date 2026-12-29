@@ -16,6 +16,7 @@ export class CanvasError extends Error implements ManagedError {
     readonly kind: 'network' | 'timeout' | 'http' | 'locked' | 'response',
     readonly status?: number,
     readonly apiCode?: string,
+    readonly catalog?: unknown,
   ) {
     super(code);
   }
@@ -31,6 +32,14 @@ async function responseError(response: Response, path: string) {
   if (response.headers.get('content-type')?.includes('application/json')) {
     try {
       const body = await response.json();
+      if (path === '/api/canvas/jobs') {
+        if (status === 409 && (body?.code === 'quote_changed' || body?.code === 'model_unavailable')) {
+          return new CanvasError('invalid_input', false, 'http', status, body.code, body.catalog);
+        }
+        if (status === 422 && body?.message === '参考图太大，请减少张数或换小一点的图片') {
+          return new CanvasError('input_too_large', false, 'http', status, body.code);
+        }
+      }
       if (apiCodes.has(body?.code)) apiCode = body.code;
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;

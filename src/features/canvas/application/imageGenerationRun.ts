@@ -1,4 +1,4 @@
-import { currentCanvas, ownsSubmission, saveLiveRequests } from './liveImageSubmission';
+import { currentCanvas, liveOutputs, ownsSubmission, saveLiveRequests } from './liveImageSubmission';
 import { buildGenerationRecord } from './generationRecordSnapshot';
 import {
   AUTO_REQUEST_ASPECT_RATIO,
@@ -230,6 +230,10 @@ export async function runImageGenerationNode(
       );
     }
 
+    const live = Boolean(configuredModel.quoteVersion);
+    const remaining = live ? liveOutputs(sourceNodeId, canvas) : [];
+    if (!remaining) throw new ImageGenerationRunError('ALREADY_RUNNING', '正在核对结果，请勿重复生成');
+    const targetIds = options.targetResultNodeIds ?? (remaining.length ? remaining : undefined);
     const workflowNodes = selectWorkflowNodes(canvas);
     const workflowInputs = resolveTextGenerationInputs(sourceNodeId, workflowNodes, canvas.edges);
     if (workflowInputs.blockingImageNodeIds.length > 0) {
@@ -283,8 +287,8 @@ export async function runImageGenerationNode(
     const prompt = buildImageReferenceModelPrompt(userPrompt, referenceImageSnapshot);
 
     const selectedResolution = resolveModelResolution(configuredModel, sourceNode.data.size);
-    const outputCount = options.targetResultNodeIds?.length
-      ? options.targetResultNodeIds.length as ImageOutputCount
+    const outputCount = targetIds?.length
+      ? targetIds.length as ImageOutputCount
       : sourceNode.data.outputCount ?? DEFAULT_IMAGE_OUTPUT_COUNT;
     const effectiveExtraParams = { ...(sourceNode.data.extraParams ?? {}) };
     const resolvedRequestAspectRatio = await resolveRequestAspectRatio(
@@ -323,15 +327,15 @@ export async function runImageGenerationNode(
       }
       assertAuthorized(options.assertCurrent);
       const latestCanvas = useCanvasStore.getState();
-      const reusableIds = options.targetResultNodeIds || options.reuseFailedResults
+      const reusableIds = targetIds || options.reuseFailedResults
         ? findReusableImageOutputs(sourceNodeId, latestCanvas.nodes, latestCanvas.edges)
         : [];
-      if (options.targetResultNodeIds?.some((nodeId) => !reusableIds.includes(nodeId))) {
+      if (targetIds?.some((nodeId) => !reusableIds.includes(nodeId))) {
         throw new ImageGenerationRunError('RESULT_NOT_RETRYABLE', 'The result is no longer available for retry.');
       }
       resultNodes = createImageOutputBatchNodes({
-        targetResultNodeIds: options.targetResultNodeIds
-          ?? (options.reuseFailedResults
+        targetResultNodeIds: targetIds
+          ?? (!live && options.reuseFailedResults
             ? selectReusableImageOutputBatch(reusableIds, latestCanvas.nodes, outputCount)
             : []),
         updateNodeData: latestCanvas.updateNodeData,
@@ -363,7 +367,10 @@ export async function runImageGenerationNode(
         referenceImageCount: referenceImages.length,
         createdAt: generationStartedAt,
       });
-      resultNodes.forEach(({ nodeId }) => latestCanvas.updateNodeDataWithoutHistory(nodeId, { generationRecord }));
+      resultNodes.forEach(({ nodeId, outputIndex }) => latestCanvas.updateNodeDataWithoutHistory(nodeId, {
+        generationRecord,
+        ...(live && { generationDebugContext: buildDebugContext(outputIndex), generationSourceType: 'imageEdit' }),
+      }));
       assertAuthorized(
         options.assertCurrent,
         resultNodes.map((resultNode) => resultNode.nodeId)
@@ -391,7 +398,6 @@ export async function runImageGenerationNode(
     };
 
     const projectState = useProjectStore.getState();
-    const live = Boolean(configuredModel.quoteVersion);
     const projectId = live ? currentProjectId! : projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
     if (live && !currentCanvas(projectId, canvasVersion)) return { sourceNodeId, resultNodeIds: [], submissions };
     try {
@@ -512,15 +518,16 @@ function markFailedSubmission(
 ): ImageGenerationSubmissionResult {
   const store = useCanvasStore.getState();
   const output = store.nodes.find(n => n.id === nodeId);
-  if (output && 'generationSubmitting' in output.data && output.data.generationSubmitting) {
-    store.updateNodeDataWithoutHistory(nodeId, { generationSubmitting: false, liveBilling: 'uncharged' });
-  }
+  const live = output && 'generationSubmitting' in output.data && output.data.generationSubmitting;
   const failure = markImageOutputNodeFailed({
     nodeId,
     generationError: error,
     fallbackMessage: fallbackErrorMessage,
     generationDebugContext: debugContext,
-    updateNodeData: useCanvasStore.getState().updateNodeData,
+    updateNodeData: live ? (id, data) => store.updateNodeDataWithoutHistory(id, {
+      ...data, generationSubmitting: false, liveBilling: 'uncharged', generationErrorRetryable: true,
+      generationError: String(data.generationError) + '（未扣费）',
+    }) : store.updateNodeData,
   });
   return {
     resultNodeId: nodeId,

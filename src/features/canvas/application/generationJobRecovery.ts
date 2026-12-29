@@ -69,15 +69,18 @@ export class PendingJobLookup extends Error {
   }
 }
 
-export async function querySubmittedJob<T>(read: () => Promise<T>, current: () => boolean): Promise<T | null> {
-  const deadline = Date.now() + 120_000;
+export async function querySubmittedJob<T>(read: () => Promise<T>, current: () => boolean, live = false): Promise<T | null> {
+  let deadline = Date.now() + 120_000;
   let delay = 1000;
   do {
     try {
       return await read();
     } catch (error) {
+      if (!(error instanceof PendingJobLookup)) throw error;
+      // A connection failure gives no evidence about whether the job exists.
+      if (live && error.code !== 'job_not_found') deadline = Date.now() + 120_000;
       const remaining = deadline - Date.now();
-      if (!(error instanceof PendingJobLookup) || remaining <= 0) throw error;
+      if (remaining <= 0) throw error;
       await waitForGenerationPoll(Math.min(delay, remaining));
       delay = Math.min(MAXIMUM_RECOVERY_POLL_DELAY_MS, delay * 2);
     }

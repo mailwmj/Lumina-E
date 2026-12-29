@@ -1,4 +1,5 @@
 import { NodeTextField } from '../ui/NodeTextField';
+import { useLiveOutputs } from '../application/liveImageSubmission';
 import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { imageSale } from '@/features/managed/generationCredits';
 import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
@@ -171,11 +172,14 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
     () => resolveImageModelResolution(selectedModel, data.size),
     [data.size, selectedModel]
   );
+  const remaining = useLiveOutputs(id, live);
   const outputCount = data.outputCount ?? DEFAULT_IMAGE_OUTPUT_COUNT;
+  const chargeCount = remaining?.length || outputCount;
+  const action = chargeCount < outputCount ? `补生成 ${chargeCount} 张` : t('canvas.generate');
   const sale = isGenerationSubmitting ? null : imageSale(
-    selectedModel.imagePrices, selectedResolution.value, live ? workflowInputs.referenceImages.length : workflowInputs.imageInputs.length, outputCount
+    selectedModel.imagePrices, selectedResolution.value, live ? workflowInputs.referenceImages.length : workflowInputs.imageInputs.length, chargeCount
   );
-  const label = generationLabel(t, t('canvas.generate'), sale);
+  const label = generationLabel(t, action, sale);
   const autoAspectRatioLabel = t('modelParams.autoAspectRatio');
 
   const aspectRatioOptions = useMemo<AspectRatioChoice[]>(
@@ -397,7 +401,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
       return;
     }
 
-    if (generationSubmissionInFlightRef.current) {
+    if (!remaining || generationSubmissionInFlightRef.current) {
       return;
     }
     generationSubmissionInFlightRef.current = true;
@@ -453,7 +457,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
     hasConfiguredModel,
     id,
     referenceConstraintError,
-    revealGeneratedResults,
+    remaining, revealGeneratedResults,
     selectedModel.maxReferenceImages,
     t,
     workflowInputs.imageInputs,
@@ -628,7 +632,8 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
           }}
           variant="primary"
           className={`nodrag nowheel shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS} ${sale === null ? 'min-w-[88px]' : `min-w-14 ${CREDIT_BUTTON_CLASS}`}`}
-          disabled={!hasConfiguredModel || isGenerationSubmitting || Boolean(referenceConstraintError)}
+          id={`image-generate-${id}`}
+          disabled={!remaining || !hasConfiguredModel || isGenerationSubmitting || Boolean(referenceConstraintError)}
           title={sale === null ? undefined : label}
           aria-label={isGenerationSubmitting ? t('node.imageEdit.submitting') : label}
           aria-busy={isGenerationSubmitting}
@@ -639,7 +644,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
             ) : (
               <Sparkles className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
             )}
-            {isGenerationSubmitting ? t('node.imageEdit.submitting') : t('canvas.generate')}
+            {isGenerationSubmitting ? t('node.imageEdit.submitting') : action}
           </GenerationPrice>
         </UiButton>
       </div>

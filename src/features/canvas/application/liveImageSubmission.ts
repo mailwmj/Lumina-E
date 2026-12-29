@@ -2,7 +2,8 @@ import { v4 as uuid } from 'uuid';
 import type { LiveImageSubmission } from '@/commands/ai';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { projectNavigationVersion, confirmedProjectNodes, flushAllPendingPersists, useProjectStore } from '@/stores/projectStore';
-import { isExportImageNode } from '../domain/canvasNodes';
+import { useShallow } from 'zustand/react/shallow';
+import { isExportImageNode, type CanvasEdge, type CanvasNode } from '../domain/canvasNodes';
 import { flushCanvasPersist } from './canvasPersistFlush';
 import { isGenerationJobCurrent } from './generationJobGuard';
 
@@ -35,9 +36,13 @@ export async function saveLiveRequests(
   nodes: readonly string[], expectedUnitPrice: number
 ): Promise<LiveImageSubmission[]> {
   if (!currentCanvas(projectId, canvasVersion)) throw new Error(saveFailed);
-  const outputs = nodes.map(nodeId => ({
-    nodeId, sourceId, canvasVersion, navigation: projectNavigationVersion(), expectedUnitPrice, clientRequestId: uuid(),
-  }));
+  const outputs = nodes.map(nodeId => {
+    const previous = useCanvasStore.getState().nodes.find(n => n.id === nodeId);
+    const handle = isExportImageNode(previous) && previous.data.generationJobId;
+    const prefix = `request:${projectId}:`;
+    const clientRequestId = handle && handle.startsWith(prefix) ? handle.slice(prefix.length) : uuid();
+    return { nodeId, sourceId, canvasVersion, navigation: projectNavigationVersion(), expectedUnitPrice, clientRequestId };
+  });
   for (const output of outputs) {
     useCanvasStore.getState().updateNodeDataWithoutHistory(output.nodeId, {
       generationJobId: requestHandle(projectId, output), generationSubmitting: true, liveBilling: 'pending',
@@ -53,4 +58,17 @@ export async function saveLiveRequests(
     }
   }
   return outputs;
+}
+
+// Returning to the generator always shows the price for the remaining outputs.
+export function liveOutputs(sourceId: string, { nodes, edges }: { nodes: CanvasNode[]; edges: CanvasEdge[] }) {
+  const targets = new Set(edges.filter(e => e.source === sourceId).map(e => e.target));
+  const outputs = nodes.filter(isExportImageNode).filter(node => targets.has(node.id) && node.data.liveBilling);
+  if (outputs.some(node => node.data.isGenerating)) return null;
+  return outputs.filter(node => node.data.liveBilling === 'uncharged' && node.data.generationErrorRetryable
+    && !node.data.imageUrl && node.data.generationError).map(node => node.id);
+}
+
+export function useLiveOutputs(sourceId: string, live: boolean) {
+  return useCanvasStore(useShallow(state => live ? liveOutputs(sourceId, state) : []));
 }

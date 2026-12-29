@@ -31,7 +31,7 @@ import {
 } from '@/features/canvas/domain/canvasNodes';
 import { EXPORT_RESULT_DISPLAY_NAME } from '@/features/canvas/domain/nodeDisplay';
 import { useCanvasStore } from '@/stores/canvasStore';
-import { currentCanvas, ownsSubmission, saveLiveRequests } from '../application/liveImageSubmission';
+import { currentCanvas, liveOutputs, ownsSubmission, saveLiveRequests, useLiveOutputs } from '../application/liveImageSubmission';
 import { useProjectStore } from '@/stores/projectStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
@@ -469,6 +469,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   );
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
   const live = useManagedCatalogStore(state => state.mode === 'live');
+  const remaining = useLiveOutputs(id, live);
   const managedModels = useManagedCatalogStore((state) => state.models);
 
   const [error, setError] = useState<string | null>(null);
@@ -1060,7 +1061,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     const generationStartedAt = Date.now();
     const runtimeDiagnostics = await getRuntimeDiagnostics();
 
-    if (live && !currentCanvas(currentProjectId!, canvasVersion)) return;
+    if (live && (!currentCanvas(currentProjectId!, canvasVersion) || !liveOutputs(id, useCanvasStore.getState()))) return;
     // Create new image node with generating state immediately
     // Use auto-positioning to avoid collisions with existing nodes
     const newNodePosition = findNodePosition(
@@ -1082,10 +1083,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       referenceImageCount: incomingImages.length + 1,
       createdAt: generationStartedAt,
     });
-    const newNodeId = addNode(
-      CANVAS_NODE_TYPES.exportImage,
-      newNodePosition,
-      {
+    const resultData = {
         isGenerating: true,
         generationStartedAt,
         generationDurationMs,
@@ -1096,11 +1094,13 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         size: selectedResolution.value as ImageSize,
         requestAspectRatio: resolvedRequestAspectRatio,
         generationRecord,
-      }
-    );
-
-    // Connect the storyboard node to the new image node
-    addEdge(id, newNodeId);
+      } as const;
+    const newNodeId = remaining?.[0] ?? addNode(CANVAS_NODE_TYPES.exportImage, newNodePosition, resultData);
+    if (remaining?.length) {
+      updateNodeDataWithoutHistory(newNodeId, { ...resultData, generationError: null, generationErrorRetryable: null });
+    } else {
+      addEdge(id, newNodeId);
+    }
 
     setSelectedNode(null);
     setError(null);
@@ -1174,7 +1174,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         generationStoryboardMetadata: metadata,
       });
     } catch (generationError) {
-      if (live && !currentCanvas(currentProjectId!, canvasVersion)) return;
+      if (live && (!currentCanvas(currentProjectId!, canvasVersion) || !liveOutputs(id, useCanvasStore.getState()))) return;
       const managedError = extractManagedError(generationError);
       const resolvedError = managedError
         ? { message: getManagedErrorMessage(t, managedError), details: managedError.code }
@@ -1202,7 +1202,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         context: generationDebugContext,
       });
       setError(resolvedError.message);
-      void showErrorDialog(resolvedError.message, '错误', resolvedError.details, reportText);
+      if (!live) void showErrorDialog(resolvedError.message, '错误', resolvedError.details, reportText);
       // Clear generating state and mark as failed
       updateNodeData(newNodeId, {
         isGenerating: false,
@@ -1213,15 +1213,15 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         generationModelName: null,
         generationClientSessionId: null,
         ...(live ? { generationSubmitting: false, liveBilling: 'uncharged' as const } : { generationStoryboardMetadata: undefined }),
-        generationError: resolvedError.message,
+        generationError: live ? resolvedError.message + '（未扣费）' : resolvedError.message,
         generationErrorCode: managedError?.code ?? null,
-        generationErrorRetryable: managedError ? managedError.retryable : null,
+        generationErrorRetryable: live || (managedError ? managedError.retryable : null),
         generationErrorDetails: managedError ? managedError.code : (resolvedError.details ?? null),
         generationDebugContext,
       });
     }
   }, [
-    live, updateNodeDataWithoutHistory, selectedModel.imagePrices, selectedModel.supportsTransparentBackground,
+    remaining, live, updateNodeDataWithoutHistory, selectedModel.imagePrices, selectedModel.supportsTransparentBackground,
     nodeData,
     incomingImages,
     effectiveExtraParams,
@@ -1706,7 +1706,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           variant="primary"
           size="sm"
           className={`nodrag !min-w-0 shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
-          disabled={!hasConfiguredModel || Boolean(referenceConstraintError)}
+          disabled={!remaining || !hasConfiguredModel || Boolean(referenceConstraintError)}
         >
           <GenerationPrice sale={sale}>
             <Sparkles className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />

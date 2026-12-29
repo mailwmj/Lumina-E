@@ -62,6 +62,7 @@ interface Fault {
   disconnect?: boolean;
   loseResponse?: boolean;
   status?: number;
+  code?: string;
   message?: string;
   wait?: () => Promise<void>;
 }
@@ -180,7 +181,7 @@ export class FakeCanvas {
         new Promise((_, reject) => req.signal.addEventListener('abort', () => reject(req.signal.reason), { once: true }))]);
     }
     if (fault?.disconnect) throw new TypeError('Disconnected');
-    if (fault?.status) return fail(fault.status, undefined, fault.message);
+    if (fault?.status) return fail(fault.status, fault.code, fault.message);
     if (path === '/api/auth/session') return Response.json(this.session);
     if (!this.session.canvas) return fail(404);
     const actor = req.headers.get('x-canvas-actor');

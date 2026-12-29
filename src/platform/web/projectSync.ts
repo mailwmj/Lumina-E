@@ -15,7 +15,7 @@ function clearJobs(nodes: CanvasNode[]) {
     const data = { ...node.data };
     if ('isGenerating' in data) data.isGenerating = false;
     for (const key of ['generationStartedAt', 'generationJobId', 'relayJobId', 'videoRequestId',
-      'generationRecoveryState', 'generationNextRetryAt', 'generationRetryError']) {
+      'generationRecoveryState', 'generationNextRetryAt', 'generationRetryError', 'generationSubmitting', 'liveBilling']) {
       if (key in data) data[key] = null;
     }
     return { ...node, data };

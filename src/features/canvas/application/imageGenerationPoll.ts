@@ -109,9 +109,17 @@ export async function pollExportImageGenerationJob({
     try {
       status = await querySubmittedJob(() => shouldRetryAfterManualIntervention
         ? canvasAiGateway.retryGenerateImageJob(jobId)
-        : canvasAiGateway.getGenerateImageJob(jobId), current);
+        : canvasAiGateway.getGenerateImageJob(jobId), current, Boolean(currentData.liveBilling));
     } catch (error) {
       if (!current()) {
+        break;
+      }
+      if (currentData.liveBilling && error instanceof PendingJobLookup) {
+        store.updateNodeDataWithoutHistory(nodeId, {
+          isGenerating: false, generationStartedAt: null, liveBilling: 'uncharged',
+          generationError: '图片还没有提交，未扣费。请再次点击生成', generationErrorRetryable: true,
+        });
+        flushCanvasPersist();
         break;
       }
       if (error instanceof PendingJobLookup) {

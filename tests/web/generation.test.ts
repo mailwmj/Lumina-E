@@ -594,3 +594,88 @@ it('live result uses the delivered original and dimensions even when preview fai
   const { width, height } = a.canvas().nodes.find(n => n.id === node)!;
   expect(width! / height!).toBeCloseTo(2, 1);
 });
+
+it('live quote change requires a second click, including when a tier is withdrawn', async () => {
+  const a = await liveProject();
+  api.liveModels[0].options.image_prices.generate['4K'] = 4800;
+  const { resultNodeIds: [node] } = await a.run();
+  expect(a.data(node).generationError).toContain('价格已更新，请再次点击生成');
+  expect(a.catalog().models[0].options?.image_prices?.generate['4K']).toBe(4800);
+  expect(jobs()).toHaveLength(1);
+  expect(api.jobCount).toBe(0);
+  api.liveModels.shift();
+  await a.run();
+  expect((await jobs()[1].json()).expectedUnitPrice).toBe(4800);
+  expect(a.data(node).generationError).toContain('所选模型或规格已停用，请重新选择');
+  await expect(a.run()).rejects.toMatchObject({ code: 'MODEL_REQUIRED' });
+  expect(jobs()).toHaveLength(2);
+  expect(api.jobCount).toBe(0);
+});
+
+it('live retries only the one rejected output after its three siblings settle', async () => {
+  const a = await liveProject(4);
+  api.next('POST /jobs', { status: 422, code: 'budget_insufficient' });
+  const { resultNodeIds } = await a.run();
+  expect(api.jobCount).toBe(3);
+  const refused = resultNodeIds.find(id => a.data(id).generationError)!;
+  expect(a.data(refused).generationError).toContain('预算不足，请联系管理员处理。');
+  await expect(a.run()).rejects.toMatchObject({ code: 'ALREADY_RUNNING' });
+  for (const id of resultNodeIds.filter(n => n !== refused)) {
+    api.finish(a.data(id).generationJobId);
+    await a.poll(id);
+  }
+  expect((await a.run()).resultNodeIds).toEqual([refused]);
+  expect(jobs()).toHaveLength(5);
+  expect(api.jobCount).toBe(4);
+});
+
+it('live refresh after response loss keeps querying through a long outage without buying again', async () => {
+  const a = await liveProject();
+  api.next('POST /jobs', { loseResponse: true });
+  const { resultNodeIds: [node] } = await a.run();
+  const b = await tab(a.id);
+  await b.catalog().load();
+  expect(b.data(node).generationJobId).toMatch(/^request:/);
+  expect(b.data(node).generationSubmitting).toBeFalsy();
+  for (let i = 0; i < 9; i++) api.next('GET /jobs/by-request/*', { status: i % 2 ? 429 : 503 });
+  const polling = b.poll(node);
+  await vi.advanceTimersByTimeAsync(290000);
+  await polling;
+  expect(b.data(node).imageUrl).toMatch(content);
+  expect(jobs()).toHaveLength(1);
+});
+
+it('live missing submission after two minutes reuses its saved key even if the prompt changed', async () => {
+  const a = await liveProject();
+  const gate = api.hold('POST /jobs');
+  const running = a.run();
+  await gate.started;
+  const b = await tab(a.id);
+  await b.catalog().load();
+  const node = b.canvas().nodes.find(n => n.type === 'exportImageNode')!.id;
+  const polling = b.poll(node);
+  await vi.advanceTimersByTimeAsync(119000);
+  expect(b.data(node).isGenerating).toBe(true);
+  await vi.advanceTimersByTimeAsync(5000);
+  await polling;
+  expect(b.data(node).generationError).toContain('图片还没有提交，未扣费');
+  expect(jobs()).toHaveLength(1);
+  gate.release();
+  await running;
+  const { registerCanvasPersistFlush } = await import('@/features/canvas/application/canvasPersistFlush');
+  cleanups.push(registerCanvasPersistFlush(() => {
+    const { nodes, edges, history } = b.canvas();
+    b.state().saveCurrentProject(nodes, edges, undefined, history);
+  }));
+  b.canvas().updateNodeData(a.source, { prompt: '改用暖色' });
+  const { runImageGenerationNode } = await import('@/features/canvas/application/imageGenerationRun');
+  await runImageGenerationNode(a.source, { reuseFailedResults: true });
+  const inputs = await Promise.all(jobs().map(r => r.json()));
+  expect(inputs[1].clientRequestId).toBe(inputs[0].clientRequestId);
+  expect(inputs[1].prompt).not.toBe(inputs[0].prompt);
+  expect(b.data(node).generationJobId).toContain(inputs[0].clientRequestId);
+  api.finish(a.data(node).generationJobId);
+  await b.poll(node);
+  expect(b.data(node).imageUrl).toMatch(content);
+  expect(api.jobCount).toBe(1);
+});

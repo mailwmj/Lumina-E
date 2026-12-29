@@ -8,6 +8,7 @@ import type { Handler } from '../commands';
 import { CanvasError, canvasRequest } from '../http';
 import { webSession } from '../session';
 import { persist } from './assets';
+import { liveCatalogSchema } from './sessionCatalog';
 import { waitForProject } from './projects';
 
 const jobSchema = z.object({
@@ -75,7 +76,20 @@ async function submit(request: object): Promise<Job | null> {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
       });
     } catch (error) {
-      if (live && error instanceof CanvasError && error.apiCode === 'idempotency_conflict') return null;
+      if (live && error instanceof CanvasError) {
+        if (error.apiCode === 'idempotency_conflict') return null;
+        if (error.apiCode === 'quote_changed' || error.apiCode === 'model_unavailable') {
+          const result = liveCatalogSchema.safeParse(error.catalog);
+          if (!result.success) throw new Error('价格暂时无法确认，未扣费。请刷新后再试');
+          const { useManagedCatalogStore } = await import('@/features/managed/managedCatalogStore');
+          if (webSession.getState().status === 'ready') useManagedCatalogStore.getState().replaceLiveCatalog(result.data);
+          throw new Error(error.apiCode === 'quote_changed'
+            ? '价格已更新，请再次点击生成' : '所选模型或规格已停用，请重新选择');
+        }
+        if (error.apiCode === 'budget_insufficient') throw new Error('预算不足，请联系管理员处理。');
+        if (error.code === 'input_too_large') throw new Error('参考图太大，请减少张数或换小一点的图片');
+        if (error.status === 422) throw new Error('请检查图片和所选规格，再次生成');
+      }
       if (!transient(error)) {
         if (attempt && error instanceof CanvasError) return null;
         throw error;

@@ -104,8 +104,14 @@ function mapHistoryImageReferences(
   };
 }
 
-export function sanitizeProjectNodesForPersistence(nodes: CanvasNode[]): CanvasNode[] {
+export function sanitizeProjectNodesForPersistence(nodes: CanvasNode[], history = false): CanvasNode[] {
   return nodes.map((node) => {
+    if (history && node.data.liveBilling && node.data.generationJobId) {
+      return { ...node, data: {
+        ...node.data, generationJobId: null, isGenerating: false, generationSubmitting: false,
+        liveBilling: undefined, generationError: null, generationErrorRetryable: null,
+      } };
+    }
     if (node.type !== CANVAS_NODE_TYPES.textGeneration) {
       return node;
     }
@@ -121,11 +127,11 @@ function sanitizeProjectHistoryForPersistence(history: CanvasHistoryState): Canv
   return {
     past: history.past.map((snapshot) => ({
       ...snapshot,
-      nodes: sanitizeProjectNodesForPersistence(snapshot.nodes),
+      nodes: sanitizeProjectNodesForPersistence(snapshot.nodes, true),
     })),
     future: history.future.map((snapshot) => ({
       ...snapshot,
-      nodes: sanitizeProjectNodesForPersistence(snapshot.nodes),
+      nodes: sanitizeProjectNodesForPersistence(snapshot.nodes, true),
     })),
   };
 }
