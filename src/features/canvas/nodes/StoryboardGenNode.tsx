@@ -68,6 +68,7 @@ import {
   UNCONFIGURED_IMAGE_MODEL,
 } from '@/features/canvas/models';
 import { StoryboardGridStepper } from '@/features/canvas/ui/StoryboardGridStepper';
+import { ImageModelPlaceholder } from '@/features/canvas/ui/ImageModelPlaceholder';
 import { ModelParamsControls } from '@/features/canvas/ui/ModelParamsControls';
 import { buildGenerationRecord } from '@/features/canvas/application/generationRecordSnapshot';
 import { extractManagedError } from '@/commands/managed';
@@ -1674,14 +1675,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
             paramsPanelClassName="w-[420px] p-3"
           />
         ) : (
-          <UiButton
-            variant="muted"
-            size="sm"
-            className="nodrag"
-            disabled
-          >
-            {t('modelParams.noImageModel')}
-          </UiButton>
+          <ImageModelPlaceholder className="nodrag" />
         )}
 
         <UiButton

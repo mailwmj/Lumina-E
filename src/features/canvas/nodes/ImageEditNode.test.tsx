@@ -86,6 +86,31 @@ describe('image generation error presentation', () => {
     await act(async () => button.click());
   }
 
+  it('distinguishes the initial web catalog load from failure and an empty result', async () => {
+    vi.stubEnv('MODE', 'web');
+    const catalog = useManagedCatalogStore;
+    const button = (label: string) => Array.from(container.querySelectorAll('button'))
+      .find(item => item.textContent === label);
+    try {
+      catalog.getState().clear();
+      await renderSource('森林');
+      expect(button('加载模型中')?.disabled).toBe(true);
+      await act(() => catalog.setState({ loading: true }));
+      expect(button('加载模型中')?.disabled).toBe(true);
+      expect(button(i18n.t('canvas.generate'))?.disabled).toBe(true);
+
+      await act(() => catalog.setState({ loading: false, error: { code: 'upstream_error', retryable: true } }));
+      expect(button('加载模型中')).toBeUndefined();
+      expect(button('暂无可用模型')?.disabled).toBe(true);
+
+      await act(() => catalog.getState().replaceLiveCatalog({ mode: 'live', items: [], expiresAt: '2030-01-01T00:00:00Z' }));
+      expect(button('暂无可用模型')?.disabled).toBe(true);
+      expect(button(i18n.t('canvas.generate'))?.disabled).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('reports an ungenerated web image reference as waiting without submitting', async () => {
     vi.stubEnv('MODE', 'web');
     try {

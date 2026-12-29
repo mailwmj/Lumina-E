@@ -561,6 +561,7 @@
     "transparentBackgroundSummary": "Transparent",
     "provider": "Provider",
     "model": "Model",
+    "loadingModels": "Loading models",
     "noImageModel": "No model available",
     "autoAspectRatio": "Auto",
     "quality": "Quality",

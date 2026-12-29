@@ -73,6 +73,7 @@ import {
   NODE_CONTROL_PRIMARY_BUTTON_CLASS,
 } from '@/features/canvas/ui/nodeControlStyles';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
+import { ImageModelPlaceholder } from '@/features/canvas/ui/ImageModelPlaceholder';
 import { ModelParamsControls } from '@/features/canvas/ui/ModelParamsControls';
 import { UiButton, UiTooltip } from '@/components/ui';
 import { extractManagedError } from '@/commands/managed';
@@ -591,14 +592,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
             paramsChipClassName={NODE_CONTROL_PARAMS_CHIP_CLASS}
           />
         ) : (
-          <UiButton
-            variant="muted"
-            size="sm"
-            className={`nodrag nowheel shrink-0 ${NODE_CONTROL_CHIP_CLASS}`}
-            disabled
-          >
-            {t('modelParams.noImageModel')}
-          </UiButton>
+          <ImageModelPlaceholder className={`nodrag nowheel shrink-0 ${NODE_CONTROL_CHIP_CLASS}`} />
         )}
 
         {supportsCommand('polish_text') && (
