@@ -1,3 +1,4 @@
+import { canCreateVideo, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { isDesktop } from '@/platform/runtime';
 import { formatWebMediaFailures, validateWebMediaFile, webMediaExtensions } from './webMediaImport';
 import { trackCanvasImport } from './canvasPersistFlush';
@@ -56,6 +57,9 @@ export function createCanvasMediaImportDialogFilters(labels: {
   videos: string;
   audio: string;
 }): Array<{ name: string; extensions: string[] }> {
+  if (!canCreateVideo(useManagedCatalogStore.getState())) {
+    return [{ name: labels.images, extensions: webMediaExtensions('image') }];
+  }
   return [
     { name: labels.images, extensions: isDesktop() ? IMAGE_EXTENSIONS : webMediaExtensions('image') },
     { name: labels.videos, extensions: isDesktop() ? VIDEO_EXTENSIONS : webMediaExtensions('video') },

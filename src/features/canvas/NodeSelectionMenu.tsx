@@ -1,3 +1,4 @@
+import { canCreateVideo, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { useMemo, useCallback, useEffect, useState } from 'react';
 import { isDesktop } from '@/platform/runtime';
 import { moveMenuFocus, useCanvasMenu } from './ui/useCanvasMenu';
@@ -40,6 +41,7 @@ export function NodeSelectionMenu({
   const isDoubleColumn = isDesktop() && !allowedTypes;
   const { menuRef, boundedPosition } = useCanvasMenu(position, isDesktop() ? isDoubleColumn : centered);
 
+  const video = useManagedCatalogStore(canCreateVideo);
   const menuItems = useMemo(() => {
     const candidates = !allowedTypes
       ? nodeCatalog.getMenuDefinitions()
@@ -60,7 +62,7 @@ export function NodeSelectionMenu({
     }
 
     return Array.from(dedupedByLabel.values());
-  }, [allowedTypes]);
+  }, [allowedTypes, video]);
 
   const halfLength = Math.ceil(menuItems.length / 2);
   const columns = isDoubleColumn

@@ -1,3 +1,4 @@
+import { canCreateVideo, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { isDesktop } from '@/platform/runtime';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
@@ -66,6 +67,7 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const getCurrentProject = useProjectStore((state) => state.getCurrentProject);
   const useUploadFilenameAsNodeTitle = useSettingsStore((state) => state.useUploadFilenameAsNodeTitle);
+  const canUpload = useManagedCatalogStore(canCreateVideo);
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -150,8 +152,8 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
       `}
       style={{ width: resolvedWidth, height: resolvedHeight }}
       onClick={handleNodeClick}
-      onDrop={handleDrop}
-      onDragOver={handleDragOver}
+      onDrop={canUpload ? handleDrop : undefined}
+      onDragOver={canUpload ? handleDragOver : undefined}
       onDragLeave={handleDragLeave}
     >
       {data.videoUrl ? (
@@ -165,7 +167,7 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
             />
           </div>
         </div>
-      ) : (
+      ) : canUpload && (
         <label
           className="block h-full w-full overflow-hidden rounded-[var(--node-radius)] bg-bg-dark"
         >
@@ -175,13 +177,13 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
           </div>
         </label>
       )}
-      <input
+      {canUpload && <input
         ref={inputRef}
         type="file"
         accept={canvasMediaInputAccept('video')}
         className="hidden"
         onChange={handleFileChange}
-      />
+      />}
       <Handle
         type="source"
         id="source"

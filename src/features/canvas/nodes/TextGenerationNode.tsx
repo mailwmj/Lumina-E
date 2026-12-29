@@ -59,6 +59,7 @@ import {
 } from '@/features/canvas/ui/nodeControlStyles';
 import { resolveNodeSurfaceStateClass } from '@/features/canvas/ui/nodeSurfaceStyles';
 import { TextModelSelector } from '@/features/canvas/ui/TextModelSelector';
+import { isDesktop } from '@/platform/runtime';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { useCanvasStore } from '@/stores/canvasStore';
@@ -127,6 +128,7 @@ export const TextGenerationNode = memo(({
   const reorderNodeInput = useCanvasStore((state) => state.reorderNodeInput);
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const updateNodeDataCoalesced = useCanvasStore((state) => state.updateNodeDataCoalesced);
+  const textEnabled = useManagedCatalogStore(state => isDesktop() || state.mode === 'standard');
   const managedModels = useManagedCatalogStore((state) => state.models);
   const textPolishConfig = useSettingsStore((state) => state.textPolishConfig);
   const setLastTextGenerationModelSelection = useSettingsStore(
@@ -418,14 +420,14 @@ export const TextGenerationNode = memo(({
   ]);
 
   const handleGenerateShortcut = useCallback((event: KeyboardEvent<HTMLElement>) => {
-    if (shouldSuppressKeyboardCommand(event.nativeEvent)) {
+    if (!textEnabled || shouldSuppressKeyboardCommand(event.nativeEvent)) {
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !isRunning) {
       event.preventDefault();
       void startRun();
     }
-  }, [isRunning, startRun]);
+  }, [textEnabled, isRunning, startRun]);
 
   return (
     <div
@@ -520,7 +522,7 @@ export const TextGenerationNode = memo(({
         </section>
       )}
 
-      <footer className={`${NODE_CONTROL_FOOTER_CLASS} justify-between gap-2`}>
+      {textEnabled && <footer className={`${NODE_CONTROL_FOOTER_CLASS} justify-between gap-2`}>
         <TextModelSelector
           textModelId={data.textModelId}
           reasoningEffort={data.textReasoningEffort}
@@ -561,7 +563,7 @@ export const TextGenerationNode = memo(({
           {isRunning ? <Square className="h-3 w-3" /> : <Sparkles className="h-3 w-3" />}
           {isRunning ? t('node.textGeneration.stop') : t('node.textGeneration.generate')}
         </UiButton>
-      </footer>
+      </footer>}
 
       {nodeError && !isRunning && (
         <button

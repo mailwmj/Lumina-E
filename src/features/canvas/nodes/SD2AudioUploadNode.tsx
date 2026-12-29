@@ -1,3 +1,4 @@
+import { canCreateVideo, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { isDesktop } from '@/platform/runtime';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
@@ -66,6 +67,7 @@ export const AudioUploadNode = memo(({ id, data, selected, width, height }: Audi
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const getCurrentProject = useProjectStore((state) => state.getCurrentProject);
   const useUploadFilenameAsNodeTitle = useSettingsStore((state) => state.useUploadFilenameAsNodeTitle);
+  const canUpload = useManagedCatalogStore(canCreateVideo);
   const inputRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -200,8 +202,8 @@ export const AudioUploadNode = memo(({ id, data, selected, width, height }: Audi
       `}
       style={{ width: resolvedWidth, height: resolvedHeight }}
       onClick={handleNodeClick}
-      onDrop={handleDrop}
-      onDragOver={handleDragOver}
+      onDrop={canUpload ? handleDrop : undefined}
+      onDragOver={canUpload ? handleDragOver : undefined}
       onDragLeave={handleDragLeave}
     >
       {data.audioUrl ? (
@@ -251,7 +253,7 @@ export const AudioUploadNode = memo(({ id, data, selected, width, height }: Audi
             {data.sourceFileName}
           </span>
         </div>
-      ) : (
+      ) : canUpload && (
         <label
           className="block h-full w-full overflow-hidden rounded-[var(--node-radius)] bg-bg-dark"
         >
@@ -261,13 +263,13 @@ export const AudioUploadNode = memo(({ id, data, selected, width, height }: Audi
           </div>
         </label>
       )}
-      <input
+      {canUpload && <input
         ref={inputRef}
         type="file"
         accept={canvasMediaInputAccept('audio')}
         className="hidden"
         onChange={handleFileChange}
-      />
+      />}
 
       <Handle
         type="source"

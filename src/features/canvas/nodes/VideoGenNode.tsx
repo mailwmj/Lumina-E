@@ -57,7 +57,7 @@ import {
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
 import { extractManagedError } from '@/commands/managed';
 import { UiButton, UiSelect, UiTooltip } from '@/components/ui';
-import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
+import { canCreateVideo, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useSettingsStore } from '@/stores/settingsStore';
@@ -114,6 +114,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const updateNodeDataCoalesced = useCanvasStore((state) => state.updateNodeDataCoalesced);
   const reorderNodeInput = useCanvasStore((state) => state.reorderNodeInput);
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
+  const videoEnabled = useManagedCatalogStore(canCreateVideo);
   const managedModels = useManagedCatalogStore((state) => state.models);
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
   const selectedPolishModel = useMemo(
@@ -333,7 +334,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   ]);
 
   const handleGenerate = async () => {
-    if (!model || !plan || plan.error || submittingRef.current) return;
+    if (!videoEnabled || !model || !plan || plan.error || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     try {
@@ -659,7 +660,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
 
         <div className="ml-auto" />
 
-        <UiButton
+        {videoEnabled && <UiButton
           onClick={(event) => {
             event.stopPropagation();
             void handleGenerate();
@@ -674,7 +675,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
             <Video className={NODE_CONTROL_ICON_CLASS} strokeWidth={2.8} />
             {t('node.videoGen.generateVideo')}
           </GenerationPrice>
-        </UiButton>
+        </UiButton>}
       </div>
 
       <Handle type="source" id="source" position={Position.Right} />

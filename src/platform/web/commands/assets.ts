@@ -19,6 +19,10 @@ type Source = { source: string; projectId?: string };
 type Media = { projectId: string; kind: 'videos' | 'audios' };
 
 export async function uploadAsset(projectId: string, kind: Kind, file: Blob): Promise<Asset> {
+  if (kind !== 'image') {
+    const { useManagedCatalogStore } = await import('@/features/managed/managedCatalogStore');
+    if (useManagedCatalogStore.getState().mode === 'live') throw new Error('仅支持上传图片');
+  }
   await waitForProject(projectId);
   const body = new FormData();
   body.set('file', file);

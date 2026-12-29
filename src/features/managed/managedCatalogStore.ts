@@ -1,3 +1,4 @@
+import { isDesktop } from '@/platform/runtime';
 import { create } from 'zustand';
 import {
   extractManagedError,
@@ -17,6 +18,10 @@ interface ManagedCatalogState {
   setModels: (models: PublicModel[]) => void;
   load: (isCurrent?: () => boolean, forceRefresh?: boolean) => Promise<PublicModel[]>;
   clear: () => void;
+}
+
+export function canCreateVideo(state: ManagedCatalogState) {
+  return isDesktop() || state.mode === 'standard';
 }
 
 function sortModels(models: PublicModel[]): PublicModel[] {

@@ -1,3 +1,4 @@
+import { canCreateVideo, useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { isDesktop, supportsCommand } from '@/platform/runtime';
 import {
   AUTO_REQUEST_ASPECT_RATIO,
@@ -942,14 +943,20 @@ function availableInMenu({ type }: CanvasNodeDefinition): boolean {
     case CANVAS_NODE_TYPES.model3dSplit:
       return isDesktop();
     case CANVAS_NODE_TYPES.textGeneration:
-      return supportsCommand('generate_text');
+      return supportsCommand('generate_text') && useManagedCatalogStore.getState().mode !== 'live';
+    case CANVAS_NODE_TYPES.videoFrame:
+    case CANVAS_NODE_TYPES.videoSingle:
+    case CANVAS_NODE_TYPES.autoVideo:
+    case CANVAS_NODE_TYPES.exportVideo:
+    case CANVAS_NODE_TYPES.sd2VideoGen:
+      return canCreateVideo(useManagedCatalogStore.getState());
     case CANVAS_NODE_TYPES.upload:
       return supportsCommand('prepare_node_image_binary');
     case CANVAS_NODE_TYPES.audioUpload:
     case CANVAS_NODE_TYPES.videoUpload:
     case CANVAS_NODE_TYPES.audioUploadRef:
     case CANVAS_NODE_TYPES.videoUploadRef:
-      return supportsCommand('import_video_reference_bytes');
+      return canCreateVideo(useManagedCatalogStore.getState()) && supportsCommand('import_video_reference_bytes');
     default:
       return true;
   }

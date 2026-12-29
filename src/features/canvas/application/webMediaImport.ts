@@ -1,3 +1,4 @@
+import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import type { TFunction } from 'i18next';
 import { MEDIA_FILE_MAX_MB } from '@/commands/media';
 import type { CanvasMediaImportFailure, CanvasMediaType } from './canvasMediaImport';
@@ -37,6 +38,8 @@ export async function validateWebMediaFile(file: File, expected?: CanvasMediaTyp
   if (expected && expected !== format.kind) throw new ImportError('wrongNode');
 
   const image = format.kind === 'image';
+  const catalog = useManagedCatalogStore.getState();
+  if (!image && (catalog.mode === 'live' || catalog.loading || catalog.error)) throw new ImportError('unsupported');
   const limit = image ? IMAGE_FILE_MAX_MB : MEDIA_FILE_MAX_MB;
   if (file.size > limit * 1024 * 1024) throw new ImportError(image ? 'imageSize' : 'mediaSize');
   if (!file.size) throw new ImportError('unreadable');
@@ -75,6 +78,9 @@ export function formatWebMediaFailures(t: TFunction, failures: readonly CanvasMe
     groups.set(reason, names);
   }
   return Array.from(groups, ([reason, names]) => {
+    if (reason === 'unsupported' && useManagedCatalogStore.getState().mode === 'live') {
+      return '仅支持 JPG、PNG、WebP 图片\n' + names.join(t('canvas.mediaImport.separator'));
+    }
     const message = t(`canvas.mediaImport.${reason}`, {
       limit: reason === 'imageSize' ? IMAGE_FILE_MAX_MB : MEDIA_FILE_MAX_MB,
     });

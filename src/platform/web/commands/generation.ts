@@ -131,7 +131,8 @@ function relay(job: Job): PublicRelayJob {
 }
 
 async function submitVideo(req: SubmitVideoJobRequest & Pick<ImageJobInput, 'extra_params'>) {
-  if (Object.keys(req.extra_params ?? {}).length) invalidInput();
+  const { useManagedCatalogStore } = await import('@/features/managed/managedCatalogStore');
+  if (useManagedCatalogStore.getState().mode !== 'standard' || Object.keys(req.extra_params ?? {}).length) invalidInput();
   const { project_id: projectId, params } = req;
   let imageAssetIds, videoAssetIds, audioAssetIds;
   try {

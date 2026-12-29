@@ -717,3 +717,18 @@ it('live checks a cancelled job until billing is final and never buys a replacem
   expect(a.data(node).generationError).toContain('已扣费');
   expect(jobs()).toHaveLength(1);
 });
+
+it('live hides audio and video from both menu directions and rejects dropped or pasted media before upload', async () => {
+  const a = await liveProject();
+  const { getMenuNodeDefinitions, getConnectMenuNodeTypes } = await import('@/features/canvas/domain/nodeRegistry');
+  const { prepareCanvasMediaImportBatch, createCanvasMediaImportDialogFilters } = await import('@/features/canvas/application/canvasMediaImport');
+  for (const menu of [getMenuNodeDefinitions().map(n => n.type), getConnectMenuNodeTypes('source'), getConnectMenuNodeTypes('target')]) {
+    expect(menu.join()).not.toMatch(/audio|video|textGeneration/i);
+  }
+  expect(createCanvasMediaImportDialogFilters({ images: '图片', videos: '视频', audio: '音频' })
+    .flatMap(group => group.extensions)).toEqual(['jpg', 'jpeg', 'png', 'webp']);
+  const files = [new File(['x'], 'movie.mp4', { type: 'video/mp4' }), new File(['x'], 'music.wav', { type: 'audio/wav' })];
+  const result = await prepareCanvasMediaImportBatch(files, a.id, true);
+  expect(result.items).toEqual([]);
+  expect(api.requests.filter(r => r.method === 'POST')).toHaveLength(0);
+});
