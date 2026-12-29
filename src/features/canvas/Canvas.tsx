@@ -957,6 +957,21 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       return;
     }
 
+    // React Flow's nowheel filter also rejects pinch. Intercept only plain
+    // wheel events here so its native zoom handler can cancel browser zoom.
+    const target = event.target;
+    if (
+      !event.ctrlKey && target instanceof Element && event.currentTarget.contains(target)
+      && target.closest('.nowheel, .react-flow__node.selected .node-text-field')
+    ) {
+      event.stopPropagation();
+      // Horizontal trackpad deltas already scroll the strip natively.
+      const strip = target.closest<HTMLElement>('[data-horizontal-wheel]');
+      if (strip && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
+        strip.scrollLeft += event.deltaY;
+      }
+    }
+
     latestZoomFocusPointRef.current = {
       point: {
         x: event.clientX - rect.left,
@@ -2349,6 +2364,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         snapGrid={snapGrid}
         forceColorMode="light"
         elevateEdgesOnSelect={false}
+        noWheelClassName=""
         nodeDragThreshold={4}
         paneDragThreshold={1}
         panOnDrag={interactionMode === 'pan'}

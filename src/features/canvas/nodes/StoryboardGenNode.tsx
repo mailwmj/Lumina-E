@@ -1534,11 +1534,9 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           className="nodrag nowheel absolute z-30 w-[120px] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] shadow-[var(--ui-shadow-panel)]"
           style={picker.anchor}
           onMouseDown={(event) => event.stopPropagation()}
-          onWheelCapture={(event) => event.stopPropagation()}
         >
           <div
             className="ui-scrollbar nowheel max-h-[180px] overflow-y-auto"
-            onWheelCapture={(event) => event.stopPropagation()}
           >
             {picker.visibleItems.map((item, imageIndex) => (
               <button

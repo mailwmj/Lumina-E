@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type DragEvent,
-  type WheelEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -125,22 +124,6 @@ export const TextGenerationUpstreamContext = memo(({
     }
   };
 
-  const handleReferenceImageWheel = (event: WheelEvent<HTMLDivElement>) => {
-    const element = event.currentTarget;
-    if (element.scrollWidth <= element.clientWidth) {
-      return;
-    }
-    const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY)
-      ? event.deltaX
-      : event.deltaY;
-    if (delta === 0) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    element.scrollLeft += delta;
-  };
-
   const singleTextInput = textInputs.length === 1 ? textInputs[0] ?? null : null;
 
   return (
@@ -228,7 +211,7 @@ export const TextGenerationUpstreamContext = memo(({
               className="no-scrollbar nowheel flex min-w-0 gap-1.5 overflow-x-auto overflow-y-hidden rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]/70 p-2 pb-3"
               style={{ height: referenceImagesHeight }}
               onScroll={updateReferenceScroll}
-              onWheel={handleReferenceImageWheel}
+              data-horizontal-wheel
             >
               {imageInputs.map((input, index) => (
                 <ReferenceImageCard

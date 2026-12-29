@@ -184,19 +184,46 @@ try {
     await pinch(page.locator('[data-storyboard-scroll]'));
     await pinch(page.locator('[data-frame-index] .nodrag').first());
   });
-  await check('pinch-picker', async () => {
-    const editor = await setup('storyboardGenNode', 1, '.storyboard-grid textarea', '');
-    await page.evaluate(() => {
+  async function addReferences(count) {
+    await page.evaluate(count => {
       const state = canvas();
-      const imageUrl = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"/>';
-      const id = state.addNode('uploadNode', { x: 800, y: 0 }, { imageUrl });
-      state.addEdge(id, state.nodes[0].id);
-    });
+      for (let i = 0; i < count; i++) {
+        const imageUrl = `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="${100 + i}" height="100"/>`;
+        const id = state.addNode('uploadNode', { x: 800, y: i * 220 }, { imageUrl });
+        canvas().addEdge(id, state.nodes[0].id);
+      }
+    }, count);
     await frame();
-    await editor.click();
-    await page.keyboard.type('@');
-    await pinch(page.locator('.storyboard-grid ~ .nowheel button').first());
-    assert.ok(await editing());
+  }
+  for (const [name, type, selector, picker] of [
+    ['pinch-picker', 'storyboardGenNode', '.storyboard-grid textarea', '.storyboard-grid ~ .nowheel button'],
+    ['pinch-video-picker', 'autoVideoNode', 'textarea', '.composer-field .nowheel.absolute button'],
+  ]) {
+    await check(name, async () => {
+      const editor = await setup(type, 1, selector, '');
+      await addReferences(1);
+      await editor.click();
+      await page.keyboard.type('@');
+      await frame();
+      const choice = page.locator(picker).first();
+      assert.ok(await choice.isVisible());
+      await pinch(choice);
+      assert.ok(await editing());
+    });
+  }
+  await check('pinch-strip', async () => {
+    await setup();
+    await addReferences(10);
+    const strip = page.locator('[data-horizontal-wheel]');
+    const thumbnail = strip.locator('article').nth(1);
+    await thumbnail.hover();
+    await page.mouse.wheel(0, 50);
+    await frame();
+    const scroll = await strip.evaluate(el => el.scrollLeft);
+    assert.ok(scroll > 0);
+    assert.equal(await page.evaluate(() => flow.getZoom()), 1);
+    await pinch(thumbnail);
+    assert.equal(await strip.evaluate(el => el.scrollLeft), scroll);
   });
   await check('wheel', async () => {
     const editor = await setup('autoVideoNode', 1, 'textarea', '内容\n'.repeat(100));

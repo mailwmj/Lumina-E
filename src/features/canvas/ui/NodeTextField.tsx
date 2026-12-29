@@ -48,9 +48,6 @@ export const NodeTextField = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivEl
           const editor = editorFor(event);
           if (editor) focusAt(editor, event.clientX, event.clientY);
         }}
-        onWheelCapture={event => {
-          if (editing || event.currentTarget.closest('.react-flow__node.selected')) event.stopPropagation();
-        }}
         onKeyDown={event => {
           if (event.key !== 'Escape' || event.defaultPrevented || !(event.target instanceof HTMLElement) || !event.target.matches(editorSelector)) return;
           event.stopPropagation();

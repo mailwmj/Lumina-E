@@ -63,7 +63,7 @@ export function VirtualStoryboardGrid({ count, columns, aspectRatio, gap, dragge
     <div ref={rootRef} data-storyboard-scroll className="ui-scrollbar min-h-0 flex-1 overflow-auto"
       onScroll={event => setScrollTop(event.currentTarget.scrollTop)}
       onWheelCapture={event => {
-        if (!(event.target as Element).closest('.node-text-field')) event.stopPropagation();
+        if (!event.ctrlKey && !(event.target as Element).closest('.node-text-field')) event.stopPropagation();
       }}
       onFocusCapture={event => {
         const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-frame-index]');

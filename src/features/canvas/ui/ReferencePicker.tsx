@@ -24,11 +24,9 @@ export function ReferencePicker({
       style={{ left: pickerAnchor.left, top: pickerAnchor.top }}
       onMouseDown={(e) => e.stopPropagation()}
       onMouseDownCapture={(e) => e.stopPropagation()}
-      onWheelCapture={(e) => e.stopPropagation()}
     >
       <div
         className="ui-scrollbar nowheel max-h-[180px] overflow-y-auto"
-        onWheelCapture={(e) => e.stopPropagation()}
       >
         {items.map((item, index) => (
           <button

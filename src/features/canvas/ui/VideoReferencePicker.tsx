@@ -65,11 +65,9 @@ export function VideoReferencePicker({ picker }: { picker: VideoPicker }) {
       style={picker.anchor}
       onMouseDown={(event) => event.stopPropagation()}
       onMouseDownCapture={(event) => event.stopPropagation()}
-      onWheelCapture={(event) => event.stopPropagation()}
     >
       <div
         className="ui-scrollbar nowheel max-h-[180px] overflow-y-auto"
-        onWheelCapture={(event) => event.stopPropagation()}
       >
         {picker.visibleItems.map((item, index) => (
           <button
