@@ -31,7 +31,7 @@ import {
 } from '@/features/canvas/domain/canvasNodes';
 import { EXPORT_RESULT_DISPLAY_NAME } from '@/features/canvas/domain/nodeDisplay';
 import { useCanvasStore } from '@/stores/canvasStore';
-import { currentCanvas, liveOutputs, ownsSubmission, saveLiveRequests, useLiveOutputs } from '../application/liveImageSubmission';
+import { currentCanvas, liveOutputs, liveSubmissionFailure, ownsSubmission, saveLiveRequests, useLiveOutputs } from '../application/liveImageSubmission';
 import { useProjectStore } from '@/stores/projectStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
@@ -1174,11 +1174,18 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         generationStoryboardMetadata: metadata,
       });
     } catch (generationError) {
-      if (live && (!currentCanvas(currentProjectId!, canvasVersion) || !liveOutputs(id, useCanvasStore.getState()))) return;
+      if (live && !currentCanvas(currentProjectId!, canvasVersion)) return;
       const managedError = extractManagedError(generationError);
       const resolvedError = managedError
         ? { message: getManagedErrorMessage(t, managedError), details: managedError.code }
         : resolveErrorContent(generationError, '生成失败');
+      if (live) {
+        updateNodeDataWithoutHistory(newNodeId, {
+          isGenerating: false, generationStartedAt: null,
+          ...liveSubmissionFailure(newNodeId, generationError, resolvedError.message),
+        });
+        return;
+      }
       const generationDebugContext: GenerationDebugContext = {
         sourceType: 'storyboardGen',
         modelName: selectedModel.displayName,
@@ -1202,7 +1209,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         context: generationDebugContext,
       });
       setError(resolvedError.message);
-      if (!live) void showErrorDialog(resolvedError.message, '错误', resolvedError.details, reportText);
+      void showErrorDialog(resolvedError.message, '错误', resolvedError.details, reportText);
       // Clear generating state and mark as failed
       updateNodeData(newNodeId, {
         isGenerating: false,
@@ -1212,10 +1219,10 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         generationProviderName: null,
         generationModelName: null,
         generationClientSessionId: null,
-        ...(live ? { generationSubmitting: false, liveBilling: 'uncharged' as const } : { generationStoryboardMetadata: undefined }),
-        generationError: live ? resolvedError.message + '（未扣费）' : resolvedError.message,
+        generationStoryboardMetadata: undefined,
+        generationError: resolvedError.message,
         generationErrorCode: managedError?.code ?? null,
-        generationErrorRetryable: live || (managedError ? managedError.retryable : null),
+        generationErrorRetryable: managedError ? managedError.retryable : null,
         generationErrorDetails: managedError ? managedError.code : (resolvedError.details ?? null),
         generationDebugContext,
       });

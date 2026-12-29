@@ -732,3 +732,22 @@ it('live hides audio and video from both menu directions and rejects dropped or 
   expect(result.items).toEqual([]);
   expect(api.requests.filter(r => r.method === 'POST')).toHaveLength(0);
 });
+
+it('live preserves an unsubmitted key across a failed save and never purchases an extra output', async () => {
+  const a = await liveProject();
+  api.next('POST /jobs', { disconnect: true });
+  const { resultNodeIds: [node] } = await a.run();
+  const handle = a.data(node).generationJobId;
+  const poll = a.poll(node);
+  await vi.advanceTimersByTimeAsync(125000);
+  await poll;
+  api.next('PUT /projects/' + a.id, { disconnect: true });
+  await a.run();
+  expect(jobs()).toHaveLength(1);
+  expect(a.data(node).generationJobId).toBe(handle);
+  a.state().retryCurrentProjectPersist();
+  await a.flushAllPendingPersists();
+  expect((await a.run()).resultNodeIds).toEqual([node]);
+  expect((await jobs()[1].json()).clientRequestId).toBe(handle.split(':')[2]);
+  expect(api.jobCount).toBe(1);
+});

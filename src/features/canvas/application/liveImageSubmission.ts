@@ -5,9 +5,10 @@ import { projectNavigationVersion, confirmedProjectNodes, flushAllPendingPersist
 import { useShallow } from 'zustand/react/shallow';
 import { isExportImageNode, type CanvasEdge, type CanvasNode } from '../domain/canvasNodes';
 import { flushCanvasPersist } from './canvasPersistFlush';
+import { LiveImageRejection } from './generationJobRecovery';
 import { isGenerationJobCurrent } from './generationJobGuard';
 
-export const saveFailed = '项目未保存，图片未提交，未扣费。请先保存项目再生成';
+const saveFailed = '图片未提交，请先保存项目再生成';
 
 export function currentCanvas(projectId: string, canvasVersion: number) {
   const state = useProjectStore.getState();
@@ -59,6 +60,15 @@ export async function saveLiveRequests(
     }
   }
   return outputs;
+}
+
+export function liveSubmissionFailure(nodeId: string, error: unknown, message: string) {
+  const node = useCanvasStore.getState().nodes.find(n => n.id === nodeId);
+  return {
+    generationSubmitting: false, liveBilling: 'uncharged' as const, generationErrorRetryable: true,
+    generationError: message + '（未扣费）',
+    generationJobId: error instanceof LiveImageRejection || !isExportImageNode(node) ? null : node.data.generationJobId,
+  };
 }
 
 // Returning to the generator always shows the price for the remaining outputs.

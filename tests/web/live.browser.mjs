@@ -7,10 +7,10 @@ import { runnerImport } from 'vite';
 const { module: { FakeCanvas } } = await runnerImport('./tests/web/fakeCanvas.ts');
 const origin = 'http://127.0.0.1:55640';
 const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--disable-background-networking'] });
-const cases = { storyboard };
+const cases = { storyboard, price, partial, cancel, refresh, media, storyQuote, download, declined };
 try {
   for (const [name, check] of Object.entries(cases)) {
-    if (process.argv[3] && process.argv[3] !== name) continue;
+    if (process.argv[3] && !process.argv.slice(3).includes(name)) continue;
     const api = new FakeCanvas();
     api.live = true;
     const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1600, height: 960 } });
@@ -18,14 +18,15 @@ try {
     await page.route('**/*', route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort());
     await page.route('**/api/**', api.route);
     const projectId = crypto.randomUUID();
-    const story = name === 'storyboard';
+    const story = ['storyboard', 'storyQuote', 'download'].includes(name);
     const nodes = [{ id: 'source', type: story ? 'storyboardGenNode' : 'imageNode', position: { x: 80, y: 80 },
       width: story ? 620 : 470, height: story ? 620 : 360,
       data: { model: 'studio-art', size: '2K', requestAspectRatio: '1:1', transparentBackground: true,
         ...(story ? { gridRows: 2, gridCols: 2,
           frames: ['晨光', '木椅', '扶手细节', '客厅全景'].map((description, i) => ({ id: String(i), description, referenceIndex: null })),
-        } : { prompt: '晨光里的原木餐桌，窗外有一棵树', outputCount: 1 }),
+        } : { prompt: '晨光里的原木餐桌，窗外有一棵树', outputCount: ['partial', 'declined'].includes(name) ? 4 : 1 }),
       } }];
+    if (name === 'download') nodes[0].data.size = '4K';
     const saved = await api.fetch('/api/canvas/projects/' + projectId, {
       method: 'PUT', headers: { 'X-Canvas-Actor': api.actor },
       body: JSON.stringify({ baseRevision: null, name: '春季画册', thumbnailUrl: null, nodeCount: nodes.length,
@@ -38,6 +39,8 @@ try {
       contentType: 'text/html',
       body: '<style>*{margin:0;border:0}iframe{width:100%;height:100%}</style><iframe src="' + url + '"></iframe>',
     }));
+    api.manual = ['cancel', 'refresh', 'declined'].includes(name);
+    if (name === 'refresh') api.livePhase = 'reconciling';
     await page.goto(origin + '/canvas');
     const frame = page.frame({ url: origin + url });
     const button = name => frame.getByRole('button', { name, exact: true });
@@ -47,7 +50,7 @@ try {
     await frame.locator('.react-flow__pane').waitFor();
     const jobs = () => api.requests.filter(r => r.method === 'POST' && r.url.endsWith('/jobs'));
     try {
-      await check({ page, frame, button, api, jobs, shot });
+      await check({ page, frame, button, api, jobs, shot, url });
     } catch (error) {
       console.error(await frame.locator('body').innerText());
       throw error;
@@ -78,4 +81,154 @@ async function storyboard({ frame, button, api, jobs, shot }) {
   assert.equal(api.jobCount, 1);
   assert.equal(api.requests.filter(r => r.method === 'POST' && r.url.endsWith('/assets')).length, 1);
   await shot('storyboard');
+}
+
+async function price({ frame, button, api, jobs, shot }) {
+  const generate = button('生成 · ¥0.30');
+  await generate.waitFor();
+  assert.equal(await generate.getAttribute('title'), '生成 · ¥0.30');
+  api.liveModels[0].options.image_prices.generate['2K'] = 4800;
+  await generate.click();
+  await frame.getByText(/价格已更新，请再次点击生成/).waitFor();
+  const next = button('生成 · ¥0.48');
+  assert.equal(await next.getAttribute('title'), '生成 · ¥0.48');
+  assert.equal(jobs().length, 1);
+  assert.equal(api.jobCount, 0);
+  await shot('quote');
+  await next.click();
+  await frame.locator('.react-flow__node-exportImageNode img').first().waitFor();
+  assert.equal(api.jobCount, 1);
+}
+
+async function partial({ frame, button, api, jobs, shot }) {
+  const generate = button('生成 · ¥1.20');
+  await generate.waitFor();
+  assert.equal(await generate.getAttribute('title'), '生成 · ¥1.20');
+  api.next('POST /jobs', { status: 422, code: 'budget_insufficient' });
+  await generate.click();
+  await frame.getByText(/预算不足/).waitFor();
+  const images = frame.locator('.react-flow__node-exportImageNode img');
+  await images.nth(2).waitFor();
+  assert.equal(api.jobCount, 3);
+  const retry = button('补生成 1 张 · ¥0.30');
+  await retry.waitFor();
+  await shot('partial');
+  await retry.click();
+  await images.nth(3).waitFor();
+  assert.equal(jobs().length, 5);
+  assert.equal(api.jobCount, 4);
+  assert.equal(await frame.locator('.react-flow__node-exportImageNode').count(), 4);
+  await shot('four');
+}
+
+async function cancel({ frame, button, api, jobs, shot }) {
+  await button('生成 · ¥0.30').click();
+  await button('取消生成').click();
+  await frame.getByText('已提交，可能仍会扣费').waitFor();
+  assert.ok(!api.requests.some(r => r.url.endsWith('/cancel')));
+  await shot('confirm');
+  await button('确认取消').click();
+  await frame.getByText(/已取消，正在核对费用/).waitFor();
+  api.settleCancellation(api.jobIds[0], true);
+  await frame.getByText(/已取消，图片不再放入画布，已扣费/).waitFor();
+  assert.equal(jobs().length, 1);
+  await shot('cancelled');
+}
+
+async function refresh({ frame, page, button, api, jobs, shot, url }) {
+  api.next('POST /jobs', { loseResponse: true });
+  await button('生成 · ¥0.30').click();
+  await frame.getByText('正在核对结果，请勿重复生成').waitFor();
+  assert.ok(await button('生成 · ¥0.30').isDisabled());
+  await shot('checking');
+  await page.reload();
+  const reopened = page.frame({ url: origin + url });
+  await reopened.getByText('正在核对结果，请勿重复生成').waitFor();
+  api.fetching(api.jobIds[0]);
+  await reopened.getByText('图片已生成并扣费，正在取图').waitFor();
+  await shot('fetching');
+  api.finish(api.jobIds[0]);
+  await reopened.locator('.react-flow__node-exportImageNode img').first().waitFor();
+  assert.equal(api.jobCount, 1);
+  assert.equal(jobs().length, 1);
+  await shot('restored');
+}
+
+async function media({ frame, page, api, shot }) {
+  await frame.locator('.react-flow__pane').dblclick({ position: { x: 880, y: 400 } });
+  const menu = frame.getByRole('menu');
+  await menu.waitFor();
+  assert.doesNotMatch(await menu.innerText(), /视频|音频|文字生成|文本生成/);
+  await shot('menu');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), menu.getByText('上传', { exact: true }).click()]);
+  assert.equal(await chooser.element().getAttribute('accept'), '.jpg,.jpeg,.png,.webp');
+  await chooser.setFiles([]);
+  for (const kind of ['drop', 'paste']) {
+    await frame.evaluate(kind => {
+      const files = new DataTransfer();
+      files.items.add(new File(['x'], 'movie.mp4', { type: 'video/mp4' }));
+      files.items.add(new File(['x'], 'music.wav', { type: 'audio/wav' }));
+      document.querySelector('.react-flow__pane').dispatchEvent(kind === 'paste'
+        ? new ClipboardEvent(kind, { clipboardData: files, bubbles: true, cancelable: true })
+        : new DragEvent(kind, { dataTransfer: files, bubbles: true, cancelable: true }));
+    }, kind);
+    const dialog = frame.getByRole('dialog');
+    await dialog.getByText(/仅支持 JPG、PNG、WebP 图片/).waitFor();
+    await dialog.getByText('关闭', { exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  assert.equal(api.requests.filter(r => r.method === 'POST').length, 0);
+}
+
+async function storyQuote({ frame, button, api, jobs, shot }) {
+  const generate = button('生成 · ¥0.35');
+  await generate.waitFor();
+  api.liveModels[0].options.image_prices.edit['2K'] = 4200;
+  await generate.click();
+  await button('生成 · ¥0.42').waitFor();
+  const output = frame.locator('.react-flow__node-exportImageNode');
+  assert.match(await output.innerText(), /价格已更新，请再次点击生成/);
+  assert.equal(jobs().length, 1);
+  assert.equal(api.jobCount, 0);
+  await shot('story-quote');
+}
+
+async function download({ page, frame, button, api, shot }) {
+  api.outputRatio = '2:1';
+  await button('生成 · ¥0.3501').click();
+  const output = frame.locator('.react-flow__node-exportImageNode');
+  const image = output.locator('img').first();
+  await image.waitFor();
+  await image.evaluate(el => el.decode());
+  const rect = await output.boundingBox();
+  assert.ok(Math.abs(rect.width / rect.height - 2) < 0.03);
+  await output.click({ position: { x: 10, y: 10 } });
+  await shot('original');
+  const [file] = await Promise.all([page.waitForEvent('download'), button('下载').click()]);
+  const stream = await file.createReadStream();
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  const { output: original } = await (await api.fetch('/api/canvas/jobs/' + api.jobIds[0], {
+    headers: { 'X-Canvas-Actor': api.actor },
+  })).json();
+  const res = await api.fetch('/api/canvas/assets/' + original.assetId + '/content');
+  assert.ok(Buffer.from(await res.arrayBuffer()).equals(Buffer.concat(chunks)));
+  console.log('Original bytes', Buffer.concat(chunks).length);
+}
+
+async function declined({ frame, api, button, shot }) {
+  const gate = api.hold('GET /jobs/*');
+  await button('生成 · ¥1.20').click();
+  await gate.started;
+  await frame.locator('.generation-field').nth(3).waitFor();
+  assert.equal(api.jobCount, 4);
+  api.failImage(api.jobIds[1], 'upstream_rejected', false);
+  for (const id of api.jobIds) api.finish(id);
+  gate.release();
+  await frame.getByText(/模型拒绝了请求/).waitFor();
+  await button('补生成 1 张 · ¥0.30').waitFor();
+  const images = frame.locator('.react-flow__node-exportImageNode img');
+  await images.nth(2).waitFor();
+  await images.evaluateAll(elements => Promise.all(elements.map(el => el.decode())));
+  await shot('declined');
 }

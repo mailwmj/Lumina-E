@@ -130,6 +130,12 @@ export class FakeCanvas {
   live = false;
   outputRatio?: string;
   livePhase = 'generating';
+  manual = false;
+  fetching(id: string) {
+    const job = this.data.jobs.get(id)!;
+    this.settleCancellation(id, true);
+    job.result.phase = 'fetching';
+  }
   get jobIds() { return [...this.data.jobs.keys()]; }
   liveModels = ['studio-art', 'studio-basic'].map((id, index) => ({
     public_model_id: id, capability: 'image' as const, display_name: index ? '标准绘图' : '创意绘图',
@@ -279,7 +285,7 @@ export class FakeCanvas {
         ? [...jobs.values()].find(j => j.input.clientRequestId === part && j.input.projectId === query.get('projectId') && j.input.kind === query.get('kind'))
         : jobs.get(id);
       if (!job) return fail(404);
-      if (Date.now() >= job.due) this.finish(job.result.id);
+      if (!this.manual && Date.now() >= job.due) this.finish(job.result.id);
       if (part === 'cancel' && job.result.status === 'running') {
         job.result.status = 'cancelled';
         if (this.live) job.result.phase = null;

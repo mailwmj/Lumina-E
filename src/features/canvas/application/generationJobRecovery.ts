@@ -55,6 +55,9 @@ export function waitForGenerationPoll(delay: number): Promise<void> {
   });
 }
 
+// A confirmed refusal created no job. Preparation errors must keep any previous lookup key.
+export class LiveImageRejection extends Error {}
+
 export class VideoPreparationError extends Error {
   constructor(readonly cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause));

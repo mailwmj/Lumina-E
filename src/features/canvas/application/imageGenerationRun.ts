@@ -1,4 +1,4 @@
-import { currentCanvas, liveOutputs, ownsSubmission, saveLiveRequests } from './liveImageSubmission';
+import { currentCanvas, liveOutputs, liveSubmissionFailure, ownsSubmission, saveLiveRequests } from './liveImageSubmission';
 import { buildGenerationRecord } from './generationRecordSnapshot';
 import {
   AUTO_REQUEST_ASPECT_RATIO,
@@ -525,8 +525,7 @@ function markFailedSubmission(
     fallbackMessage: fallbackErrorMessage,
     generationDebugContext: debugContext,
     updateNodeData: live ? (id, data) => store.updateNodeDataWithoutHistory(id, {
-      ...data, generationSubmitting: false, liveBilling: 'uncharged', generationErrorRetryable: true,
-      generationError: String(data.generationError) + '（未扣费）',
+      ...data, ...liveSubmissionFailure(id, error, String(data.generationError)),
     }) : store.updateNodeData,
   });
   return {
