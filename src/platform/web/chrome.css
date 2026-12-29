@@ -197,7 +197,9 @@ body:has(.project-library) .fixed.top-10 { top: 0; }
   background: var(--ui-surface-elevated);
   border-radius: var(--ui-menu-radius);
   box-shadow: var(--ui-shadow-toolbar);
-  transition-duration: var(--ui-duration-fast);
+  transition: opacity var(--ui-duration-fast);
+  transform: none;
+  translate: none;
 }
 :root .node-context { width: min(14rem, 100% - 16px); }
 :root .node-more { width: min(13rem, 100vw - 24px); min-width: 0; right: -1px; }
