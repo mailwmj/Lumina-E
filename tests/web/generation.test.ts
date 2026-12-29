@@ -874,3 +874,24 @@ it('live keeps failures from overlapping batches within the four-output submissi
   expect(a.data(charged)).toMatchObject({ isGenerating: false, liveBilling: 'charged' });
   expect(jobs()).toHaveLength(13);
 });
+
+it('live unlocks a failed generation after reconciliation and waits for manual retry', async () => {
+  const a = await liveProject();
+  api.manual = true;
+  api.livePhase = 'reconciling';
+  const { resultNodeIds: [node] } = await a.run();
+  const id = a.data(node).generationJobId;
+  const polling = a.poll(node);
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(a.run()).rejects.toMatchObject({ code: 'ALREADY_RUNNING' });
+  api.failImage(id, 'generation_failed', false);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(a.data(node)).toMatchObject({
+    isGenerating: false, liveBilling: 'uncharged', generationErrorRetryable: true,
+    generationError: '生成失败，未扣费。可以再次生成',
+  });
+  await polling;
+  expect(jobs()).toHaveLength(1);
+  expect((await a.run()).resultNodeIds).toEqual([node]);
+  expect(api.jobCount).toBe(2);
+});

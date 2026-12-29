@@ -23,7 +23,7 @@ const liveJobSchema = jobSchema.extend({
   billing: z.enum(['pending', 'charged', 'uncharged']),
   amountMicros: z.string().regex(/^(0|[1-9]\d*)$/).nullable(),
   error: z.object({
-    code: z.enum(['source_not_found', 'model_unavailable', 'input_unavailable', 'upstream_rejected',
+    code: z.enum(['source_not_found', 'model_unavailable', 'input_unavailable', 'upstream_rejected', 'generation_failed',
       'unknown_timeout', 'charged_failure', 'result_unavailable']),
     retryable: z.boolean(),
   }).nullable(),

@@ -33,6 +33,7 @@ export const MANAGED_ERROR_CODES = [
   'charged_failure',
   'result_unavailable',
   'upstream_rejected',
+  'generation_failed',
   'upstream_failed',
   'upstream_unavailable',
   'job_not_found',

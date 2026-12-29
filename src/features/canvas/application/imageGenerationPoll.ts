@@ -95,6 +95,8 @@ function liveFailureMessage(job: PublicJob) {
       return '模型已停用，未扣费。请重新选择模型';
     case 'upstream_rejected':
       return '模型拒绝了请求，未扣费。请调整描述或参考图后再生成';
+    case 'generation_failed':
+      return '生成失败，未扣费。可以再次生成';
     case 'unknown_timeout':
       return '等待结果超时，未扣费。可以再次生成';
     default:
