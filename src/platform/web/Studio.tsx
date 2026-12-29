@@ -47,6 +47,26 @@ function CatalogStatus() {
   );
 }
 
+function initialProjectId() {
+  return new URLSearchParams(location.search).get('p');
+}
+
+function LoadingWorkspace({ openSettings }: Pick<ReturnType<typeof useAppShell>, 'openSettings'>) {
+  const closeProject = useProjectStore(state => state.closeProject);
+  return (
+    <fieldset disabled className="flex h-full min-w-0 flex-col">
+      {initialProjectId() ? (
+        <>
+          <TitleBar onSettingsClick={openSettings} showBackButton onBackClick={closeProject} />
+          <main aria-busy="true" className="canvas-surface flex-1" />
+        </>
+      ) : (
+        <ProjectManager onSettingsClick={openSettings} />
+      )}
+    </fieldset>
+  );
+}
+
 function Workspace({ openSettings, dialogs }: ReturnType<typeof useAppShell>) {
   const version = useProjectStore(state => state.canvasVersion);
   const initial = useRef(false);
@@ -61,7 +81,7 @@ function Workspace({ openSettings, dialogs }: ReturnType<typeof useAppShell>) {
     if (initial.current) return;
     initial.current = true;
     void hydrate().then(async () => {
-      const id = new URLSearchParams(location.search).get('p');
+      const id = initialProjectId();
       if (id) await openStudioProject(id);
       setReady(true);
     });
@@ -69,6 +89,10 @@ function Workspace({ openSettings, dialogs }: ReturnType<typeof useAppShell>) {
   useEffect(() => {
     if (ready) return connectHost();
   }, [ready]);
+
+  if (!ready && !currentProjectId && initialProjectId()) {
+    return <LoadingWorkspace openSettings={openSettings} />;
+  }
 
   return (
     <ReactFlowProvider>
@@ -91,9 +115,10 @@ function Workspace({ openSettings, dialogs }: ReturnType<typeof useAppShell>) {
   );
 }
 
-function SessionNotice() {
+type NoticeStatus = Exclude<ReturnType<typeof webSession.getState>['status'], 'idle' | 'ready'>;
+
+function SessionNotice({ status }: { status: NoticeStatus }) {
   const { t } = useTranslation();
-  const status = useStore(webSession, state => state.status);
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -105,25 +130,23 @@ function SessionNotice() {
     <dialog ref={dialog} onCancel={event => event.preventDefault()}
       onKeyDown={event => event.stopPropagation()} onPaste={event => event.stopPropagation()}
       aria-labelledby="session-message" className="ui-panel ui-dialog studio-dialog session-notice">
-      <p id="session-message" role="status">{status === 'idle' ? t('common.loading') : t(`studio.${status}`)}</p>
-      {status !== 'idle' && (
-        <div className="mt-5 flex items-center justify-center gap-4">
-          {status === 'changed' ? (
-            <UiButton variant="primary" onClick={() => location.replace('/studio/')}>{t('studio.reload')}</UiButton>
-          ) : (
-            <>
-              {status === 'expired' && (
-                <a className="text-accent-ink" href="/login" target="_blank" rel="noopener">
-                  {t('studio.signIn')}
-                </a>
-              )}
-              {status !== 'unavailable' && (
-                <UiButton variant="primary" onClick={() => void managedRestore()}>{t('studio.retry')}</UiButton>
-              )}
-            </>
-          )}
-        </div>
-      )}
+      <p id="session-message" role="status">{t(`studio.${status}`)}</p>
+      <div className="mt-5 flex items-center justify-center gap-4">
+        {status === 'changed' ? (
+          <UiButton variant="primary" onClick={() => location.replace('/studio/')}>{t('studio.reload')}</UiButton>
+        ) : (
+          <>
+            {status === 'expired' && (
+              <a className="text-accent-ink" href="/login" target="_blank" rel="noopener">
+                {t('studio.signIn')}
+              </a>
+            )}
+            {status !== 'unavailable' && (
+              <UiButton variant="primary" onClick={() => void managedRestore()}>{t('studio.retry')}</UiButton>
+            )}
+          </>
+        )}
+      </div>
     </dialog>
   );
 }
@@ -131,7 +154,7 @@ function SessionNotice() {
 export default function Studio() {
   useEffect(() => {
     if (window.parent !== window) return;
-    const id = new URLSearchParams(location.search).get('p');
+    const id = initialProjectId();
     location.replace(id ? '/canvas?' + new URLSearchParams({ p: id }) : '/canvas');
   }, []);
   return window.parent === window ? null : <EmbeddedStudio />;
@@ -174,7 +197,8 @@ function EmbeddedStudio() {
   return (
     <>
       {initialized && <div className="h-full" hidden={status !== 'ready'}><Workspace {...shell} /></div>}
-      {status !== 'ready' && <SessionNotice />}
+      {!initialized && (status === 'idle' || status === 'ready') && <LoadingWorkspace openSettings={shell.openSettings} />}
+      {status !== 'idle' && status !== 'ready' && <SessionNotice status={status} />}
     </>
   );
 }
