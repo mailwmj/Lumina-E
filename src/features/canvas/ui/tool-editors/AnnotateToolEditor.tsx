@@ -272,8 +272,8 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
   }, []);
 
   const { stageWidth, stageHeight, scale } = useMemo(() => {
-    if (!image) {
-      return { stageWidth: 820, stageHeight: 480, scale: 1 };
+    if (!image || !viewportSize.width || !viewportSize.height) {
+      return { stageWidth: 0, stageHeight: 0, scale: 1 };
     }
 
     const maxWidth = Math.max(
@@ -1090,7 +1090,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
           className="relative flex h-full w-full items-center justify-center p-2 outline-none"
           onKeyDown={handleStageKeyDown}
         >
-          <Stage
+          {stageWidth > 0 && <Stage
             ref={stageRef}
             width={stageWidth}
             height={stageHeight}
@@ -1142,7 +1142,7 @@ export function AnnotateToolEditor({ options, onOptionsChange, sourceImageUrl }:
                 />
               </Group>
             </Layer>
-          </Stage>
+          </Stage>}
 
           {textEditorState && textEditorStagePos && (
             <div

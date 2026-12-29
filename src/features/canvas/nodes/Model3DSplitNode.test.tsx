@@ -142,7 +142,7 @@ describe('Model3DSplitNode', () => {
 
       const trigger = button.closest('span')!;
       await act(async () => {
-        trigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        trigger.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }));
         vi.advanceTimersByTime(200);
       });
       const tooltip = document.body.querySelector('[role="tooltip"]');

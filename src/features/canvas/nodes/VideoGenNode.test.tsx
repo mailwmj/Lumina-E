@@ -253,7 +253,7 @@ describe('managed video canvas', () => {
     expect(info()).toBeTruthy();
     expect(hint()).toBeUndefined();
     await act(async () => {
-      info()!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      info()!.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }));
       await new Promise(resolve => setTimeout(resolve, 500));
     });
     expect(hint()).toContain('46 积分/条');

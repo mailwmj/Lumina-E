@@ -2,6 +2,7 @@ import {
   cloneElement,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useId,
   useRef,
   useState,
@@ -27,7 +28,9 @@ const TOOLTIP_GAP_PX = 8;
 
 export function UiTooltip({ content, children, delay = 420 }: UiTooltipProps) {
   const id = useId();
+  const tooltipRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLSpanElement>(null);
+  const hoverHandled = useRef(false);
   const openTimerRef = useRef<ReturnType<typeof window.setTimeout> | null>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [position, setPosition] = useState<TooltipPosition | null>(null);
@@ -40,14 +43,14 @@ export function UiTooltip({ content, children, delay = 420 }: UiTooltipProps) {
   }, []);
 
   const updatePosition = useCallback(() => {
-    const rect = triggerRef.current?.getBoundingClientRect();
+    const rect = triggerRef.current?.firstElementChild?.getBoundingClientRect();
     if (!rect) {
       return;
     }
-    const estimatedHalfWidth = 96;
+    const halfWidth = tooltipRef.current!.offsetWidth / 2;
     const left = Math.min(
-      window.innerWidth - TOOLTIP_MARGIN_PX - estimatedHalfWidth,
-      Math.max(TOOLTIP_MARGIN_PX + estimatedHalfWidth, rect.left + rect.width / 2)
+      window.innerWidth - TOOLTIP_MARGIN_PX - halfWidth,
+      Math.max(TOOLTIP_MARGIN_PX + halfWidth, rect.left + rect.width / 2)
     );
     const useBottom = rect.top < 48;
     setPosition({
@@ -60,20 +63,20 @@ export function UiTooltip({ content, children, delay = 420 }: UiTooltipProps) {
   const scheduleOpen = useCallback(() => {
     clearOpenTimer();
     openTimerRef.current = window.setTimeout(() => {
-      updatePosition();
       setIsOpen(true);
     }, delay);
-  }, [clearOpenTimer, delay, updatePosition]);
+  }, [clearOpenTimer, delay]);
 
   const close = useCallback(() => {
     clearOpenTimer();
     setIsOpen(false);
   }, [clearOpenTimer]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen) {
       return;
     }
+    updatePosition();
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
     return () => {
@@ -93,23 +96,40 @@ export function UiTooltip({ content, children, delay = 420 }: UiTooltipProps) {
       <span
         ref={triggerRef}
         className="inline-flex"
-        onMouseEnter={scheduleOpen}
-        onMouseLeave={close}
-        onFocusCapture={scheduleOpen}
+        onPointerMove={event => {
+          // A panel appearing under a stationary pointer also fires pointerenter.
+          if (hoverHandled.current || event.buttons || event.pointerType === 'touch') return;
+          hoverHandled.current = true;
+          scheduleOpen();
+        }}
+        onPointerLeave={() => {
+          hoverHandled.current = false;
+          close();
+        }}
+        onPointerDownCapture={() => {
+          hoverHandled.current = true;
+          close();
+        }}
+        onClickCapture={close}
+        onFocusCapture={event => {
+          if (event.target.matches(':focus-visible')) scheduleOpen();
+        }}
         onBlurCapture={close}
       >
         {cloneElement(children, { 'aria-describedby': describedBy })}
       </span>
-      {isOpen && position && typeof document !== 'undefined'
+      {isOpen && typeof document !== 'undefined'
         ? createPortal(
             <div
+              ref={tooltipRef}
               id={id}
               role="tooltip"
               className="pointer-events-none fixed z-[220] ui-tooltip whitespace-normal border text-center"
               style={{
-                left: position.left,
-                top: position.top,
-                transform: position.placement === 'top'
+                visibility: position ? undefined : 'hidden',
+                left: position?.left,
+                top: position?.top,
+                transform: position?.placement === 'top'
                   ? 'translate(-50%, -100%)'
                   : 'translate(-50%, 0)',
               }}

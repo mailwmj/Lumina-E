@@ -1290,6 +1290,16 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         return;
       }
 
+      if (commandPressed && key === 'a' && !event.shiftKey && !event.altKey) {
+        const state = useCanvasStore.getState();
+        if (state.imageViewer.isOpen || document.querySelector('[aria-modal="true"]')
+          || (event.target instanceof Element && event.target.closest('[role="dialog"]'))) return;
+        event.preventDefault();
+        window.getSelection()?.removeAllRanges();
+        state.onNodesChange(state.nodes.map(({ id }) => ({ type: 'select', id, selected: true })));
+        return;
+      }
+
       if (isCopy) {
         if (selectedNodeIds.length === 0) {
           return;
