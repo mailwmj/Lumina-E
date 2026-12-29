@@ -936,7 +936,9 @@ export function getAgentCreatableNodeTypes(): CanvasNodeType[] {
     .map((definition) => definition.type);
 }
 
-function availableInMenu({ type }: CanvasNodeDefinition): boolean {
+function availableInMenu({ type, connectivity }: CanvasNodeDefinition): boolean {
+  if (connectivity.sourceDataTypes.some(kind => kind === 'audio' || kind === 'video')
+    && !canCreateVideo(useManagedCatalogStore.getState())) return false;
   switch (type) {
     case CANVAS_NODE_TYPES.model3dGen:
     case CANVAS_NODE_TYPES.model3dResult:
@@ -944,19 +946,13 @@ function availableInMenu({ type }: CanvasNodeDefinition): boolean {
       return isDesktop();
     case CANVAS_NODE_TYPES.textGeneration:
       return supportsCommand('generate_text') && useManagedCatalogStore.getState().mode !== 'live';
-    case CANVAS_NODE_TYPES.videoFrame:
-    case CANVAS_NODE_TYPES.videoSingle:
-    case CANVAS_NODE_TYPES.autoVideo:
-    case CANVAS_NODE_TYPES.exportVideo:
-    case CANVAS_NODE_TYPES.sd2VideoGen:
-      return canCreateVideo(useManagedCatalogStore.getState());
     case CANVAS_NODE_TYPES.upload:
       return supportsCommand('prepare_node_image_binary');
     case CANVAS_NODE_TYPES.audioUpload:
     case CANVAS_NODE_TYPES.videoUpload:
     case CANVAS_NODE_TYPES.audioUploadRef:
     case CANVAS_NODE_TYPES.videoUploadRef:
-      return canCreateVideo(useManagedCatalogStore.getState()) && supportsCommand('import_video_reference_bytes');
+      return supportsCommand('import_video_reference_bytes');
     default:
       return true;
   }

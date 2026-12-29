@@ -538,7 +538,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   );
   const hasConfiguredModel = configuredModel !== null;
   const selectedModel = configuredModel ?? (live
-    ? { ...UNCONFIGURED_IMAGE_MODEL, displayName: '模型不可用' }
+    ? { ...UNCONFIGURED_IMAGE_MODEL, displayName: t('studio.modelUnavailable') }
     : UNCONFIGURED_IMAGE_MODEL);
   const effectiveExtraParams = useMemo(
     () => ({ ...(nodeData.extraParams ?? {}) }),
@@ -573,10 +573,10 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
 
   const referenceConstraintError = useMemo(() => {
     if (live) {
-      if (!configuredModel) return '模型不可用，请重新选择';
-      if (storyInputs?.blockingImageNodeIds.length) return '参考图还没准备好，请检查图片';
+      if (!configuredModel) return t('studio.selectModel');
+      if (storyInputs?.blockingImageNodeIds.length) return t('studio.missingReference');
       if (selectedAspectRatio.value !== 'auto' && !selectedModel.aspectRatios.some(item => item.value === selectedAspectRatio.value)) {
-        return '所选比例不可用，请重新选择';
+        return t('studio.selectRatio');
       }
     }
     if (!hasConfiguredModel) {
@@ -596,7 +596,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       });
     }
     if (live && !resolutionOptions.some(item => item.value === selectedResolution.value)) {
-      return '所选清晰度不可用，请重新选择';
+      return t('studio.selectResolution');
     }
     return null;
   }, [
@@ -1105,6 +1105,22 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     setSelectedNode(null);
     setError(null);
 
+    const generationDebugContext: GenerationDebugContext = {
+      sourceType: 'storyboardGen',
+      modelName: selectedModel.displayName,
+      requestModel: selectedModel.id,
+      requestSize: selectedResolution.value,
+      requestAspectRatio: resolvedRequestAspectRatio,
+      prompt,
+      extraParams: effectiveExtraParams,
+      referenceImageCount: incomingImages.length + 1,
+      referenceImagePlaceholders: createReferenceImagePlaceholders(incomingImages.length + 1),
+      appVersion: runtimeDiagnostics.appVersion,
+      osName: runtimeDiagnostics.osName,
+      osVersion: runtimeDiagnostics.osVersion,
+      osBuild: runtimeDiagnostics.osBuild,
+      userAgent: runtimeDiagnostics.userAgent,
+    };
     try {
       // 生成网格图片作为最后一张参考图片
       const gridImageDataUrl = generateGridImageDataUrl(
@@ -1145,22 +1161,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         outputScope: { type: 'project', project_id: projectId },
         extraParams: Object.keys(effectiveExtraParams).length > 0 ? effectiveExtraParams : undefined,
       });
-      const generationDebugContext: GenerationDebugContext = {
-        sourceType: 'storyboardGen',
-        modelName: selectedModel.displayName,
-        requestModel: selectedModel.id,
-        requestSize: selectedResolution.value,
-        requestAspectRatio: resolvedRequestAspectRatio,
-        prompt,
-        extraParams: effectiveExtraParams,
-        referenceImageCount: allReferenceImages.length,
-        referenceImagePlaceholders: createReferenceImagePlaceholders(allReferenceImages.length),
-        appVersion: runtimeDiagnostics.appVersion,
-        osName: runtimeDiagnostics.osName,
-        osVersion: runtimeDiagnostics.osVersion,
-        osBuild: runtimeDiagnostics.osBuild,
-        userAgent: runtimeDiagnostics.userAgent,
-      };
       if (liveInputs && !ownsSubmission(projectId, liveInputs[0])) return;
       updateNodeData(newNodeId, {
         ...(live && { generationSubmitting: false }),
@@ -1186,22 +1186,6 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         });
         return;
       }
-      const generationDebugContext: GenerationDebugContext = {
-        sourceType: 'storyboardGen',
-        modelName: selectedModel.displayName,
-        requestModel: selectedModel.id,
-        requestSize: selectedResolution.value,
-        requestAspectRatio: resolvedRequestAspectRatio,
-        prompt,
-        extraParams: effectiveExtraParams,
-        referenceImageCount: incomingImages.length + 1,
-        referenceImagePlaceholders: createReferenceImagePlaceholders(incomingImages.length + 1),
-        appVersion: runtimeDiagnostics.appVersion,
-        osName: runtimeDiagnostics.osName,
-        osVersion: runtimeDiagnostics.osVersion,
-        osBuild: runtimeDiagnostics.osBuild,
-        userAgent: runtimeDiagnostics.userAgent,
-      };
       const reportText = buildGenerationErrorReport({
         errorMessage: resolvedError.message,
         errorCode: managedError?.code,

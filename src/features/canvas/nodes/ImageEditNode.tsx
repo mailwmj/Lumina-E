@@ -164,7 +164,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   );
   const hasConfiguredModel = configuredModel !== null;
   const selectedModel = configuredModel ?? (live
-    ? { ...UNCONFIGURED_IMAGE_MODEL, displayName: '模型不可用' }
+    ? { ...UNCONFIGURED_IMAGE_MODEL, displayName: t('studio.modelUnavailable') }
     : UNCONFIGURED_IMAGE_MODEL);
   const resolutionOptions = pricedResolutions(selectedModel, workflowInputs.referenceImages.length);
 
@@ -175,7 +175,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   const remaining = useLiveOutputs(id, live);
   const outputCount = data.outputCount ?? DEFAULT_IMAGE_OUTPUT_COUNT;
   const chargeCount = remaining?.length || outputCount;
-  const action = chargeCount < outputCount ? `补生成 ${chargeCount} 张` : t('canvas.generate');
+  const action = chargeCount < outputCount ? t('studio.replaceImages', { count: chargeCount }) : t('canvas.generate');
   const sale = isGenerationSubmitting ? null : imageSale(
     selectedModel.imagePrices, selectedResolution.value, live ? workflowInputs.referenceImages.length : workflowInputs.imageInputs.length, chargeCount
   );
@@ -195,10 +195,10 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   const unavailableSelection = isPinnedImageSelectionUnavailable(data, selectedModel);
   const referenceConstraintError = useMemo(() => {
     if (live) {
-      if (!configuredModel) return '模型不可用，请重新选择';
-      if (workflowInputs.blockingImageNodeIds.length) return '参考图还没准备好，请检查图片';
+      if (!configuredModel) return t('studio.selectModel');
+      if (workflowInputs.blockingImageNodeIds.length) return t('studio.missingReference');
       if (selectedAspectRatio.value !== 'auto' && !selectedModel.aspectRatios.some(item => item.value === selectedAspectRatio.value)) {
-        return '所选比例不可用，请重新选择';
+        return t('studio.selectRatio');
       }
     }
     if (!live && unavailableSelection) return t('node.imageEdit.selectionUnavailable', { model: data.model });
@@ -219,7 +219,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
       });
     }
     if (live && !resolutionOptions.some(item => item.value === selectedResolution.value)) {
-      return '所选清晰度不可用，请重新选择';
+      return t('studio.selectResolution');
     }
     return null;
   }, [

@@ -47,7 +47,7 @@ function ReturnToGenerator({ id, imageSource }: { id: string; imageSource?: stri
       await locateReferencedNode(source, { ...flow, setSelectedNode: useCanvasStore.getState().setSelectedNode });
       document.getElementById(`${imageSource ? 'image' : 'storyboard'}-generate-${source}`)?.focus({ preventScroll: true });
     }}>
-      {imageSource ? '回到生成节点' : t('studio.retryStoryboard')}
+      {imageSource ? t('studio.returnToGenerator') : t('studio.retryStoryboard')}
     </UiButton>
   );
 }
