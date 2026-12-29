@@ -115,7 +115,7 @@ function LiveProgress({ data, startedAt }: { data: ExportImageNodeData; startedA
   return (
     <>
       <NodeProgressOverlay startedAt={startedAt} label={label} />
-      {id && !data.generationSubmitting && !data.liveCancelled && !cancelling && (
+      {id && billing !== 'charged' && !data.generationSubmitting && !data.liveCancelled && !cancelling && (
         <div className="nodrag nowheel absolute inset-x-1 bottom-2 flex flex-wrap items-center justify-center gap-1"
           onClick={event => event.stopPropagation()}>
           {confirming ? (

@@ -7,7 +7,7 @@ import { runnerImport } from 'vite';
 const { module: { FakeCanvas } } = await runnerImport('./tests/web/fakeCanvas.ts');
 const origin = 'http://127.0.0.1:55640';
 const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--disable-background-networking'] });
-const cases = { storyboard, price, partial, cancel, refresh, media, storyQuote, download, declined, overlapping, storyOverlap };
+const cases = { storyboard, price, partial, cancel, refresh, media, storyQuote, download, declined, overlapping, storyOverlap, paidFetch };
 try {
   for (const [name, check] of Object.entries(cases)) {
     if (process.argv[3] && !process.argv.slice(3).includes(name)) continue;
@@ -39,8 +39,8 @@ try {
       contentType: 'text/html',
       body: '<style>*{margin:0;border:0}iframe{width:100%;height:100%}</style><iframe src="' + url + '"></iframe>',
     }));
-    api.manual = ['cancel', 'refresh', 'declined', 'overlapping', 'storyOverlap'].includes(name);
-    if (name === 'refresh') api.livePhase = 'reconciling';
+    api.manual = ['cancel', 'refresh', 'declined', 'overlapping', 'storyOverlap', 'paidFetch'].includes(name);
+    if (name === 'refresh' || name === 'paidFetch') api.livePhase = 'reconciling';
     await page.goto(origin + '/canvas');
     const frame = page.frame({ url: origin + url });
     const button = name => frame.getByRole('button', { name, exact: true });
@@ -284,4 +284,26 @@ async function storyOverlap({ frame, api, button, jobs }) {
   for (const id of api.jobIds) api.finish(id);
   await outputs.locator('img').nth(1).waitFor();
   assert.ok(await generate.isEnabled());
+}
+
+async function paidFetch({ frame, api, button, shot }) {
+  const generate = button('生成 · ¥0.30');
+  await generate.click();
+  await frame.getByText('正在核对结果，请勿重复生成').waitFor();
+  assert.ok(await generate.isDisabled());
+  await generate.hover();
+  assert.equal(await generate.getAttribute('title'), '正在核对结果，请勿重复生成');
+  await button('取消生成').click();
+  await button('确认取消').waitFor();
+  api.fetching(api.jobIds[0]);
+  await frame.getByText('图片已生成并扣费，正在取图').waitFor();
+  assert.equal(await button('确认取消').count(), 0);
+  assert.equal(await button('取消生成').count(), 0);
+  assert.equal(await frame.getByText('已提交，可能仍会扣费').count(), 0);
+  assert.equal(await generate.getAttribute('title'), '生成 · ¥0.30');
+  assert.ok(await generate.isEnabled());
+  assert.ok(!api.requests.some(req => req.url.endsWith('/cancel')));
+  await shot('fetching');
+  api.finish(api.jobIds[0]);
+  await frame.locator('.react-flow__node-exportImageNode img').first().waitFor();
 }
