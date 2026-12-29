@@ -1860,7 +1860,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   );
 
   const handleNodeDragStart = useCallback(
-    (event: ReactMouseEvent, node: CanvasNode) => {
+    (event: MouseEvent | TouchEvent, node: CanvasNode) => {
       setInteractionKind('dragging', true);
       if (!event.altKey) {
         altDragCopyRef.current = null;
@@ -1940,7 +1940,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   );
 
   const handleNodeDrag = useCallback(
-    (_event: ReactMouseEvent, node: CanvasNode) => {
+    (_event: MouseEvent | TouchEvent, node: CanvasNode) => {
       const altCopyState = altDragCopyRef.current;
       if (!altCopyState) {
         return;
@@ -2004,7 +2004,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   );
 
   const handleNodeDragStop = useCallback(
-    (_event: ReactMouseEvent, node: CanvasNode) => {
+    (_event: MouseEvent | TouchEvent, node: CanvasNode) => {
       setInteractionKind('dragging', false);
       scheduleCanvasImageFocus();
       const altCopyState = altDragCopyRef.current;

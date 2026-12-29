@@ -27,6 +27,7 @@ export default defineConfig(({ mode }) => {
 
     // Let the DOM test environment own localStorage, including on Node 26.
     test: {
+      setupFiles: ["./tests/setupDom.ts"],
       execArgv: ["--no-experimental-webstorage"],
     },
 
