@@ -154,6 +154,50 @@ try {
       assert.equal(await editing(), false);
     });
   }
+  async function pinch(target) {
+    const before = await page.evaluate(() => flow.getZoom());
+    const prevented = await target.evaluate(el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      const event = new WheelEvent('wheel', {
+        bubbles: true, cancelable: true, ctrlKey: true, deltaY: -10,
+        clientX: x + width / 2, clientY: y + height / 2, view: window,
+      });
+      el.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    await frame();
+    const after = await page.evaluate(() => flow.getZoom());
+    assert.deepEqual({ prevented, zoomed: after > before }, { prevented: true, zoomed: true });
+  }
+  for (const state of ['selected', 'editing']) {
+    await check('pinch-' + state, async () => {
+      const editor = await setup();
+      await editor.click();
+      if (state === 'selected') await page.keyboard.press('Escape');
+      assert.equal((await selected()).length, 1);
+      await pinch(editor);
+      assert.equal(await editing(), state === 'editing');
+    });
+  }
+  await check('pinch-grid', async () => {
+    await setup('storyboardNode', 1, 'textarea');
+    await pinch(page.locator('[data-storyboard-scroll]'));
+    await pinch(page.locator('[data-frame-index] .nodrag').first());
+  });
+  await check('pinch-picker', async () => {
+    const editor = await setup('storyboardGenNode', 1, '.storyboard-grid textarea', '');
+    await page.evaluate(() => {
+      const state = canvas();
+      const imageUrl = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"/>';
+      const id = state.addNode('uploadNode', { x: 800, y: 0 }, { imageUrl });
+      state.addEdge(id, state.nodes[0].id);
+    });
+    await frame();
+    await editor.click();
+    await page.keyboard.type('@');
+    await pinch(page.locator('.storyboard-grid ~ .nowheel button').first());
+    assert.ok(await editing());
+  });
   await check('wheel', async () => {
     const editor = await setup('autoVideoNode', 1, 'textarea', '内容\n'.repeat(100));
     await editor.hover();
