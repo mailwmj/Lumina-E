@@ -249,7 +249,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
             e.stopPropagation();
             setShowDetails(!showDetails);
           }}
-          className="absolute right-2 top-2 z-20 flex items-center gap-1 rounded bg-black/60 px-2 py-1 text-xs text-white/80 hover:bg-black/80"
+          className="nodrag absolute right-2 top-2 z-20 flex items-center gap-1 rounded bg-black/60 px-2 py-1 text-xs text-white/80 hover:bg-black/80"
         >
           {showDetails ? (
             <>
@@ -275,7 +275,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
               ref={videoRef}
               src={resolveVideoDisplayUrl(data.videoUrl)}
               controls={isDesktop() || selected}
-              className="nodrag h-full w-full object-contain"
+              className={`${selected ? 'nodrag' : 'pointer-events-none'} h-full w-full object-contain`}
               playsInline
             />
             {!isDesktop() && !selected && (
@@ -312,7 +312,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
                   type="button"
                   aria-label={isCopySuccess ? t('common.copied') : t('common.copy')}
                   onClick={handleCopyError}
-                  className="absolute right-1 top-1 rounded bg-danger/15 p-1 opacity-0 transition-opacity hover:bg-danger/25 group-hover:opacity-100"
+                  className="nodrag absolute right-1 top-1 rounded bg-danger/15 p-1 opacity-0 transition-opacity hover:bg-danger/25 group-hover:opacity-100"
                 >
                   {isCopySuccess ? (
                     <Check className="h-3 w-3 text-success" />
@@ -379,7 +379,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
       {/* Generation details panel - positioned below the node, outside video area */}
       {(isDesktop() || selected) && showDetails && hasGenerationInfo && data.videoUrl && !isGenerating && (
         <div
-          className="absolute left-0 top-full z-30 max-h-[300px] w-full overflow-y-auto border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] p-3 shadow-[var(--ui-shadow-panel)]"
+          className="nodrag nowheel absolute left-0 top-full z-30 max-h-[300px] w-full overflow-y-auto border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] p-3 shadow-[var(--ui-shadow-panel)]"
           style={{ borderRadius: '0 0 var(--node-radius) var(--node-radius)' }}
           onClick={(e) => e.stopPropagation()}
         >

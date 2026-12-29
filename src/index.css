@@ -620,6 +620,12 @@ html[data-platform='macos'] .canvas-surface .react-flow__node [contenteditable][
   cursor: grabbing;
 }
 
+/* A drag selects the node before mouseup. Native video controls can consume
+   that release if they become interactive under the pointer mid-drag. */
+.canvas-surface .react-flow__node.dragging video {
+  pointer-events: none;
+}
+
 .canvas-multi-select-active .react-flow__node.selected .react-flow__handle.source {
   opacity: 0;
   pointer-events: none;

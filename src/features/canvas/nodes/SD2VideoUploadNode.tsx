@@ -160,7 +160,7 @@ export const VideoUploadNode = memo(({ id, data, selected, width, height }: Vide
             <video
               src={resolveVideoDisplayUrl(data.videoUrl)}
               controls
-              className="nodrag h-full w-full object-contain"
+              className={`${selected ? 'nodrag' : 'pointer-events-none'} h-full w-full object-contain`}
               playsInline
             />
           </div>
