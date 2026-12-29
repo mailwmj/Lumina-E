@@ -12,7 +12,7 @@ import {
 import { createPortal } from 'react-dom';
 import {
   Position,
-  useStoreApi,
+  useReactFlowStoreApi,
   useUpdateNodeInternals,
   type NodeProps,
 } from '@xyflow/react';
@@ -86,7 +86,7 @@ const MAX_HEIGHT = TEXT_GENERATION_MAX_HEIGHT;
 
 export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2VideoGenNodeProps) => {
   const { t } = useTranslation();
-  const flowStore = useStoreApi();
+  const flowStore = useReactFlowStoreApi().viewportStore;
   const updateNodeInternals = useUpdateNodeInternals();
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const updateNodeDataCoalesced = useCanvasStore((state) => state.updateNodeDataCoalesced);

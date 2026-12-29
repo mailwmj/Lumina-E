@@ -1,10 +1,11 @@
-import { getViewportForBounds, useReactFlow, useStoreApi, type Viewport } from '@xyflow/react';
+import { getViewportForBounds, useReactFlow, useReactFlowStoreApi, type Viewport } from '@xyflow/react';
 import { useCallback, useEffect, useRef } from 'react';
 
 import type { CanvasAgentUIMessage } from '@/features/agent/application/canvasAgent';
 import { collectAgentNodeIds } from '@/features/agent/application/referenceContext';
 import { useAgentUiStore } from '@/features/agent/stores/agentUiStore';
 import { useCanvasImageQualityStore } from '@/features/canvas/application/canvasImageQualityStore';
+import { fitViewPadding } from '@/features/canvas/application/fitViewPadding';
 import { resolveCanvasNodeRects } from '@/features/canvas/application/imageResultPlacement';
 import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
 import { useCanvasStore } from '@/stores/canvasStore';
@@ -18,7 +19,7 @@ function isActiveThread(threadId: string) {
 
 export function useAgentCanvasCamera(threadId: string, busy: boolean, messages: readonly CanvasAgentUIMessage[]) {
   const { getViewport, setViewport } = useReactFlow();
-  const flow = useStoreApi();
+  const { optionsStore, viewportStore } = useReactFlowStoreApi();
   const seen = useRef<Set<string> | null>(null);
   const pending = useRef(new Set<string>());
   const startView = useRef<Viewport | null>(null);
@@ -38,7 +39,7 @@ export function useAgentCanvasCamera(threadId: string, busy: boolean, messages: 
 
   useEffect(() => {
     const interrupt = (event: Event) => {
-      if (event.target instanceof Node && flow.getState().domNode?.contains(event.target)) cancel();
+      if (event.target instanceof Node && optionsStore.getState().domNode?.contains(event.target)) cancel();
     };
     const unsubscribe = useAgentUiStore.subscribe(() => {
       if (!isActiveThread(threadId)) cancel();
@@ -53,10 +54,11 @@ export function useAgentCanvasCamera(threadId: string, busy: boolean, messages: 
       document.removeEventListener('wheel', interrupt, true);
       document.removeEventListener('input', interrupt, true);
     };
-  }, [cancel, flow, threadId]);
+  }, [cancel, optionsStore, threadId]);
 
   const frame = useCallback((ids: readonly string[], automatic: boolean) => {
-    const { width, height, minZoom, domNode } = flow.getState();
+    const { width, height } = viewportStore.getState();
+    const { minZoom, domNode } = optionsStore.getState();
     if (!width || !height || !isActiveThread(threadId)) return;
     const canvas = useCanvasStore.getState();
     const view = getViewport();
@@ -80,14 +82,14 @@ export function useAgentCanvasCamera(threadId: string, busy: boolean, messages: 
       && y * view.zoom + view.y >= 16 && bottom * view.zoom + view.y <= height - 16) return;
 
     const maxZoom = automatic ? Math.min(1, view.zoom) : 1;
-    const target = getViewportForBounds({ x, y, width: right - x, height: bottom - y }, width, height, minZoom, maxZoom, 0.18);
+    const target = getViewportForBounds({ x, y, width: right - x, height: bottom - y }, width, height, minZoom, maxZoom, fitViewPadding(0.18));
     const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 320;
     const moving = setViewport(target, { duration, interpolate: 'linear' });
     transition.current = moving;
     void moving.finally(() => {
       if (transition.current === moving) transition.current = null;
     });
-  }, [flow, getViewport, setViewport, threadId]);
+  }, [getViewport, optionsStore, setViewport, threadId, viewportStore]);
 
   useEffect(() => {
     if (busy && isActiveThread(threadId)) startView.current = getViewport();

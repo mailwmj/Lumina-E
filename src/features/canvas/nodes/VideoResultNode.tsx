@@ -4,7 +4,7 @@ import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Position,
-  useStoreApi,
+  useReactFlowStoreApi,
   useUpdateNodeInternals,
   type NodeProps,
 } from '@xyflow/react';
@@ -95,7 +95,7 @@ function RegenerateVideo({ id, data, retry }: Pick<VideoResultNodeProps, 'id' | 
 
 export const VideoResultNode = memo(({ id, data, selected, width, height }: VideoResultNodeProps) => {
   const { t } = useTranslation();
-  const flow = useStoreApi();
+  const { optionsStore } = useReactFlowStoreApi();
   const videoRef = useRef<HTMLVideoElement>(null);
   const updateNodeInternals = useUpdateNodeInternals();
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
@@ -286,7 +286,7 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
                 onKeyDown={event => event.stopPropagation()}
                 onClick={event => {
                   event.stopPropagation();
-                  flow.getState().addSelectedNodes([id]);
+                  optionsStore.getState().addSelectedNodes([id]);
                   void videoRef.current!.play().catch(error => {
                     logger.error('Failed to play video', error);
                     void showErrorDialog(t('studio.playbackFailed'), t('common.error'));

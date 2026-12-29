@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, useLayoutEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { ReactFlowProvider, useStoreApi } from '@xyflow/react';
+import { ReactFlowProvider, useReactFlowStoreApi } from '@xyflow/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
@@ -50,7 +50,7 @@ interface MountOptions {
 }
 
 function ViewportZoom({ zoom }: { zoom: number }) {
-  const store = useStoreApi();
+  const store = useReactFlowStoreApi().viewportStore;
   useLayoutEffect(() => store.setState({ transform: [0, 0, zoom] }), [store, zoom]);
   return null;
 }

@@ -579,6 +579,11 @@ html[data-platform='macos'] .canvas-surface .react-flow__node [contenteditable][
   transition: opacity 130ms ease, transform 150ms ease;
 }
 
+/* React Flow 13 puts the cursor on the pane overlay. Keep the active tool cursor. */
+.canvas-surface .react-flow__pane::before {
+  cursor: inherit;
+}
+
 .canvas-mode-select .react-flow__pane {
   cursor: default;
 }

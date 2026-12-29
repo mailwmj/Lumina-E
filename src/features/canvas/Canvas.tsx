@@ -31,14 +31,16 @@ import {
   SelectionMode,
   useReactFlow,
   type Connection,
-  type EdgeChange,
+  type EdgeChangeset,
   type FinalConnectionState,
   type HandleType,
   type NodeChange,
+  type NodeChangeset,
   type OnConnectStartParams,
   type Viewport,
 } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
+import { fitViewPadding } from './application/fitViewPadding';
 import { createLoadedImageLookup } from './ui/canvasImageLoadedPixels';
 import { CanvasEmptyState } from './CanvasEmptyState';
 import { isTauri } from '@tauri-apps/api/core';
@@ -771,7 +773,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   }, [setCanvasViewportSize]);
 
   const handleNodesChange = useCallback(
-    (changes: NodeChange<CanvasNode>[]) => {
+    (changeset: NodeChangeset<CanvasNode>) => {
+      const changes = changeset.toArray();
       const hasDragMove = changes.some(
         (change) =>
           change.type === 'position' &&
@@ -850,8 +853,8 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   );
 
   const handleEdgesChange = useCallback(
-    (changes: EdgeChange<CanvasEdge>[]) => {
-      applyEdgesChange(changes);
+    (changeset: EdgeChangeset<CanvasEdge>) => {
+      applyEdgesChange(changeset.toArray());
       scheduleCanvasPersist();
     },
     [applyEdgesChange, scheduleCanvasPersist]
@@ -1347,7 +1350,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   }, [reactFlowInstance, snapToGridEnabled]);
 
   const fitFirstNodes = useCallback(() => {
-    if (nodeMenuOrigin === 'firstNode') void reactFlowInstance.fitView({ padding: 0.24, maxZoom: 1 });
+    if (nodeMenuOrigin === 'firstNode') void reactFlowInstance.fitView({ padding: fitViewPadding(0.24), maxZoom: 1 });
   }, [nodeMenuOrigin, reactFlowInstance]);
 
   const addCanvasMedia = useCallback(async (sources: (string | File)[], position: { x: number; y: number }) => {
@@ -2189,7 +2192,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
           `.react-flow__node[data-id="${pendingConnectStart.nodeId}"]`
         );
         const handleElement = nodeElement?.querySelector<HTMLElement>(
-          `.react-flow__handle-${pendingConnectStart.handleType}`
+          `.react-flow__handle.${pendingConnectStart.handleType}`
         );
         if (handleElement) {
           const handleRect = handleElement.getBoundingClientRect();
@@ -2295,6 +2298,9 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         minZoom={0.1}
         maxZoom={5}
         snapGrid={snapGrid}
+        forceColorMode="light"
+        elevateEdgesOnSelect={false}
+        paneDragThreshold={1}
         panOnDrag={interactionMode === 'pan'}
         panActivationKeyCode="Space"
         selectionOnDrag={interactionMode === 'select'}

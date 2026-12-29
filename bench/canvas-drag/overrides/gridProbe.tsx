@@ -2,7 +2,7 @@
 // Activated via `--probe grid-arch,grid-arch-<variant>,...`. Never bundled in src/.
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useStoreApi } from '@xyflow/react';
+import { useReactFlowStoreApi } from '@xyflow/react';
 
 function normalizeOffset(offset: number, size: number): number {
   return ((offset % size) + size) % size;
@@ -59,7 +59,7 @@ function readGridColors() {
 }
 
 export const CanvasGridBackground = memo(({ gap }: { gap: number }) => {
-  const store = useStoreApi();
+  const store = useReactFlowStoreApi().viewportStore;
   const mode = getGridArchMode();
   const layerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);

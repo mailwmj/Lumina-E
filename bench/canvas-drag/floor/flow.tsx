@@ -6,12 +6,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
-  applyEdgeChanges,
-  applyNodeChanges,
   type Edge,
-  type EdgeChange,
+  type EdgeChangeset,
   type Node,
-  type NodeChange,
+  type NodeChangeset,
 } from '@xyflow/react';
 import { installBenchApi } from '../benchApi';
 import type { BenchFixture } from '../fixtures';
@@ -55,11 +53,11 @@ function FloorFlowInner({ fixture, routing }: FloorFlowProps) {
   nodesRef.current = nodes;
   edgesRef.current = edges;
 
-  const onNodesChange = useCallback((changes: NodeChange<Node>[]) => {
-    setNodes((current) => applyNodeChanges(changes, current));
+  const onNodesChange = useCallback((changes: NodeChangeset<Node>) => {
+    setNodes((current) => changes.applyTo(current));
   }, []);
-  const onEdgesChange = useCallback((changes: EdgeChange<Edge>[]) => {
-    setEdges((current) => applyEdgeChanges(changes, current));
+  const onEdgesChange = useCallback((changes: EdgeChangeset<Edge>) => {
+    setEdges((current) => changes.applyTo(current));
   }, []);
 
   useEffect(() => {

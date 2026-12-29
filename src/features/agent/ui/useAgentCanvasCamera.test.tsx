@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
-import { ReactFlow, ReactFlowProvider, useReactFlow, useStoreApi } from '@xyflow/react';
-import * as PropertySymbol from 'happy-dom/lib/PropertySymbol.js';
-import { act, useEffect } from 'react';
+import { ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react';
+import { act, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -38,12 +37,15 @@ describe('agent canvas camera', () => {
   function Controls({ busy, messages }: { busy: boolean; messages: CanvasAgentUIMessage[] }) {
     camera = useAgentCanvasCamera('thread', busy, messages);
     flow = useReactFlow();
-    const store = useStoreApi();
-    useEffect(() => {
-      store.setState({ width: 800, height: 600 });
-      // happy-dom has no layout engine. Set the same extent on the pan surface for d3-zoom.
-      Object.assign(host.querySelector('.react-flow__renderer')!, { [PropertySymbol.clientWidth]: 800, [PropertySymbol.clientHeight]: 600 });
-    }, [store]);
+    useLayoutEffect(() => {
+      // happy-dom has no layout. React Flow measures the pane and caches its
+      // bounds for d3-zoom when the pan/zoom effect first runs.
+      Object.defineProperties(host.querySelector('.react-flow__renderer')!, {
+        offsetWidth: { value: 800 },
+        offsetHeight: { value: 600 },
+        getBoundingClientRect: { value: () => new DOMRect(0, 0, 800, 600) },
+      });
+    }, []);
     return null;
   }
 

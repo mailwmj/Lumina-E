@@ -34,7 +34,7 @@ const storeState = vi.hoisted(() => {
 });
 
 vi.mock('@xyflow/react', () => ({
-  useStoreApi: () => storeState.store,
+  useReactFlowStoreApi: () => ({ viewportStore: storeState.store }),
 }));
 
 import {

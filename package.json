@@ -45,7 +45,7 @@
     "@tauri-apps/api": "~2.12.5",
     "@tauri-apps/plugin-dialog": "~2.8.4",
     "@tauri-apps/plugin-opener": "~2.7.3",
-    "@xyflow/react": "^12.12.1",
+    "@xyflow/react": "~13.1.0",
     "ai": "^7.1.22",
     "clsx": "^2.1.1",
     "i18next": "^26.7.2",

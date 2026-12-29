@@ -1,4 +1,4 @@
-import type { NodeBase, NodeChange, NodePositionChange, XYPosition } from '@xyflow/system';
+import type { NodeBase, NodeChange, PositionChange, XYPosition } from '@xyflow/system';
 
 // Both distances are in screen pixels and get converted with the viewport zoom.
 export const NODE_ALIGNMENT_SNAP_DISTANCE = 6;
@@ -21,14 +21,14 @@ export function resolveCenterPreservingPositionY(
 
 function isPositionChange<NodeType extends NodeBase>(
   change: NodeChange<NodeType>
-): change is NodePositionChange & { position: XYPosition } {
+): change is PositionChange & { position: XYPosition } {
   return change.type === 'position' && Boolean(change.position);
 }
 
 function offsetPositionChange(
-  change: NodePositionChange & { position: XYPosition },
+  change: PositionChange & { position: XYPosition },
   delta: XYPosition
-): NodePositionChange {
+): PositionChange {
   return {
     ...change,
     position: {
@@ -185,7 +185,7 @@ export function snapDragEndPositionsToGrid<NodeType extends NodeBase>(
   gridSize: number
 ): NodeChange<NodeType>[] {
   const dragEndChanges = changes.filter(
-    (change): change is NodePositionChange & { position: XYPosition } => (
+    (change): change is PositionChange & { position: XYPosition } => (
       isPositionChange(change) && change.dragging === false
     )
   );

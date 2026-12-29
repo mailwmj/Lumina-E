@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef } from 'react';
-import { useStoreApi } from '@xyflow/react';
+import { useReactFlowStoreApi } from '@xyflow/react';
 
 interface CanvasGridBackgroundProps {
   gap: number;
@@ -69,7 +69,7 @@ function applySettledGridStyle(element: HTMLDivElement, pattern: CanvasGridPatte
 }
 
 export const CanvasGridBackground = memo(({ gap }: CanvasGridBackgroundProps) => {
-  const store = useStoreApi();
+  const store = useReactFlowStoreApi().viewportStore;
   const layerRef = useRef<HTMLDivElement | null>(null);
   const anchorRef = useRef<CanvasGridAnchor | null>(null);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

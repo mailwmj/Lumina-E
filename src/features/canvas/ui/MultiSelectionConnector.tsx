@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useReactFlow, useStore, ViewportPortal, type ReactFlowState } from '@xyflow/react';
+import { useEqualSelector, useNodesStore, useReactFlow, useViewportStore, ViewportPortal, type NodesStore } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
 import { UiTooltip } from '@/components/ui';
 
@@ -45,11 +45,11 @@ export const MultiSelectionConnector = memo(({
 }: MultiSelectionConnectorProps) => {
   const { t } = useTranslation();
   const { screenToFlowPosition } = useReactFlow();
-  const zoom = useStore(state => state.transform[2]);
-  const selectGeometry = useCallback((state: ReactFlowState) => enabled
+  const zoom = useViewportStore(state => state.transform[2]);
+  const selectGeometry = useCallback((state: NodesStore) => enabled
     ? resolveMultiSelectionGeometry(state.nodeLookup, selectedNodeIds, sourceNodeIds)
     : null, [enabled, selectedNodeIds, sourceNodeIds]);
-  const geometry = useStore(selectGeometry, haveSameSelectionGeometry);
+  const geometry = useNodesStore(useEqualSelector(selectGeometry, haveSameSelectionGeometry));
   const [preview, setPreview] = useState<DragPreview | null>(null);
   const dragRef = useRef<{
     pointerId: number;

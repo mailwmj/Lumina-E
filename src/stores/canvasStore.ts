@@ -10,8 +10,8 @@ import {
   NodeChange,
   type Viewport,
   addEdge,
-  applyEdgeChanges,
-  applyNodeChanges,
+  EdgeChangeset,
+  NodeChangeset,
 } from '@xyflow/react';
 
 import {
@@ -886,7 +886,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         )
         : [];
 
-      let nextNodes = applyNodeChanges<CanvasNode>(changes, state.nodes);
+      let nextNodes = new NodeChangeset<CanvasNode>(changes).applyTo(state.nodes);
       if (removedEdges.length > 0) {
         nextNodes = pruneImageReferencePromptTokensForEdges(
           nextNodes,
@@ -954,7 +954,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   onEdgesChange: (changes) => {
     set((state) => {
-      const nextEdges = applyEdgeChanges<CanvasEdge>(changes, state.edges);
+      const nextEdges = new EdgeChangeset<CanvasEdge>(changes).applyTo(state.edges);
       const removedEdgeIds = changes
         .filter((change): change is EdgeChange<CanvasEdge> & { id: string } =>
           change.type === 'remove'

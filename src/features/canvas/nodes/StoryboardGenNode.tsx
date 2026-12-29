@@ -13,7 +13,7 @@ import {
   useRef,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Position, useStoreApi, useUpdateNodeInternals } from '@xyflow/react';
+import { Position, useReactFlowStoreApi, useUpdateNodeInternals } from '@xyflow/react';
 import { Loader2, Sparkles, Wand2 } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
@@ -429,7 +429,7 @@ function generateGridImageDataUrl(
 
 export const StoryboardGenNode = memo(({ id, data, selected, width, height }: StoryboardGenNodeProps) => {
   const { t } = useTranslation();
-  const flowStore = useStoreApi();
+  const flowStore = useReactFlowStoreApi().viewportStore;
   const updateNodeInternals = useUpdateNodeInternals();
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
   const inputGraphSelector = useMemo(() => createNodeInputGraphSelector(id), [id]);

@@ -8,8 +8,9 @@ import {
   Maximize2,
   Grid3X3,
 } from '@/components/ui/icons';
-import { useReactFlow, useStore } from '@xyflow/react';
+import { useReactFlow, useViewportStore } from '@xyflow/react';
 
+import { fitViewPadding } from './application/fitViewPadding';
 import { UiTooltip } from '@/components/ui';
 import { useSettingsStore } from '@/stores/settingsStore';
 
@@ -61,7 +62,7 @@ export function CanvasToolbarButton({
 }
 
 function ZoomLevel() {
-  const percent = useStore((state) => Math.round(state.transform[2] * 100));
+  const percent = useViewportStore((state) => Math.round(state.transform[2] * 100));
   return <span className="w-10 shrink-0 text-center text-xs font-medium tabular-nums">{percent}%</span>;
 }
 
@@ -132,7 +133,7 @@ export const CanvasToolbar = memo(({
 
       <CanvasToolbarButton
         label={t('canvas.toolbar.fitView')}
-        onClick={() => fitView({ padding: 0.2 })}
+        onClick={() => fitView({ padding: fitViewPadding(0.2) })}
       >
         <Maximize2 className="h-4 w-4" />
       </CanvasToolbarButton>

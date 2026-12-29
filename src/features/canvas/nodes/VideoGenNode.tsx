@@ -11,7 +11,7 @@ import {
   useState,
   type DragEvent,
 } from 'react';
-import { Position, useStoreApi, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
+import { Position, useReactFlowStoreApi, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
 import { Info, Loader2, Music, Video, Wand2 } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
@@ -113,7 +113,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const updateNodeDataCoalesced = useCanvasStore((state) => state.updateNodeDataCoalesced);
   const reorderNodeInput = useCanvasStore((state) => state.reorderNodeInput);
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
-  const flowStore = useStoreApi();
+  const flowStore = useReactFlowStoreApi().viewportStore;
   const managedModels = useManagedCatalogStore((state) => state.models);
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
   const selectedPolishModel = useMemo(

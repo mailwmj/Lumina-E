@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { ReactFlowProvider, useStore } from '@xyflow/react';
+import { ReactFlowProvider, useNodesStore } from '@xyflow/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
@@ -71,7 +71,7 @@ describe('managed video canvas', () => {
     vi.stubEnv('MODE', 'web');
     const result = { id: 'clip', position: origin, data: { videoUrl: 'blob:clip', aspectRatio: '16:9', model: model.public_model_id } };
     function Clip() {
-      const selected = useStore(state => state.nodes[0].selected);
+      const selected = useNodesStore(state => state.nodes[0].selected);
       return <VideoResultNode id={result.id} data={result.data} type={types.exportVideo}
         selected={!!selected} dragging={false} draggable selectable deletable isConnectable
         zIndex={0} positionAbsoluteX={0} positionAbsoluteY={0} />;
