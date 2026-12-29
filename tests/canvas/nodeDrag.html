@@ -14,7 +14,7 @@
       import { useCanvasStore } from '@/stores/canvasStore';
       import { canvasNodeFactory } from '@/features/canvas/application/canvasServices';
 
-      mockIPC(() => null);
+      if (import.meta.env.MODE !== 'web') mockIPC(() => null);
       window.canvas = useCanvasStore.getState;
       window.factory = canvasNodeFactory;
       function Fixture() {
