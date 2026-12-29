@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh" class="dark">
+  <meta charset="utf-8">
+  <body>
+    <div id="root" style="height:100vh"></div>
+    <script type="module">
+      import { createElement as h, useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
+      import '@/i18n';
+      import '@/index.css';
+      import '@/platform/web/theme.css';
+      import '@/platform/web/chrome.css';
+      import '@/platform/web/nodes.css';
+      import { TitleBar } from '@/components/TitleBar';
+      import { SettingsDialog } from '@/components/SettingsDialog';
+      import { Canvas } from '@/features/canvas/Canvas';
+      import { useCanvasStore } from '@/stores/canvasStore';
+      import { canvasNodeFactory } from '@/features/canvas/application/canvasServices';
+      window.canvas = useCanvasStore.getState;
+      window.factory = canvasNodeFactory;
+      function Workspace() {
+        const [settings, setSettings] = useState(false);
+        window.flow = useReactFlow();
+        return h('div', {className:'flex h-full flex-col'},
+          h(TitleBar, {onSettingsClick: () => setSettings(true)}),
+          h('main', { className: 'relative min-h-0 flex-1 overflow-hidden' }, h(Canvas)),
+          h(SettingsDialog, {isOpen:settings, onClose:() => setSettings(false)}));
+      }
+      createRoot(document.querySelector('#root')).render(h(ReactFlowProvider, null, h(Workspace)));
+    </script>
+  </body>
+</html>
