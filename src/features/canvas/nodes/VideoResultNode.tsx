@@ -1,3 +1,4 @@
+import { useCanvasPanel } from '../ui/useCanvasPanel';
 import { isDesktop } from '@/platform/runtime';
 import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
@@ -226,6 +227,10 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
   // Check if there's any generation info to show
   const hasGenerationInfo = !!(data.prompt || data.model || data.seed !== undefined || data.resolution || data.duration);
 
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const detailsOpen = (isDesktop() || selected) && showDetails && hasGenerationInfo && Boolean(data.videoUrl) && !isGenerating;
+  useCanvasPanel(detailsRef, detailsOpen, { video: true });
+
   return (
     <div
       className={`
@@ -376,9 +381,9 @@ export const VideoResultNode = memo(({ id, data, selected, width, height }: Vide
 
         </div>
 
-      {/* Generation details panel - positioned below the node, outside video area */}
-      {(isDesktop() || selected) && showDetails && hasGenerationInfo && data.videoUrl && !isGenerating && (
+      {detailsOpen && (
         <div
+          ref={detailsRef}
           className="nodrag nowheel absolute left-0 top-full z-30 max-h-[300px] w-full overflow-y-auto border border-[var(--ui-border-soft)] bg-[var(--ui-surface-panel)] p-3 shadow-[var(--ui-shadow-panel)]"
           style={{ borderRadius: '0 0 var(--node-radius) var(--node-radius)' }}
           onClick={(e) => e.stopPropagation()}

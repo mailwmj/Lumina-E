@@ -1,3 +1,4 @@
+import { useCanvasPanel } from './useCanvasPanel';
 import { useEffect, useRef, useState } from 'react';
 import { NodeToolbar, useReactFlow } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
@@ -25,6 +26,7 @@ export function GenerationRecordPopover() {
   const record = node && isExportImageNode(node) ? node.data.generationRecord : undefined;
   const source = nodeId ? findImageGenerationSource(nodeId, nodes, edges) : null;
   const flow = useReactFlow();
+  useCanvasPanel(panel, Boolean(record));
   useEffect(() => canvasEventBus.subscribe('generation-record/open', ({ nodeId: id }) => {
     setNodeId(id); setAnchorNodeId(id); setMessage(null); setCopied(false);
   }), []);
@@ -46,8 +48,8 @@ export function GenerationRecordPopover() {
   };
   return <NodeToolbar nodeId={anchorNodeId ?? nodeId} isVisible position={NODE_TOOLBAR_POSITION} align={NODE_TOOLBAR_ALIGN}
     offset={NODE_TOOLBAR_POPOVER_OFFSET} className={NODE_TOOLBAR_CLASS}>
-    <div ref={panel} role="dialog" aria-label={t('generationRecord.title')} className="nodrag nowheel">
-      <UiPanel className="w-96 max-w-[calc(100vw-24px)] rounded-xl p-3 shadow-[var(--ui-shadow-panel)]">
+    <div ref={panel} role="dialog" aria-label={t('generationRecord.title')} className="nodrag nowheel absolute w-96 overflow-y-auto rounded-xl">
+      <UiPanel className="w-full rounded-xl p-3 shadow-[var(--ui-shadow-panel)]">
         <div className="mb-2 flex items-center justify-between gap-2">
           <span className="text-sm font-medium text-text-dark">{t('generationRecord.title')}</span>
           <button type="button" aria-label={t('common.close')} onClick={() => setNodeId(null)} className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-[var(--ui-hover)] hover:text-text-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45"><X className="h-4 w-4" /></button>

@@ -1,3 +1,4 @@
+import { useCanvasPanel } from './useCanvasPanel';
 import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NodeToolbar as ReactFlowNodeToolbar } from '@xyflow/react';
@@ -58,10 +59,11 @@ export const MultiSelectionActionToolbar = memo(({
     () => selectedNodes.map((node) => node.id),
     [selectedNodes]
   );
-  const [downloadMenu, setDownloadMenu] = useState<{ x: number; y: number } | null>(null);
+  const [downloadMenu, setDownloadMenu] = useState(false);
   const [isDownloadMenuVisible, setIsDownloadMenuVisible] = useState(false);
   const [feedback, setFeedback] = useState<DownloadFeedback>('idle');
   const downloadMenuRef = useRef<HTMLDivElement | null>(null);
+  useCanvasPanel(downloadMenuRef, downloadMenu);
   const downloadMenuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -71,7 +73,7 @@ export const MultiSelectionActionToolbar = memo(({
       clearTimeout(downloadMenuCloseTimerRef.current);
     }
     downloadMenuCloseTimerRef.current = setTimeout(() => {
-      setDownloadMenu(null);
+      setDownloadMenu(false);
       downloadMenuCloseTimerRef.current = null;
     }, UI_POPOVER_TRANSITION_MS);
   }, []);
@@ -226,7 +228,7 @@ export const MultiSelectionActionToolbar = memo(({
               void chooseDirectoryAndDownload();
               return;
             }
-            setDownloadMenu({ x: event.clientX, y: event.clientY });
+            setDownloadMenu(true);
             setIsDownloadMenuVisible(false);
           }}
         >
@@ -244,8 +246,7 @@ export const MultiSelectionActionToolbar = memo(({
       {downloadMenu && (
         <div
           ref={downloadMenuRef}
-          className={`fixed z-[120] min-w-[280px] rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-2 shadow-[var(--ui-shadow-panel)] transition-opacity duration-150 ${isDownloadMenuVisible ? 'opacity-100' : 'opacity-0'}`}
-          style={{ left: `${downloadMenu.x}px`, top: `${downloadMenu.y}px` }}
+          className={`absolute z-[120] w-[280px] overflow-y-auto rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-2 shadow-[var(--ui-shadow-panel)] transition-opacity duration-150 ${isDownloadMenuVisible ? 'opacity-100' : 'opacity-0'}`}
         >
           <button
             type="button"

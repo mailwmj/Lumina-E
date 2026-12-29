@@ -1,3 +1,4 @@
+import { useCanvasPanel } from './useCanvasPanel';
 import { resolveNodeDisplayName } from '../domain/nodeDisplay';
 import { showErrorDialog } from '../application/errorDialog';
 import { isDesktop, supportsCommand } from '@/platform/runtime';
@@ -100,30 +101,6 @@ const toolIconMap: Record<ToolIconKey, typeof Crop> = {
   split: Scissors,
 };
 
-const MODEL3D_DOWNLOAD_MENU_WIDTH = 300;
-const MODEL3D_DOWNLOAD_MENU_HEIGHT = 220;
-const MODEL3D_DOWNLOAD_MENU_MIN_HEIGHT = 160;
-const VIEWPORT_MARGIN = 8;
-
-/** Keeps the download menu inside the viewport (portal, so coordinates are viewport-based). */
-function resolveModel3dMenuPosition(anchor: { x: number; y: number }): {
-  left: string;
-  top: string;
-  maxHeight: string;
-} {
-  const viewportWidth = typeof window === 'undefined' ? 1024 : window.innerWidth;
-  const viewportHeight = typeof window === 'undefined' ? 768 : window.innerHeight;
-  const left = Math.max(VIEWPORT_MARGIN, Math.min(anchor.x, viewportWidth - MODEL3D_DOWNLOAD_MENU_WIDTH - VIEWPORT_MARGIN));
-  const preferredTop = Math.min(anchor.y + 8, viewportHeight - MODEL3D_DOWNLOAD_MENU_HEIGHT - VIEWPORT_MARGIN);
-  const top = Math.max(VIEWPORT_MARGIN, preferredTop);
-  // Whatever room is left below the trigger; the panel scrolls inside it.
-  const maxHeight = Math.max(
-    MODEL3D_DOWNLOAD_MENU_MIN_HEIGHT,
-    viewportHeight - top - VIEWPORT_MARGIN
-  );
-  return { left: `${left}px`, top: `${top}px`, maxHeight: `${maxHeight}px` };
-}
-
 const ICON_CLASS = 'h-3.5 w-3.5';
 const TOOLBAR_CHIP_CLASS =
   'h-8 gap-1.5 rounded-full px-2.5 text-xs !border-transparent !bg-transparent text-text-dark hover:!border-transparent hover:!bg-[var(--ui-hover)]';
@@ -146,13 +123,14 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
   const ignoreAtTagWhenCopyingAndGenerating = useSettingsStore(
     (state) => state.ignoreAtTagWhenCopyingAndGenerating
   );
-  const [downloadMenu, setDownloadMenu] = useState<{ x: number; y: number } | null>(null);
+  const [downloadMenu, setDownloadMenu] = useState(false);
   const [isDownloadMenuVisible, setIsDownloadMenuVisible] = useState(false);
   const [isCopyTextSuccess, setIsCopyTextSuccess] = useState(false);
   const [isCopyErrorSuccess, setIsCopyErrorSuccess] = useState(false);
   const downloadMenuRef = useRef<HTMLDivElement | null>(null);
   const copyTextFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyErrorFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useCanvasPanel(downloadMenuRef, downloadMenu);
   const downloadMenuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const imageSource = useMemo(() => {
     if (isUploadNode(node) || isImageEditNode(node) || isExportImageNode(node)) {
@@ -204,7 +182,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
       clearTimeout(downloadMenuCloseTimerRef.current);
     }
     downloadMenuCloseTimerRef.current = setTimeout(() => {
-      setDownloadMenu(null);
+      setDownloadMenu(false);
       downloadMenuCloseTimerRef.current = null;
     }, UI_POPOVER_TRANSITION_MS);
   }, []);
@@ -418,12 +396,13 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
   // Split results download as one parts zip even when no merged GLB exists.
   const canDownloadModel3d = isModel3dResultReady
     && (model3dDownloadOptions.length > 0 || Boolean(model3dPartPaths?.length));
-  const [model3dDownloadAnchor, setModel3dDownloadAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [model3dDownloadOpen, setModel3dDownloadOpen] = useState(false);
   const model3dDownloadTriggerRef = useRef<HTMLElement | null>(null);
   const model3dDownloadPanelRef = useRef<HTMLDivElement | null>(null);
+  useCanvasPanel(model3dDownloadPanelRef, model3dDownloadOpen, { portalTrigger: model3dDownloadTriggerRef });
   usePopoverDismiss({
-    isOpen: model3dDownloadAnchor !== null,
-    onDismiss: () => setModel3dDownloadAnchor(null),
+    isOpen: model3dDownloadOpen,
+    onDismiss: () => setModel3dDownloadOpen(false),
     triggerRef: model3dDownloadTriggerRef,
     panelRef: model3dDownloadPanelRef,
     restoreFocusOnOutsideClick: true,
@@ -512,7 +491,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
           return;
         }
         model3dDownloadTriggerRef.current = event.currentTarget;
-        setModel3dDownloadAnchor({ x: event.clientX, y: event.clientY });
+        setModel3dDownloadOpen(true);
       },
     });
   }
@@ -581,12 +560,12 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
       || (canHandleVideo && supportsCommand('save_video_source_to_path'))) {
       actions.push({
         id: 'download', icon: <Download className={ICON_CLASS} />, label: t('nodeToolbar.download'),
-        onSelect: (event) => {
+        onSelect: () => {
           if (!isDesktop() || downloadPresetPaths.length === 0) {
             void (canHandleVideo ? handleVideoDownloadSaveAs() : handleDownloadSaveAs());
             return;
           }
-          setDownloadMenu({ x: event.clientX, y: event.clientY });
+          setDownloadMenu(true);
           setIsDownloadMenuVisible(false);
         },
       });
@@ -656,18 +635,17 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
         )}
       </SelectionPanel>
 
-      {model3dDownloadAnchor && isModel3dResultNode(node) && typeof document !== 'undefined' && createPortal(
+      {model3dDownloadOpen && isModel3dResultNode(node) && typeof document !== 'undefined' && createPortal(
         <div
           ref={model3dDownloadPanelRef}
           className="fixed z-[120] w-[300px] overflow-y-auto"
-          style={resolveModel3dMenuPosition(model3dDownloadAnchor)}
         >
           <Model3DDownloadMenu
             nodeId={node.id}
             options={model3dDownloadOptions}
             defaultFormat={model3dDefaultFormat}
             partPaths={model3dPartPaths}
-            onClose={() => setModel3dDownloadAnchor(null)}
+            onClose={() => setModel3dDownloadOpen(false)}
           />
         </div>,
         document.body
@@ -676,8 +654,7 @@ export const NodeActionToolbar = memo(({ node }: NodeActionToolbarProps) => {
       {!isImageEdit && downloadMenu && (
         <div
           ref={downloadMenuRef}
-          className={`fixed z-[120] min-w-[280px] rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-2 shadow-[var(--ui-shadow-panel)] transition-opacity duration-150 ${isDownloadMenuVisible ? 'opacity-100' : 'opacity-0'}`}
-          style={{ left: `${downloadMenu.x}px`, top: `${downloadMenu.y}px` }}
+          className={`absolute z-[120] w-[280px] overflow-y-auto rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] p-2 shadow-[var(--ui-shadow-panel)] transition-opacity duration-150 ${isDownloadMenuVisible ? 'opacity-100' : 'opacity-0'}`}
         >
           <button
             type="button"

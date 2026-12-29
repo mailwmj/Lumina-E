@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CompositionEvent, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
+import { canvasPanelBounds } from '../ui/useCanvasPanel';
 import { useReactFlowStoreApi } from '@xyflow/react';
 import { shouldSuppressKeyboardCommand } from '@/features/canvas/application/compositionInputState';
 import { isReferenceTypingInput, resolveImageReferencePickerQuery, resolveReferenceTriggerOffset } from '@/features/canvas/application/imageReferencePicker';
@@ -61,20 +62,37 @@ function measureTrigger(textarea: HTMLTextAreaElement, start: number) {
 
 export function resolveTextareaPickerAnchor(
   container: HTMLElement | null, textarea: HTMLTextAreaElement, start: number, zoom: number, gap: number,
-  menuHeight = 0
+  menu?: HTMLDivElement
 ): PickerAnchor {
   if (!container) return PICKER_FALLBACK_ANCHOR;
   const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const trigger = measureTrigger(textarea, start);
   const rect = container.getBoundingClientRect();
   const field = textarea.getBoundingClientRect();
-  const left = (field.left - rect.left) / scale - container.clientLeft + trigger.right;
-  const top = (field.top - rect.top) / scale - container.clientTop;
-  const below = trigger.bottom + gap;
-  const flip = field.top + (below + menuHeight) * scale > window.innerHeight - 8;
+  const surface = container.closest('.canvas-surface');
+  const bounds = surface ? canvasPanelBounds(surface) : {
+    left: rect.left + container.clientLeft * scale, top: rect.top + container.clientTop * scale,
+    bottom: window.innerHeight - 8, right: window.innerWidth - 8,
+  };
+  const below = field.top + (trigger.bottom + gap) * scale;
+  const above = field.top + (trigger.top - gap) * scale;
+  const roomBelow = bounds.bottom - below;
+  const roomAbove = above - bounds.top;
+  if (menu) {
+    const list = menu.firstElementChild as HTMLElement;
+    list.style.maxHeight = `${Math.min(180, Math.max(roomBelow, roomAbove) / scale - 2)}px`;
+  }
+  const height = (menu?.offsetHeight ?? 0) * scale;
+  const width = (menu?.offsetWidth ?? 0) * scale;
+  // Reserve the bottom controls when opening down. For an upward list the
+  // anchor can itself be in that strip, so clamp to the actual canvas edge.
+  const flip = roomBelow < height && roomAbove > roomBelow;
+  const bottom = flip && surface ? surface.getBoundingClientRect().bottom - 8 : bounds.bottom;
+  const y = flip ? above - height : below;
+  const x = field.left + trigger.right * scale;
   return {
-    left: Math.max(0, left),
-    top: flip ? top + trigger.top - gap - menuHeight : Math.max(0, top + below),
+    left: (Math.max(bounds.left, Math.min(x, bounds.right - width)) - rect.left) / scale - container.clientLeft,
+    top: (Math.max(bounds.top, Math.min(y, bottom - height)) - rect.top) / scale - container.clientTop,
   };
 }
 
@@ -107,12 +125,21 @@ export function useReferencePicker<Field, Item extends Pick<ReferenceItem, 'inde
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!menu || !textarea || start === undefined) return;
-    const zoom = viewport.getState().transform[2];
-    const { left, top } = resolveTextareaPickerAnchor(
-      menu.parentElement, textarea, start, zoom, 4 / zoom, menu.offsetHeight
-    );
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
+    const position = () => {
+      const zoom = viewport.getState().transform[2];
+      const { left, top } = resolveTextareaPickerAnchor(menu.parentElement, textarea, start, zoom, 4 / zoom, menu);
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    };
+    position();
+    const layer = menu.closest('.react-flow__viewport');
+    const observer = new MutationObserver(position);
+    if (layer) observer.observe(layer, { attributes: true, attributeFilter: ['style'] });
+    window.addEventListener('resize', position);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', position);
+    };
   }, [textarea, start, visibleItems.length, viewport]);
 
   // An Enter dispatched in the same batch as arrow keys must see their latest selection.

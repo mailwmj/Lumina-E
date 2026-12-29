@@ -1,3 +1,4 @@
+import { canvasPanelBounds, opensAbove } from './useCanvasPanel';
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { UiPanel } from '@/components/ui';
 import { isDesktop } from '@/platform/runtime';
@@ -46,20 +47,20 @@ export function SelectionPanel({ children }: { children: ReactNode }) {
     // While panning, only the viewport clamp changes. Re-measure once the gesture ends.
     let offset = 0;
     const position = () => {
-      const bounds = viewport.getBoundingClientRect();
+      const bounds = canvasPanelBounds(viewport);
       const rect = anchor.getBoundingClientRect();
-      const dy = Math.max(bounds.top + 8 - rect.top, Math.min(0, bounds.bottom - 72 - rect.bottom));
+      const dy = Math.max(bounds.top - rect.top, Math.min(0, bounds.bottom - rect.bottom));
       if (!useCanvasImageQualityStore.getState().isInteractionActive) {
         offset = panelOffset(viewport, rect);
       }
-      const dx = Math.max(bounds.left + 8 - rect.left, Math.min(offset, bounds.right - 8 - rect.right));
+      const dx = Math.max(bounds.left - rect.left, Math.min(offset, bounds.right - rect.right));
       panel.style.translate = `${dx}px ${dy}px`;
 
       const menu = panel.querySelector<HTMLElement>('[role="menu"]');
       if (!menu) return;
-      const above = rect.top + dy - bounds.top - 16;
-      const below = bounds.bottom - rect.bottom - dy - 16;
-      const flip = above >= menu.scrollHeight + 2 || above > below;
+      const above = rect.top + dy - bounds.top - 8;
+      const below = bounds.bottom - rect.bottom - dy - 8;
+      const flip = opensAbove(above, below, menu.scrollHeight + 2);
       menu.dataset.side = flip ? 'top' : 'bottom';
       menu.style.maxHeight = `${flip ? above : below}px`;
     };
