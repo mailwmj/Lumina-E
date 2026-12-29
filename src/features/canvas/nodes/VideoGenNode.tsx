@@ -12,7 +12,7 @@ import {
   useState,
   type DragEvent,
 } from 'react';
-import { Position, useReactFlowStoreApi, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
+import { Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
 import { Info, Loader2, Music, Video, Wand2 } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
@@ -37,7 +37,7 @@ import { exceedsVideoLimits, isVideoModel, resolveVideoPlan, videoModelDefaults,
 import { VideoRuleSummary } from '../ui/VideoRuleSummary';
 import { generateVideo } from '../application/videoGenerationRun';
 import { shouldSuppressKeyboardCommand } from '../application/compositionInputState';
-import { resolveTextareaPickerAnchor, useReferencePicker, type ReferenceItem } from '../hooks/useReferencePicker';
+import { useReferencePicker, type ReferenceItem } from '../hooks/useReferencePicker';
 import { VideoReferencePicker, renderPromptWithHighlights } from '../ui/VideoReferencePicker';
 import { resolveSeedanceVideoGraphInputs } from '@/features/canvas/application/seedanceVideoGraphInputs';
 import { resolveEffectivePromptForNode } from '@/features/canvas/application/textGenerationInputs';
@@ -114,7 +114,6 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const updateNodeDataCoalesced = useCanvasStore((state) => state.updateNodeDataCoalesced);
   const reorderNodeInput = useCanvasStore((state) => state.reorderNodeInput);
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
-  const flowStore = useReactFlowStoreApi().viewportStore;
   const managedModels = useManagedCatalogStore((state) => state.models);
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
   const selectedPolishModel = useMemo(
@@ -138,7 +137,6 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const [promptDraft, setPromptDraft] = useState(data.prompt || '');
   const [isPolishing, setIsPolishing] = useState(false);
   const [polishError, setPolishError] = useState<string | null>(null);
-  const promptContainerRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const promptHighlightRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -360,8 +358,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
     rootRef, items, syncScroll: syncPromptHighlightScroll,
     onSelect: (_field: null, value) => commitPromptDraft(value),
   });
-  const promptBindings = picker.inputProps(null, Math.max(0, ...items.map(item => item.index)), (textarea, cursor) =>
-    resolveTextareaPickerAnchor(promptContainerRef.current, textarea, cursor, flowStore.getState().transform[2], 20));
+  const promptBindings = picker.inputProps(null, Math.max(0, ...items.map(item => item.index)));
   const urls = (type: SeedanceMediaType) => {
     const values = items.flatMap(item => item.type === type && item.previewUrl ? [item.previewUrl] : []);
     if (type === 'image' && pendingImage) values.splice(data.workflowImageOrder ?? 0, 0, '');
@@ -514,7 +511,6 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
         </div>
         <NodeTextField
           className="composer-field relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
-          ref={promptContainerRef}
           style={{ height: layout.promptHeight - (notice ? 40 : 0) }}
         >
           <div className="relative h-full min-h-0">

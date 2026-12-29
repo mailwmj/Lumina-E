@@ -32,7 +32,8 @@ async function setup(type, zoom, y) {
   await page.evaluate(async ({type, zoom, y}) => {
     document.activeElement.blur();
     const imageUrl = '/studio/tests/web/preview.webp';
-    const data = type === 'exportImageNode' ? { imageUrl } : {};
+    const image = { imageUrl, previewImageUrl: imageUrl };
+    const data = type === 'exportImageNode' ? image : {};
     if (type === 'storyboardGenNode') data.frames = Array.from({ length: 4 }, (_, i) => ({
       id: 'f' + i, order: i, description: '', note: '', imageUrl: null,
     }));
@@ -42,7 +43,7 @@ async function setup(type, zoom, y) {
     if (type === 'exportImageNode') {
       canvas().onNodesChange([{type: 'select', id: node.id, selected: true}]);
     } else {
-      const ref = canvas().addNode('uploadNode', { x: -320, y: 0 }, { imageUrl });
+      const ref = canvas().addNode('uploadNode', { x: -320, y: 0 }, image);
       canvas().addEdge(ref, node.id, type === 'sd2VideoGenNode' ? { targetHandle: 'target-images' } : undefined);
     }
     await flow.setViewport({ x: zoom === 1 ? 530 : 340, y, zoom });
@@ -92,14 +93,15 @@ async function reference(type, selector, input, zoom, above = false) {
   if (!above) await field.click();
   if (input !== 'empty') await page.keyboard.insertText('沙发');
   if (input === 'newline') await page.keyboard.press('Enter');
-  await page.keyboard.type('@');
+  if (input === 'fullwidth') await page.keyboard.insertText('＠');
+  else await page.keyboard.type('@');
   await frame();
   const caret = await field.evaluate(el => {
     if (el.isContentEditable) return getSelection().getRangeAt(0).getBoundingClientRect().toJSON();
     // Read the actual visible text layer, independent of the textarea measurement code.
     const text = el.parentElement.querySelector('[aria-hidden=true] > div').lastChild.firstChild;
     const range = document.createRange();
-    if (!text || !text.textContent.endsWith('@')) throw new Error('Missing visible trigger');
+    if (!text || !/[@＠]$/.test(text.textContent)) throw new Error('Missing visible trigger');
     range.setStart(text, text.length);
     range.collapse(true);
     return range.getBoundingClientRect().toJSON();
@@ -139,7 +141,33 @@ try {
       await page.setViewportSize({ width: 1440, height: 900 });
     }
   });
+  for (const kind of ['context', 'picker']) {
+    await check(kind, async () => {
+      await setup('exportImageNode', 1, 465);
+      if (kind === 'context') await page.locator('.react-flow__node').click({ button: 'right' });
+      else await page.mouse.dblclick(1350, 760);
+      const menu = page.locator('.node-' + kind);
+      await menu.waitFor();
+      const frames = await menu.evaluate(async el => {
+        const frames = [];
+        const start = performance.now();
+        do {
+          await new Promise(requestAnimationFrame);
+          const { left, top, width, height } = el.getBoundingClientRect();
+          frames.push([left, top, width, height]);
+        } while (performance.now() - start < 220);
+        return frames;
+      });
+      for (const row of frames) assert.deepEqual(row, frames[0]);
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'detached' });
+      return frames[0];
+    });
+  }
   for (const [name, type, selector] of fields) {
+    if (name === 'video' || name === 'sd2') {
+      await check(name + '-fullwidth', () => reference(type, selector, 'fullwidth', 0.5));
+    }
     for (const zoom of [0.5, 1, 2]) {
       for (const input of ['empty', 'text', 'newline']) {
         await check([name, input, zoom].join('-'), () => reference(type, selector, input, zoom));

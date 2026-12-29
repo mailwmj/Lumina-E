@@ -543,8 +543,15 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
     },
   }), [imageInputs, insertReference, value]);
 
+  // Wait for React to remove the placeholder pseudo-element before measuring.
+  const triggerStart = pickerSession?.start;
+  useLayoutEffect(() => {
+    if (triggerStart !== undefined && rootRef.current) {
+      setPickerCaret(readCaretRect(rootRef.current));
+    }
+  }, [triggerStart]);
+
   const openPickerForInput = useCallback((
-    root: HTMLDivElement,
     text: string,
     cursor: number | null,
     insertedText: string | null
@@ -554,7 +561,6 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
       return false;
     }
     updatePickerSession({ start, query: '' });
-    setPickerCaret(readCaretRect(root));
     return true;
   }, [imageInputs.length, updatePickerSession]);
 
@@ -568,7 +574,7 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
 
     if (
       isTyping && !isPastingRef.current && isReferenceTypingInput(nativeEvent.inputType)
-      && openPickerForInput(root, nextValue, cursor, nativeEvent.data)
+      && openPickerForInput(nextValue, cursor, nativeEvent.data)
     ) {
       emitValue(nextValue, false);
       return;
@@ -606,7 +612,7 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
     const cursor = getSelectionOffset(root);
     // The final input may have arrived while composition was still active.
     const openedPicker = (event.data || nextValue !== compositionStartValue.current)
-      && openPickerForInput(root, nextValue, cursor, event.data);
+      && openPickerForInput(nextValue, cursor, event.data);
     compositionStartValue.current = null;
     const normalizedValue = openedPicker ? null : normalizeReferenceShortcuts(root, nextValue, cursor);
     const emittedValue = normalizedValue ?? nextValue;

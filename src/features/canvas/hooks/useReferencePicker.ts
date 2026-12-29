@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type CompositionEvent, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CompositionEvent, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
+import { useReactFlowStoreApi } from '@xyflow/react';
 import { shouldSuppressKeyboardCommand } from '@/features/canvas/application/compositionInputState';
 import { isReferenceTypingInput, resolveImageReferencePickerQuery, resolveReferenceTriggerOffset } from '@/features/canvas/application/imageReferencePicker';
 import { insertReferenceToken, removeTextRange, resolveReferenceAwareDeleteRange } from '@/features/canvas/application/referenceTokenEditing';
@@ -17,10 +18,7 @@ export interface ReferenceItem {
   previewUrl?: string;
 }
 
-function getTextareaCaretOffset(
-  textarea: HTMLTextAreaElement,
-  caretIndex: number
-): PickerAnchor {
+function measureTrigger(textarea: HTMLTextAreaElement, start: number) {
   const mirror = document.createElement('div');
   const computed = window.getComputedStyle(textarea);
   const mirrorStyle = mirror.style;
@@ -33,7 +31,9 @@ function getTextareaCaretOffset(
   mirrorStyle.wordBreak = 'break-word';
   mirrorStyle.boxSizing = computed.boxSizing;
   mirrorStyle.width = `${textarea.clientWidth}px`;
-  mirrorStyle.font = computed.font;
+  mirrorStyle.fontFamily = computed.fontFamily;
+  mirrorStyle.fontSize = computed.fontSize;
+  mirrorStyle.fontWeight = computed.fontWeight;
   mirrorStyle.lineHeight = computed.lineHeight;
   mirrorStyle.letterSpacing = computed.letterSpacing;
   mirrorStyle.padding = computed.padding;
@@ -41,48 +41,41 @@ function getTextareaCaretOffset(
   mirrorStyle.textTransform = computed.textTransform;
   mirrorStyle.textIndent = computed.textIndent;
 
-  mirror.textContent = textarea.value.slice(0, caretIndex);
+  mirror.textContent = textarea.value.slice(0, start);
 
   const marker = document.createElement('span');
-  marker.textContent = textarea.value.slice(caretIndex, caretIndex + 1) || ' ';
+  marker.textContent = textarea.value.charAt(start);
   mirror.appendChild(marker);
 
   document.body.appendChild(mirror);
 
-  const left = marker.offsetLeft - textarea.scrollLeft;
-  const top = marker.offsetTop - textarea.scrollTop;
-
-  document.body.removeChild(mirror);
-
+  const origin = mirror.getBoundingClientRect();
+  const trigger = marker.getBoundingClientRect();
+  mirror.remove();
   return {
-    left: Math.max(0, left),
-    top: Math.max(0, top),
+    right: trigger.right - origin.left - textarea.scrollLeft,
+    top: trigger.top - origin.top - textarea.scrollTop,
+    bottom: trigger.bottom - origin.top - textarea.scrollTop,
   };
-}
-
-function resolveLocalAnchor(container: HTMLDivElement, screen: PickerAnchor, offset: PickerAnchor, zoom: number): PickerAnchor {
-  const rect = container.getBoundingClientRect();
-  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-  return {
-    left: Math.max(0, (screen.left - rect.left) / safeZoom + offset.left),
-    top: Math.max(0, (screen.top - rect.top) / safeZoom + offset.top),
-  };
-}
-
-export function resolvePointerPickerAnchor(
-  container: HTMLDivElement | null, clientX: number, clientY: number, zoom: number
-): PickerAnchor {
-  return container
-    ? resolveLocalAnchor(container, { left: clientX, top: clientY }, { left: 0, top: 0 }, zoom)
-    : PICKER_FALLBACK_ANCHOR;
 }
 
 export function resolveTextareaPickerAnchor(
-  container: HTMLDivElement | null, textarea: HTMLTextAreaElement, caretIndex: number, zoom: number, gap: number
+  container: HTMLElement | null, textarea: HTMLTextAreaElement, start: number, zoom: number, gap: number,
+  menuHeight = 0
 ): PickerAnchor {
   if (!container) return PICKER_FALLBACK_ANCHOR;
-  const caret = getTextareaCaretOffset(textarea, caretIndex);
-  return resolveLocalAnchor(container, textarea.getBoundingClientRect(), { left: caret.left, top: caret.top + gap }, zoom);
+  const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const trigger = measureTrigger(textarea, start);
+  const rect = container.getBoundingClientRect();
+  const field = textarea.getBoundingClientRect();
+  const left = (field.left - rect.left) / scale - container.clientLeft + trigger.right;
+  const top = (field.top - rect.top) / scale - container.clientTop;
+  const below = trigger.bottom + gap;
+  const flip = field.top + (below + menuHeight) * scale > window.innerHeight - 8;
+  return {
+    left: Math.max(0, left),
+    top: flip ? top + trigger.top - gap - menuHeight : Math.max(0, top + below),
+  };
 }
 
 interface PickerSession<Field> {
@@ -90,7 +83,6 @@ interface PickerSession<Field> {
   textarea: HTMLTextAreaElement;
   start: number;
   query: string;
-  anchor: PickerAnchor;
   activeIndex: number;
 }
 
@@ -100,12 +92,28 @@ export function useReferencePicker<Field, Item extends Pick<ReferenceItem, 'inde
   onSelect: (field: Field, value: string) => void;
   syncScroll: (field: Field) => void;
 }) {
+  const viewport = useReactFlowStoreApi().viewportStore;
+  const menuRef = useRef<HTMLDivElement>(null);
   const [session, setSession] = useState<PickerSession<Field> | null>(null);
   const sessionRef = useRef<PickerSession<Field> | null>(null);
   const compositionStartValue = useRef<string | null>(null);
   const itemCount = items.length;
   const matchingItems = (query: string) => query ? items.filter(({ index }) => String(index).startsWith(query)) : items;
   const visibleItems = session ? matchingItems(session.query) : [];
+
+  const textarea = session?.textarea;
+  const start = session?.start;
+  // Measure after the controlled input and the filtered list share the same layout.
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!menu || !textarea || start === undefined) return;
+    const zoom = viewport.getState().transform[2];
+    const { left, top } = resolveTextareaPickerAnchor(
+      menu.parentElement, textarea, start, zoom, 4 / zoom, menu.offsetHeight
+    );
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }, [textarea, start, visibleItems.length, viewport]);
 
   // An Enter dispatched in the same batch as arrow keys must see their latest selection.
   const updateSession = useCallback((next: PickerSession<Field> | null) => {
@@ -182,13 +190,13 @@ export function useReferencePicker<Field, Item extends Pick<ReferenceItem, 'inde
     event.preventDefault();
   }
 
-  function inputProps(field: Field, deletionLimit: number | null, anchorAt: (textarea: HTMLTextAreaElement, start: number) => PickerAnchor) {
+  function inputProps(field: Field, deletionLimit: number | null) {
     const updateFromInput = (textarea: HTMLTextAreaElement, data: string | null, canOpen: boolean) => {
       const { value, selectionStart } = textarea;
       const current = sessionRef.current;
       const start = canOpen && itemCount > 0 ? resolveReferenceTriggerOffset(value, selectionStart, data) : null;
       if (start !== null && (current?.textarea !== textarea || current.start !== start)) {
-        updateSession({ field, textarea, start, query: '', anchor: anchorAt(textarea, start), activeIndex: 0 });
+        updateSession({ field, textarea, start, query: '', activeIndex: 0 });
         return;
       }
       if (current?.textarea === textarea) {
@@ -222,5 +230,5 @@ export function useReferencePicker<Field, Item extends Pick<ReferenceItem, 'inde
   }
 
   const activeIndex = Math.min(session?.activeIndex ?? 0, visibleItems.length - 1);
-  return { anchor: visibleItems.length > 0 ? session?.anchor : undefined, visibleItems, activeIndex, setActiveIndex, select, inputProps };
+  return { menuRef, visibleItems, activeIndex, setActiveIndex, select, inputProps };
 }

@@ -14,7 +14,7 @@ import {
   useRef,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Position, useReactFlowStoreApi, useUpdateNodeInternals } from '@xyflow/react';
+import { Position, useUpdateNodeInternals } from '@xyflow/react';
 import { Loader2, Sparkles, Wand2 } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 
@@ -84,7 +84,7 @@ import {
   NODE_CONTROL_PRIMARY_BUTTON_CLASS,
 } from '@/features/canvas/ui/nodeControlStyles';
 import { NodeInlineError } from '@/features/canvas/ui/NodeInlineError';
-import { PICKER_FALLBACK_ANCHOR, resolvePointerPickerAnchor, resolveTextareaPickerAnchor, useReferencePicker, type PickerAnchor } from '@/features/canvas/hooks/useReferencePicker';
+import { useReferencePicker } from '@/features/canvas/hooks/useReferencePicker';
 
 type StoryboardGenNodeProps = {
   id: string;
@@ -430,7 +430,6 @@ function generateGridImageDataUrl(
 
 export const StoryboardGenNode = memo(({ id, data, selected, width, height }: StoryboardGenNodeProps) => {
   const { t } = useTranslation();
-  const flowStore = useReactFlowStoreApi().viewportStore;
   const updateNodeInternals = useUpdateNodeInternals();
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
   const inputGraphSelector = useMemo(() => createNodeInputGraphSelector(id), [id]);
@@ -476,9 +475,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     imageUrl: string;
     anchorRect: DOMRect;
   } | null>(null);
-  const lastPointerAnchorRef = useRef<{ frameIndex: number; anchor: PickerAnchor } | null>(null);
   const globalPromptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const globalPromptAnchorRef = useRef<PickerAnchor | null>(null);
   const frameTextareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const frameHighlightRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const highlightMouseLeaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1420,16 +1417,13 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           </div>
           <textarea
             ref={globalPromptTextareaRef}
-            {...picker.inputProps('global', null, () => globalPromptAnchorRef.current ?? PICKER_FALLBACK_ANCHOR)}
+            {...picker.inputProps('global', null)}
             value={globalPromptDraft}
             onChange={(event) => {
               commitGlobalPrompt(event.target.value);
               syncAfterLineBreak(syncGlobalHighlightScroll);
             }}
             onScroll={syncGlobalHighlightScroll}
-            onPointerDown={(event) => {
-              globalPromptAnchorRef.current = resolvePointerPickerAnchor(rootRef.current, event.clientX, event.clientY, flowStore.getState().transform[2]);
-            }}
             onFocus={syncGlobalHighlightScroll}
             placeholder={t('node.storyboardGen.globalPromptPlaceholder') || '整体提示词（可选）：如画风、情节、氛围等描述'}
             wrap="soft"
@@ -1478,23 +1472,13 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
                   ref={(element) => {
                     frameTextareaRefs.current[frame.id] = element;
                   }}
-                  {...picker.inputProps(index, incomingImages.length, (textarea, cursor) => {
-                    const pointer = lastPointerAnchorRef.current;
-                    return pointer?.frameIndex === index ? pointer.anchor
-                      : resolveTextareaPickerAnchor(rootRef.current, textarea, cursor, flowStore.getState().transform[2], 0);
-                  })}
+                  {...picker.inputProps(index, incomingImages.length)}
                   value={frameDescription}
                   onChange={(event) => {
                     handleFrameDescriptionChange(index, event.target.value);
                     syncAfterLineBreak(() => syncFrameHighlightScroll(frame.id));
                   }}
                   onScroll={() => syncFrameHighlightScroll(frame.id)}
-                  onPointerDown={(event) => {
-                    lastPointerAnchorRef.current = {
-                      frameIndex: index,
-                      anchor: resolvePointerPickerAnchor(rootRef.current, event.clientX, event.clientY, flowStore.getState().transform[2]),
-                    };
-                  }}
                   onFocus={() => syncFrameHighlightScroll(frame.id)}
                   placeholder={t('node.storyboardGen.framePlaceholder', {
                     index: String(index + 1).padStart(2, '0'),
@@ -1529,10 +1513,10 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         </div>
       </div>
 
-      {picker.anchor && (
+      {picker.visibleItems.length > 0 && (
         <div
           className="nodrag nowheel absolute z-30 w-[120px] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] shadow-[var(--ui-shadow-panel)]"
-          style={picker.anchor}
+          ref={picker.menuRef}
           onMouseDown={(event) => event.stopPropagation()}
         >
           <div

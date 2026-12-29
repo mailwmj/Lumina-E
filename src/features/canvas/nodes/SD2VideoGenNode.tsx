@@ -13,7 +13,6 @@ import {
 import { createPortal } from 'react-dom';
 import {
   Position,
-  useReactFlowStoreApi,
   useUpdateNodeInternals,
   type NodeProps,
 } from '@xyflow/react';
@@ -37,7 +36,7 @@ import {
   TEXT_GENERATION_MIN_WIDTH,
 } from '@/features/canvas/application/textGenerationLayout';
 import { renderPromptWithHighlights, VideoReferencePicker } from '../ui/VideoReferencePicker';
-import { resolveTextareaPickerAnchor, useReferencePicker, type ReferenceItem } from '@/features/canvas/hooks/useReferencePicker';
+import { useReferencePicker, type ReferenceItem } from '@/features/canvas/hooks/useReferencePicker';
 import { usePreserveNodeCenterOnAutoResize } from '@/features/canvas/ui/usePreserveNodeCenterOnAutoResize';
 
 type SD2VideoGenNodeProps = NodeProps & {
@@ -87,7 +86,6 @@ const MAX_HEIGHT = TEXT_GENERATION_MAX_HEIGHT;
 
 export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2VideoGenNodeProps) => {
   const { t } = useTranslation();
-  const flowStore = useReactFlowStoreApi().viewportStore;
   const updateNodeInternals = useUpdateNodeInternals();
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const updateNodeDataCoalesced = useCanvasStore((state) => state.updateNodeDataCoalesced);
@@ -112,7 +110,6 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
   const pendingPromptSelection = useRef<{ value: string; start: number; end: number; direction: HTMLTextAreaElement['selectionDirection'] } | null>(null);
   const promptHighlightRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const promptInputContainerRef = useRef<HTMLDivElement>(null);
   const highlightMouseLeaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [referenceHover, setReferenceHover] = useState<{
@@ -580,7 +577,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
         </div>
 
         {/* 提示词输入 */}
-        <NodeTextField ref={promptInputContainerRef} className="relative min-h-0 flex-1 rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-2">
+        <NodeTextField className="relative min-h-0 flex-1 rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-2">
           <div className="relative h-full min-h-0">
             <div
               ref={promptHighlightRef}
@@ -599,8 +596,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
             </div>
             <textarea
               ref={promptRef}
-              {...picker.inputProps(null, deletionLimit, (textarea, cursor) =>
-                resolveTextareaPickerAnchor(promptInputContainerRef.current, textarea, cursor, flowStore.getState().transform[2], 20))}
+              {...picker.inputProps(null, deletionLimit)}
               value={prompt}
               onChange={(e) => {
                 const { value, selectionStart, selectionEnd, selectionDirection } = e.currentTarget;

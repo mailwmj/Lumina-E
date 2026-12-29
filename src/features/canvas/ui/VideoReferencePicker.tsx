@@ -58,11 +58,11 @@ export function renderPromptWithHighlights(
 type VideoPicker = ReturnType<typeof useReferencePicker<null, ReferenceItem>>;
 
 export function VideoReferencePicker({ picker }: { picker: VideoPicker }) {
-  if (!picker.anchor) return null;
+  if (!picker.visibleItems.length) return null;
   return (
     <div
       className="nodrag nowheel absolute z-30 w-[120px] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] shadow-[var(--ui-shadow-panel)]"
-      style={picker.anchor}
+      ref={picker.menuRef}
       onMouseDown={(event) => event.stopPropagation()}
       onMouseDownCapture={(event) => event.stopPropagation()}
     >

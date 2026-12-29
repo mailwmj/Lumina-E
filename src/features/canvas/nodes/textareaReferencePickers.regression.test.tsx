@@ -378,16 +378,17 @@ describe('video prompt references', () => {
     await typeAt(editor);
     const panel = pickerItems()[0].parentElement!.parentElement!;
     expect(panel.style.left).toBe('20px');
-    expect(panel.style.top).toBe('25px');
+    // happy-dom has no glyph metrics. The 10px offset and 4px gap both scale by 1/2.
+    expect(panel.style.top).toBe('7px');
   });
 
-  it('anchors the list 20px below the caret inside the prompt container', async () => {
+  it('leaves a 4px gap below the trigger inside the prompt container', async () => {
     const { editor } = await mount({ field: 'video prompt' });
     await typeAt(editor);
     const panel = Array.from(container.querySelectorAll<HTMLDivElement>('div'))
       .find((element) => element.style.top !== '' && element.style.left !== '' && element.querySelector('button'));
     expect(panel).toBeTruthy();
-    expect(panel!.style.top).toBe('20px');
+    expect(panel!.style.top).toBe('4px');
     expect(panel!.style.left).toBe('0px');
   });
 });
@@ -418,13 +419,13 @@ describe('storyboard pickers', () => {
     expect(await key(editor, 'Enter')).toBe(true);
   });
 
-  it('anchors the frame list at the caret without an extra gap', async () => {
+  it('uses the same 4px gap for a frame as for a video prompt', async () => {
     const { editor } = await mount({ field: 'storyboard frame' });
     await typeAt(editor);
     const panel = Array.from(container.querySelectorAll<HTMLDivElement>('div'))
       .find((element) => element.style.top !== '' && element.style.left !== '' && element.querySelector('button'));
     expect(panel).toBeTruthy();
-    expect(panel!.style.top).toBe('0px');
+    expect(panel!.style.top).toBe('4px');
   });
 
   it('keeps the picker of one frame description independent from another frame', async () => {
