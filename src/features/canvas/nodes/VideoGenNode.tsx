@@ -30,9 +30,9 @@ import {
 import { showErrorDialog } from '@/features/canvas/application/errorDialog';
 import { polishText } from '@/features/canvas/infrastructure/textPolishService';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
-import { createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
+import { areReferencesPending, createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
 import type { SeedanceMediaType } from '../application/seedanceVideoRequestPlan';
-import { isVideoModel, resolveVideoPlan, videoModelDefaults, VIDEO_REFERENCE_LABEL } from '../application/videoGenerationPlan';
+import { exceedsVideoLimits, isVideoModel, resolveVideoPlan, videoModelDefaults, VIDEO_REFERENCE_LABEL } from '../application/videoGenerationPlan';
 import { VideoRuleSummary } from '../ui/VideoRuleSummary';
 import { generateVideo } from '../application/videoGenerationRun';
 import { shouldSuppressKeyboardCommand } from '../application/compositionInputState';
@@ -158,7 +158,10 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const selectedResolution = plan?.request.params.resolution;
   const selectedDuration = plan?.request.params.seconds;
   const aspectRatio = plan?.request.params.aspect_ratio;
-  const generationDisabledReason = plan ? plan.error : t('node.videoGen.validation.video_model_required');
+  const missing = isDesktop() ? [] : media.filter(input => !input.url).map(input => input.sourceNodeId);
+  const overLimit = options && missing.length > 0 && exceedsVideoLimits(media, options);
+  const generationDisabledReason = overLimit ? t('node.videoGen.mediaLimits', { ...options })
+    : plan ? plan.error : t('node.videoGen.validation.video_model_required');
   const estimate = plan?.estimatedSale ?? null;
   const label = generationLabel(t, t('node.videoGen.generateVideo'), estimate);
 
@@ -215,6 +218,9 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
   const resolvedWidth = data.isSizeManuallyAdjusted
     ? Math.max(layout.width, VIDEO_GENERATION_MIN_WIDTH)
     : VIDEO_GENERATION_DEFAULT_WIDTH;
+  const waiting = !polishError && model && !overLimit && (
+    missing.length ? areReferencesPending(workflowNodes, missing) : pendingImage
+  );
   const notice = polishError || (effectivePrompt.trim() || !model || media.length ? generationDisabledReason : null);
   const resolvedHeight = layout.height;
 
@@ -546,7 +552,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
         </div>
       </section>
 
-      {notice && (pendingImage && !polishError && model
+      {notice && (waiting
         ? <div role="status" className="shrink-0 rounded-md bg-white/5 px-2 py-1 text-node-sm text-text-muted">{notice}</div>
         : <NodeInlineError message={notice} />)}
 
@@ -562,7 +568,7 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
             }}
             aria-label={t('node.videoGen.model')}
             menuMinWidth={272}
-            disabled={!videoModels.length}
+            disabled={!videoModels.length || (!isDesktop() && !!model && videoModels.length === 1)}
             compact
           >
             {!model && <option value="" disabled>{t('node.videoGen.model')}</option>}

@@ -106,3 +106,22 @@ it('moves keyboard focus into web parameters and returns to the trigger on Escap
     vi.unstubAllEnvs();
   }
 });
+
+it('only offers a web image model menu when there is a choice', async () => {
+  vi.stubEnv('MODE', 'web');
+  try {
+    for (const imageModels of [models.slice(0, 1), models]) {
+      await act(async () => root.render(
+        <ModelParamsControls
+          imageModels={imageModels} selectedModel={models[0]} resolutionOptions={[resolution]} selectedResolution={resolution}
+          selectedAspectRatio={ratios[0]} aspectRatioOptions={ratios} onModelChange={onModelChange}
+          onResolutionChange={() => undefined} onAspectRatioChange={() => undefined}
+        />
+      ));
+      expect(triggers()[0].disabled).toBe(imageModels.length === 1);
+      expect(!!triggers()[0].querySelector('svg')).toBe(imageModels.length > 1);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

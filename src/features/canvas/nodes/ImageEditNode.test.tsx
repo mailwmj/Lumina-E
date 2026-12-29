@@ -86,6 +86,24 @@ describe('image generation error presentation', () => {
     await act(async () => button.click());
   }
 
+  it('reports an ungenerated web image reference as waiting without submitting', async () => {
+    vi.stubEnv('MODE', 'web');
+    try {
+      const target = await renderSource('森林');
+      await act(async () => {
+        const canvas = useCanvasStore.getState();
+        const image = canvas.addNode(CANVAS_NODE_TYPES.imageEdit, { x: 0, y: 0 });
+        canvas.addEdge(image, target.id);
+      });
+      await clickGenerate();
+      expect(mocks.submit).not.toHaveBeenCalled();
+      expect(container.querySelector('[role=alert]')).toBeNull();
+      expect(container.querySelector('[role=status]')?.textContent).toBe(i18n.t('node.videoGen.validation.media_url_required'));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('shows an empty-prompt error inline without a dialog and clears it when input changes', async () => {
     const source = await renderSource('');
     await clickGenerate();

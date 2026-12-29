@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { isDesktop } from '@/platform/runtime';
 import { createPortal } from 'react-dom';
-import { Check, SlidersHorizontal, Zap } from '@/components/ui/icons';
+import { Check, ChevronDown, SlidersHorizontal, Zap } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 import { UI_POPOVER_TRANSITION_MS } from '@/components/ui/motion';
 import { useDialogTransition } from '@/components/ui/useDialogTransition';
@@ -197,6 +197,7 @@ export const ModelParamsControls = memo(({
   const [otherParamsAnchorBaseWidth, setOtherParamsAnchorBaseWidth] = useState<number | null>(null);
   const [panelProviderId, setPanelProviderId] = useState(selectedModel.providerId);
 
+  const fixedModel = !isDesktop() && imageModels.length <= 1;
   const selectedModelName = useMemo(
     () =>
       selectedModel.providerId === MANAGED_PROVIDER_ID
@@ -376,7 +377,8 @@ export const ModelParamsControls = memo(({
         <UiChipButton
           active={openPanel === 'model'}
           title={isDesktop() ? undefined : selectedModelName}
-          aria-expanded={openPanel === 'model'}
+          disabled={fixedModel}
+          aria-expanded={fixedModel ? undefined : openPanel === 'model'}
           className={`${chipClassName} ${modelChipClassName}`}
           onClick={(event) => {
             event.stopPropagation();
@@ -396,6 +398,7 @@ export const ModelParamsControls = memo(({
           {showProviderName && selectedModel.providerId !== MANAGED_PROVIDER_ID && (
             <span className={providerTextClassName}>{selectedProviderName}</span>
           )}
+          {!isDesktop() && !fixedModel && <ChevronDown aria-hidden="true" className="shrink-0 text-text-muted" />}
         </UiChipButton>
       </div>
 

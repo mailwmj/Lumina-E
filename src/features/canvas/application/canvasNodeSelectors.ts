@@ -121,6 +121,13 @@ function inputPreviewData(data: CanvasNodeData): CanvasNodeData {
   return { ...withoutBlockedImage(data), frames: data.frames.map(withoutBlockedImage) };
 }
 
+/** A failed generation or a blocked preview also has no URL, but cannot be fixed by waiting. */
+export function areReferencesPending(nodes: readonly CanvasWorkflowNode[], missingIds: readonly string[]) {
+  return missingIds.length > 0 && !nodes.some(({ id, data }) =>
+    missingIds.includes(id) && (data.generationError || data.imagePreviewBlockedFor)
+  );
+}
+
 /** Stable input subgraph, including transitive text sources and original edge order. */
 export function createNodeInputGraphSelector(nodeId: string) {
   let lastNodes: readonly CanvasNode[] | null = null;

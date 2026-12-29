@@ -34,6 +34,13 @@ export function availableVideoDurations(options: PublicVideoOptions, images: num
   return options.durations.filter(seconds => seconds !== shortest);
 }
 
+export function exceedsVideoLimits(media: readonly SeedanceConnectedMedia[], options: PublicVideoOptions) {
+  const counts = { image: 0, video: 0, audio: 0 };
+  for (const item of media) counts[item.type]++;
+  return counts.image > options.max_images || counts.video > options.max_videos
+    || counts.audio > options.max_audios || media.length > options.max_total;
+}
+
 interface VideoPlan {
   durations: number[];
   unitSale: number | null;
@@ -92,7 +99,7 @@ export function resolveVideoPlan(
     }
     if (images < options.min_images) return t('node.videoGen.minimumImages', { count: options.min_images });
     if (!options.modes.includes(mode) || !aspectRatio || !durations.length) return t('node.videoGen.modelNotSupported');
-    if (images > options.max_images || videos > options.max_videos || audios > options.max_audios || media.length > options.max_total) {
+    if (exceedsVideoLimits(media, options)) {
       return t('node.videoGen.mediaLimits', { ...options });
     }
     if (!request.prompt) return t('node.videoGen.validation.prompt_required');

@@ -1,4 +1,4 @@
-import { supportsCommand } from '@/platform/runtime';
+import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { imageSale } from '@/features/managed/generationCredits';
 import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
@@ -79,7 +79,7 @@ import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
 import { getManagedErrorMessage } from '@/features/managed/managedErrorMessage';
 import { polishText } from '@/features/canvas/infrastructure/textPolishService';
 import { resolveTextModelSelection } from '@/features/canvas/application/textModelSelection';
-import { createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
+import { areReferencesPending, createNodeInputGraphSelector } from '@/features/canvas/application/canvasNodeSelectors';
 import { locateReferencedNode } from '@/features/canvas/application/referencedNodeLocation';
 import { TextGenerationUpstreamContext } from './TextGenerationUpstreamContext';
 import { usePreserveNodeCenterOnAutoResize } from '@/features/canvas/ui/usePreserveNodeCenterOnAutoResize';
@@ -104,7 +104,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   const { t } = useTranslation();
   const reactFlow = useReactFlow();
   const updateNodeInternals = useUpdateNodeInternals();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; missingImages?: boolean } | null>(null);
   const [isPolishing, setIsPolishing] = useState(false);
   const [isGenerationSubmitting, setIsGenerationSubmitting] = useState(false);
 
@@ -318,6 +318,8 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
     updateNodeDataWithoutHistory,
   ]);
 
+  const waiting = !isDesktop() && !referenceConstraintError && error?.missingImages
+    && areReferencesPending(workflowNodes, workflowInputs.blockingImageNodeIds);
   const unavailableReferenceIds = workflowInputs.blockingImageNodeIds.join(',');
   useEffect(() => {
     setError(null);
@@ -333,7 +335,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
       workflowInputs.imageInputs
     ).trim();
     if (!prompt) {
-      setError(t('node.imageEdit.polishInputRequired'));
+      setError({ message: t('node.imageEdit.polishInputRequired') });
       return;
     }
     setError(null);
@@ -418,7 +420,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
       if (generationError instanceof ImageGenerationRunError && (
         generationError.code === 'PROMPT_REQUIRED' || generationError.code === 'REFERENCE_IMAGES_UNAVAILABLE'
       )) {
-        setError(message);
+        setError({ message, missingImages: generationError.code === 'REFERENCE_IMAGES_UNAVAILABLE' });
       } else if (!(generationError instanceof ImageGenerationRunError && generationError.code === 'ALREADY_RUNNING')) {
         void showErrorDialog(message, t('common.error'));
       }
@@ -621,8 +623,12 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
         </UiButton>
       </div>
 
-      {(referenceConstraintError || error) && (
-        <NodeInlineError message={referenceConstraintError ?? error ?? ''} className="mt-1" />
+      {waiting ? (
+        <div role="status" className="shrink-0 px-2 py-1 text-node-sm text-text-muted">
+          {t('node.videoGen.validation.media_url_required')}
+        </div>
+      ) : (referenceConstraintError || error) && (
+        <NodeInlineError message={referenceConstraintError ?? error?.message ?? ''} className="mt-1" />
       )}
 
       <Handle

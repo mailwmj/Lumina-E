@@ -97,6 +97,40 @@ describe('managed video canvas', () => {
     expect(container.textContent).not.toContain('最多 2 图');
   });
 
+  it('shows a neutral web status while the connected image is pending and keeps errors distinct', async () => {
+    vi.stubEnv('MODE', 'web');
+    canvas().updateNodeData(source, { prompt: '森林' });
+    const image = canvas().addNode(types.imageEdit, origin);
+    expect(canvas().addEdge(image, source)).toBeTruthy();
+    await act(async () => root.render(<Harness />));
+    const generate = container.querySelector<HTMLButtonElement>('button[aria-label^="生成视频"]');
+    expect(generate?.disabled).toBe(true);
+    expect(container.querySelector('[role=alert]')).toBeNull();
+    expect(container.querySelector('[role=status]')?.textContent).toBe(i18n.t('node.videoGen.validation.media_url_required'));
+
+    await act(async () => {
+      const failed = canvas().addNode(types.exportImage, origin, { generationError: '失败' });
+      canvas().addEdge(failed, source);
+    });
+    expect(container.querySelector('[role=alert]')).toBeTruthy();
+    expect(generate?.disabled).toBe(true);
+
+    await act(async () => {
+      canvas().addEdge(canvas().addNode(types.upload, origin, { imageUrl: '/extra.png' }), source);
+    });
+    expect(container.querySelector('[role=alert]')?.textContent).toContain('最多 2 图');
+    expect(generate?.disabled).toBe(true);
+  });
+
+  it('only offers a web video model menu when there is a choice', async () => {
+    vi.stubEnv('MODE', 'web');
+    await act(async () => root.render(<Harness />));
+    const trigger = container.querySelector<HTMLButtonElement>('.video-model button')!;
+    expect(trigger.disabled).toBe(true);
+    await act(async () => useManagedCatalogStore.getState().setModels([model, { ...model, public_model_id: 'second' }]));
+    expect(trigger.disabled).toBe(false);
+  });
+
   it('blocks a pending workflow candidate instead of charging for text-only video', async () => {
     canvas().updateNodeData(source, { prompt: '视频', workflowImageNodeId: 'pending' });
     await act(async () => root.render(<Harness />));
