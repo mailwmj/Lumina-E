@@ -1687,7 +1687,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         <UiButton
           id={`storyboard-generate-${id}`}
           aria-label={label}
-          title={sale === null ? undefined : label}
+          title={!remaining ? t('studio.checkingImage') : sale === null ? undefined : label}
           onClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
             event.stopPropagation();
             const previewGridOnly =

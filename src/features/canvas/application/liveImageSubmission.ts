@@ -3,7 +3,7 @@ import type { LiveImageSubmission } from '@/commands/ai';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { projectNavigationVersion, confirmedProjectNodes, flushAllPendingPersists, useProjectStore } from '@/stores/projectStore';
 import { useShallow } from 'zustand/react/shallow';
-import { isExportImageNode, type CanvasEdge, type CanvasNode } from '../domain/canvasNodes';
+import { IMAGE_OUTPUT_COUNTS, isExportImageNode, type CanvasEdge, type CanvasNode } from '../domain/canvasNodes';
 import { flushCanvasPersist } from './canvasPersistFlush';
 import { LiveImageRejection } from './generationJobRecovery';
 import { isGenerationJobCurrent } from './generationJobGuard';
@@ -75,9 +75,13 @@ export function liveSubmissionFailure(nodeId: string, error: unknown, message: s
 export function liveOutputs(sourceId: string, { nodes, edges }: { nodes: CanvasNode[]; edges: CanvasEdge[] }) {
   const targets = new Set(edges.filter(e => e.source === sourceId).map(e => e.target));
   const outputs = nodes.filter(isExportImageNode).filter(node => targets.has(node.id) && node.data.liveBilling);
-  if (outputs.some(node => node.data.isGenerating)) return null;
-  return outputs.filter(node => node.data.liveBilling === 'uncharged' && node.data.generationErrorRetryable
-    && !node.data.imageUrl && node.data.generationError).map(node => node.id);
+  if (outputs.some(({ data }) => data.isGenerating && (
+    data.generationSubmitting || data.generationJobId?.startsWith('request:') || data.livePhase === 'reconciling'
+  ))) return null;
+  // Several batches can fail together. Only reserve keys for outputs the gateway will submit.
+  return outputs.filter(({ data }) => !data.isGenerating && data.liveBilling === 'uncharged'
+    && data.generationErrorRetryable && !data.imageUrl && data.generationError)
+    .slice(0, Math.max(...IMAGE_OUTPUT_COUNTS)).map(node => node.id);
 }
 
 export function useLiveOutputs(sourceId: string, live: boolean) {

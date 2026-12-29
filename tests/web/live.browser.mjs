@@ -7,7 +7,7 @@ import { runnerImport } from 'vite';
 const { module: { FakeCanvas } } = await runnerImport('./tests/web/fakeCanvas.ts');
 const origin = 'http://127.0.0.1:55640';
 const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--disable-background-networking'] });
-const cases = { storyboard, price, partial, cancel, refresh, media, storyQuote, download, declined };
+const cases = { storyboard, price, partial, cancel, refresh, media, storyQuote, download, declined, overlapping, storyOverlap };
 try {
   for (const [name, check] of Object.entries(cases)) {
     if (process.argv[3] && !process.argv.slice(3).includes(name)) continue;
@@ -18,7 +18,7 @@ try {
     await page.route('**/*', route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort());
     await page.route('**/api/**', api.route);
     const projectId = crypto.randomUUID();
-    const story = ['storyboard', 'storyQuote', 'download'].includes(name);
+    const story = ['storyboard', 'storyQuote', 'download', 'storyOverlap'].includes(name);
     const nodes = [{ id: 'source', type: story ? 'storyboardGenNode' : 'imageNode', position: { x: 80, y: 80 },
       width: story ? 620 : 470, height: story ? 620 : 360,
       data: { model: 'studio-art', size: '2K', requestAspectRatio: '1:1', transparentBackground: true,
@@ -39,7 +39,7 @@ try {
       contentType: 'text/html',
       body: '<style>*{margin:0;border:0}iframe{width:100%;height:100%}</style><iframe src="' + url + '"></iframe>',
     }));
-    api.manual = ['cancel', 'refresh', 'declined'].includes(name);
+    api.manual = ['cancel', 'refresh', 'declined', 'overlapping', 'storyOverlap'].includes(name);
     if (name === 'refresh') api.livePhase = 'reconciling';
     await page.goto(origin + '/canvas');
     const frame = page.frame({ url: origin + url });
@@ -231,4 +231,57 @@ async function declined({ frame, api, button, shot }) {
   await images.nth(2).waitFor();
   await images.evaluateAll(elements => Promise.all(elements.map(el => el.decode())));
   await shot('declined');
+}
+
+async function overlapping({ frame, button, api, jobs, shot }) {
+  const generate = button('生成 · ¥0.30');
+  const outputs = frame.locator('.react-flow__node-exportImageNode');
+  await generate.click();
+  await outputs.first().getByText('生成中', { exact: true }).waitFor();
+  const prompt = '午后阳光下的原木餐桌，窗外有两棵树';
+  await frame.locator('.composer-prompt [role=textbox]').fill(prompt);
+  assert.ok(await generate.isEnabled(), 'accepted first job must allow a second batch');
+  await generate.click();
+  await outputs.nth(1).getByText('生成中', { exact: true }).waitFor();
+  const [first, second] = await Promise.all(jobs().map(req => req.json()));
+  assert.equal(first.prompt, '晨光里的原木餐桌，窗外有一棵树');
+  assert.equal(second.prompt, prompt);
+  assert.notEqual(first.clientRequestId, second.clientRequestId);
+  assert.equal(api.jobCount, 2);
+  await shot('overlapping');
+  api.finish(api.jobIds[1]);
+  await outputs.nth(1).locator('img').first().waitFor();
+  assert.ok(await outputs.first().getByText('生成中', { exact: true }).isVisible());
+  api.finish(api.jobIds[0]);
+  await outputs.first().locator('img').first().waitFor();
+  await outputs.locator('img').evaluateAll(images => Promise.all(images.map(img => img.decode())));
+  assert.equal(jobs().length, 2);
+  await shot('both-done');
+}
+
+async function storyOverlap({ frame, api, button, jobs }) {
+  const generate = button('生成 · ¥0.35');
+  const gate = api.hold('POST /jobs');
+  await generate.click();
+  await gate.started;
+  try {
+    assert.ok(await generate.isDisabled());
+    await generate.hover();
+    assert.equal(await generate.getAttribute('title'), '正在核对结果，请勿重复生成');
+  } finally {
+    gate.release();
+  }
+  const outputs = frame.locator('.react-flow__node-exportImageNode');
+  await outputs.first().getByText('生成中', { exact: true }).waitFor();
+  assert.ok(await generate.isEnabled());
+  api.livePhase = 'reconciling';
+  await generate.click();
+  await outputs.nth(1).getByText('正在核对结果，请勿重复生成').waitFor();
+  assert.ok(await generate.isDisabled());
+  assert.equal(await generate.getAttribute('title'), '正在核对结果，请勿重复生成');
+  const inputs = await Promise.all(jobs().map(req => req.json()));
+  assert.equal(new Set(inputs.map(input => input.clientRequestId)).size, 2);
+  for (const id of api.jobIds) api.finish(id);
+  await outputs.locator('img').nth(1).waitFor();
+  assert.ok(await generate.isEnabled());
 }

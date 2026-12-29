@@ -612,19 +612,22 @@ it('live quote change requires a second click, including when a tier is withdraw
   expect(api.jobCount).toBe(0);
 });
 
-it('live retries only the one rejected output after its three siblings settle', async () => {
+it('live retries only the one rejected output while its three siblings are running', async () => {
   const a = await liveProject(4);
   api.next('POST /jobs', { status: 422, code: 'budget_insufficient' });
   const { resultNodeIds } = await a.run();
   expect(api.jobCount).toBe(3);
   const refused = resultNodeIds.find(id => a.data(id).generationError)!;
   expect(a.data(refused).generationError).toContain('预算不足，请联系管理员处理。');
-  await expect(a.run()).rejects.toMatchObject({ code: 'ALREADY_RUNNING' });
-  for (const id of resultNodeIds.filter(n => n !== refused)) {
+  const siblings = resultNodeIds.filter(n => n !== refused);
+  const originalIds = siblings.map(n => a.data(n).generationJobId);
+  expect((await a.run()).resultNodeIds).toEqual([refused]);
+  expect(siblings.map(n => a.data(n).generationJobId)).toEqual(originalIds);
+  for (const id of siblings) {
     api.finish(a.data(id).generationJobId);
     await a.poll(id);
+    expect(a.data(id).imageUrl).toMatch(content);
   }
-  expect((await a.run()).resultNodeIds).toEqual([refused]);
   expect(jobs()).toHaveLength(5);
   expect(api.jobCount).toBe(4);
 });
@@ -709,7 +712,8 @@ it('live checks a cancelled job until billing is final and never buys a replacem
   const poll = a.poll(node);
   await vi.advanceTimersByTimeAsync(0);
   expect(a.data(node)).toMatchObject({ isGenerating: true, liveBilling: 'pending', liveCancelled: true });
-  await expect(a.run()).rejects.toMatchObject({ code: 'ALREADY_RUNNING' });
+  const { retryImageGenerationResult } = await import('@/features/canvas/application/imageGenerationRetry');
+  await expect(retryImageGenerationResult(node)).rejects.toMatchObject({ code: 'RESULT_NOT_RETRYABLE' });
   api.settleCancellation(id, true);
   await vi.advanceTimersByTimeAsync(1500);
   await poll;
@@ -760,7 +764,8 @@ it('live known job missing offers lookup without opening another purchase', asyn
   await a.poll(node);
   expect(a.data(node)).toMatchObject({ generationRecoveryState: 'attention_required', generationJobId: id });
   expect(a.data(node).generationRetryError).toContain('找不到这次生成记录');
-  await expect(a.run()).rejects.toMatchObject({ code: 'ALREADY_RUNNING' });
+  const { retryImageGenerationResult } = await import('@/features/canvas/application/imageGenerationRetry');
+  await expect(retryImageGenerationResult(node)).rejects.toMatchObject({ code: 'RESULT_NOT_RETRYABLE' });
   api.finish(id);
   a.canvas().updateNodeDataWithoutHistory(node, { generationRecoveryState: 'retry_requested' });
   await a.poll(node);
@@ -801,4 +806,71 @@ it('live edit enforces the reference limit and sends only a priced tier', async 
   const input = await jobs()[0].json();
   expect(input.referenceAssetIds).toHaveLength(2);
   expect(input.expectedUnitPrice).toBe(3501);
+});
+
+it.each(['queued', 'generating', 'fetching'])('live accepts a second batch during %s and preserves both results', async phase => {
+  const a = await liveProject();
+  api.manual = true;
+  api.livePhase = phase;
+  const { resultNodeIds: [first] } = await a.run();
+  const id = a.data(first).generationJobId;
+  if (phase === 'fetching') api.fetching(id);
+  const polling = a.poll(first);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(a.data(first).livePhase).toBe(phase);
+  a.canvas().updateNodeData(a.source, { prompt: '日落下的喷泉' });
+  const { resultNodeIds: [second] } = await a.run();
+  expect(second).not.toBe(first);
+  const inputs = await Promise.all(jobs().map(req => req.json()));
+  expect(inputs.map(input => input.prompt)).toEqual(['喷泉', '日落下的喷泉']);
+  expect(inputs[0].clientRequestId).not.toBe(inputs[1].clientRequestId);
+  api.finish(a.data(second).generationJobId);
+  await a.poll(second);
+  expect(a.data(first)).toMatchObject({ generationJobId: id, isGenerating: true });
+  api.finish(id);
+  await vi.advanceTimersByTimeAsync(1500);
+  await polling;
+  expect(a.data(first).imageUrl).toMatch(content);
+  expect(a.data(second).imageUrl).toMatch(content);
+  expect(a.data(second).imageUrl).not.toBe(a.data(first).imageUrl);
+});
+
+it('live blocks duplicate orders until the key resolves and reconciliation ends', async () => {
+  const a = await liveProject();
+  api.manual = true;
+  api.livePhase = 'reconciling';
+  api.next('POST /jobs', { loseResponse: true });
+  const { resultNodeIds: [node] } = await a.run();
+  expect(a.data(node).generationJobId).toMatch(/^request:/);
+  await expect(a.run()).rejects.toMatchObject({ code: 'ALREADY_RUNNING' });
+  const polling = a.poll(node);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(a.data(node)).toMatchObject({ generationJobId: api.jobIds[0], livePhase: 'reconciling' });
+  await expect(a.run()).rejects.toMatchObject({ code: 'ALREADY_RUNNING' });
+  expect(jobs()).toHaveLength(1);
+  api.fetching(api.jobIds[0]);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect((await a.run()).resultNodeIds).not.toContain(node);
+  api.finish(api.jobIds[0]);
+  await vi.advanceTimersByTimeAsync(1500);
+  await polling;
+});
+
+it('live keeps failures from overlapping batches within the four-output submission limit', async () => {
+  const a = await liveProject(4);
+  const first = await a.run();
+  const second = await a.run();
+  const failed = [...first.resultNodeIds, second.resultNodeIds[0]];
+  for (const node of failed) {
+    api.failImage(a.data(node).generationJobId, 'upstream_rejected', false);
+    await a.poll(node);
+  }
+  const charged = second.resultNodeIds[1];
+  api.failImage(a.data(charged).generationJobId, 'charged_failure', true);
+  await a.poll(charged);
+  expect((await a.run()).resultNodeIds).toEqual(first.resultNodeIds);
+  expect(a.data(failed[4])).toMatchObject({ isGenerating: false, liveBilling: 'uncharged' });
+  expect((await a.run()).resultNodeIds).toEqual([failed[4]]);
+  expect(a.data(charged)).toMatchObject({ isGenerating: false, liveBilling: 'charged' });
+  expect(jobs()).toHaveLength(13);
 });

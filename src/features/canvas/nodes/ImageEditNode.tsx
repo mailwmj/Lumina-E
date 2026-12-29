@@ -175,7 +175,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   const remaining = useLiveOutputs(id, live);
   const outputCount = data.outputCount ?? DEFAULT_IMAGE_OUTPUT_COUNT;
   const chargeCount = remaining?.length || outputCount;
-  const action = chargeCount < outputCount ? t('studio.replaceImages', { count: chargeCount }) : t('canvas.generate');
+  const action = chargeCount !== outputCount ? t('studio.replaceImages', { count: chargeCount }) : t('canvas.generate');
   const sale = isGenerationSubmitting ? null : imageSale(
     selectedModel.imagePrices, selectedResolution.value, live ? workflowInputs.referenceImages.length : workflowInputs.imageInputs.length, chargeCount
   );
@@ -634,7 +634,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
           className={`nodrag nowheel shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS} ${sale === null ? 'min-w-[88px]' : `min-w-14 ${CREDIT_BUTTON_CLASS}`}`}
           id={`image-generate-${id}`}
           disabled={!remaining || !hasConfiguredModel || isGenerationSubmitting || Boolean(referenceConstraintError)}
-          title={sale === null ? undefined : label}
+          title={!remaining || (live && isGenerationSubmitting) ? t('studio.checkingImage') : sale === null ? undefined : label}
           aria-label={isGenerationSubmitting ? t('node.imageEdit.submitting') : label}
           aria-busy={isGenerationSubmitting}
         >
