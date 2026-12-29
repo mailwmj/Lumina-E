@@ -129,6 +129,8 @@ function content(asset: Asset, headers: Headers) {
 export class FakeCanvas {
   live = false;
   outputRatio?: string;
+  livePhase = 'generating';
+  get jobIds() { return [...this.data.jobs.keys()]; }
   liveModels = ['studio-art', 'studio-basic'].map((id, index) => ({
     public_model_id: id, capability: 'image' as const, display_name: index ? '标准绘图' : '创意绘图',
     quote_version: 'v1', sort_order: 2 - index, supports_edit: !index, max_reference_images: index ? 0 : 2,
@@ -278,7 +280,10 @@ export class FakeCanvas {
         : jobs.get(id);
       if (!job) return fail(404);
       if (Date.now() >= job.due) this.finish(job.result.id);
-      if (part === 'cancel' && job.result.status === 'running') job.result.status = 'cancelled';
+      if (part === 'cancel' && job.result.status === 'running') {
+        job.result.status = 'cancelled';
+        if (this.live) job.result.phase = null;
+      }
       return this.jobResponse(job);
     }
     if (resource === 'assets') {
@@ -406,9 +411,24 @@ export class FakeCanvas {
     }
     const id = crypto.randomUUID();
     const result = { id, clientRequestId, kind, status: 'running', output: null, error: null,
-      ...(this.live ? { phase: 'generating', billing: 'pending', amountMicros: null } : {}) };
+      ...(this.live ? { phase: this.livePhase, billing: 'pending', amountMicros: null } : {}) };
     jobs.set(id, { input, result, due: Date.now() + (prompt.includes('[mock:slow]') ? 10000 : 1500) });
     return Response.json(result, { status: 202 });
+  }
+
+  settleCancellation(id: string, charged: boolean) {
+    const { input, result } = this.data.jobs.get(id)!;
+    if (!('expectedUnitPrice' in input)) throw new Error('Expected live job');
+    result.phase = null;
+    result.billing = charged ? 'charged' : 'uncharged';
+    result.amountMicros = charged ? String(input.expectedUnitPrice * 100) : '0';
+  }
+
+  failImage(id: string, code: string, charged: boolean) {
+    const { result } = this.data.jobs.get(id)!;
+    this.settleCancellation(id, charged);
+    result.status = 'failed';
+    result.error = { code, retryable: !charged };
   }
 
   finish(id: string) {

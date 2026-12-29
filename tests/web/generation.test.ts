@@ -679,3 +679,41 @@ it('live missing submission after two minutes reuses its saved key even if the p
   expect(b.data(node).imageUrl).toMatch(content);
   expect(api.jobCount).toBe(1);
 });
+
+it.each(['charged_failure', 'upstream_rejected', 'unknown_timeout'])('live settles %s without offering paid retries on a charged failure', async code => {
+  const a = await liveProject();
+  const { resultNodeIds: [node] } = await a.run();
+  const id = a.data(node).generationJobId;
+  const charged = code === 'charged_failure';
+  api.failImage(id, code, charged);
+  await a.poll(node);
+  expect(a.data(node)).toMatchObject({ isGenerating: false, liveBilling: charged ? 'charged' : 'uncharged',
+    liveJobId: id, generationErrorRetryable: !charged });
+  expect(a.data(node).generationError).toContain(charged ? '已扣费' : '未扣费');
+  const { retryImageGenerationResult } = await import('@/features/canvas/application/imageGenerationRetry');
+  if (charged) {
+    await expect(retryImageGenerationResult(node)).rejects.toMatchObject({ code: 'RESULT_NOT_RETRYABLE' });
+    expect(jobs()).toHaveLength(1);
+  } else {
+    expect((await a.run()).resultNodeIds).toEqual([node]);
+    expect(api.jobCount).toBe(2);
+  }
+});
+
+it('live checks a cancelled job until billing is final and never buys a replacement', async () => {
+  const a = await liveProject();
+  const { resultNodeIds: [node] } = await a.run();
+  const id = a.data(node).generationJobId;
+  const { cancelGenerateImageJob } = await import('@/commands/ai');
+  await cancelGenerateImageJob(id);
+  const poll = a.poll(node);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(a.data(node)).toMatchObject({ isGenerating: true, liveBilling: 'pending', liveCancelled: true });
+  await expect(a.run()).rejects.toMatchObject({ code: 'ALREADY_RUNNING' });
+  api.settleCancellation(id, true);
+  await vi.advanceTimersByTimeAsync(1500);
+  await poll;
+  expect(a.data(node)).toMatchObject({ isGenerating: false, liveBilling: 'charged', generationErrorRetryable: false });
+  expect(a.data(node).generationError).toContain('已扣费');
+  expect(jobs()).toHaveLength(1);
+});

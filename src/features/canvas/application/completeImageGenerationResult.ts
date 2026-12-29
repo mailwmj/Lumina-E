@@ -17,7 +17,7 @@ export function completeImageGenerationResult(nodeId: string, image: {
     isGenerating: false, generationStartedAt: null, generationJobId: null,
     generationProviderId: null, generationProviderName: null, generationModelName: null,
     generationClientSessionId: null,
-    ...(live ? { isSizeManuallyAdjusted: false, liveBilling: live.billing, liveAmountMicros: live.amountMicros }
+    ...(live ? { isSizeManuallyAdjusted: false, livePhase: null, liveBilling: live.billing, liveAmountMicros: live.amountMicros }
       : { generationStoryboardMetadata: undefined }),
     generationError: null, generationErrorCode: null, generationErrorRetryable: null,
     generationErrorDetails: null, generationDebugContext: undefined,

@@ -1,3 +1,4 @@
+import type { PublicJob } from '@/commands/ai';
 import type { TFunction } from 'i18next';
 import { embedStoryboardImageMetadata } from '@/commands/image';
 import { extractManagedError, type ManagedError } from '@/commands/managed';
@@ -76,6 +77,31 @@ function failExportImageNode(
   });
 }
 
+function liveFailureMessage(job: PublicJob) {
+  const live = job.live!;
+  const number = '任务号 ' + job.job_id;
+  if (job.status === 'cancelled') {
+    return live.billing === 'charged' ? '已取消，图片不再放入画布，已扣费' : '已取消，未扣费';
+  }
+  if (live.billing === 'charged') {
+    const reason = job.error?.code === 'charged_failure' ? '图片生成失败' : '图片无法取回';
+    return reason + '，已扣费。请联系管理员并提供' + number;
+  }
+  switch (job.error?.code) {
+    case 'source_not_found':
+    case 'input_unavailable':
+      return '参考图无法读取，未扣费。请重新上传后生成';
+    case 'model_unavailable':
+      return '模型已停用，未扣费。请重新选择模型';
+    case 'upstream_rejected':
+      return '模型拒绝了请求，未扣费。请调整描述或参考图后再生成';
+    case 'unknown_timeout':
+      return '等待结果超时，未扣费。可以再次生成';
+    default:
+      return '图片生成失败，未扣费。请联系管理员并提供' + number;
+  }
+}
+
 export async function pollExportImageGenerationJob({
   nodeId,
   projectId,
@@ -135,6 +161,14 @@ export async function pollExportImageGenerationJob({
         manualRequery: shouldRetryAfterManualIntervention,
         errorCode: managedError?.code ?? 'unknown',
       });
+      if (managedError && currentData.liveBilling) {
+        const reason = managedError.code === 'job_not_found' ? '找不到这次生成记录' : '暂时无法查询图片';
+        store.updateNodeDataWithoutHistory(nodeId, {
+          isGenerating: false, generationErrorRetryable: false, liveJobId: jobId,
+          generationError: reason + '，扣费情况未确认。请联系管理员并提供任务号 ' + jobId,
+        });
+        break;
+      }
       if (managedError) {
         failExportImageNode(
           nodeId,
@@ -149,7 +183,15 @@ export async function pollExportImageGenerationJob({
     }
 
     if (!status || !current()) break;
-    if (status.status === 'running') {
+    const cancelled = status.status === 'cancelled';
+    const live = status.live;
+    if (status.status === 'running' || (live?.billing === 'pending' && status.status !== 'succeeded')) {
+      if (live && (currentData.livePhase !== live.phase || currentData.liveBilling !== live.billing
+        || currentData.liveCancelled !== cancelled)) {
+        store.updateNodeDataWithoutHistory(nodeId, {
+          livePhase: live.phase, liveBilling: live.billing, liveAmountMicros: live.amountMicros, liveCancelled: cancelled,
+        });
+      }
       if (!isDesktop() && status.job_id !== jobId) {
         store.updateNodeDataWithoutHistory(nodeId, { generationJobId: status.job_id });
         flushCanvasPersist();
@@ -248,6 +290,17 @@ export async function pollExportImageGenerationJob({
       break;
     }
 
+    if (live) {
+      store.updateNodeDataWithoutHistory(nodeId, {
+        liveJobId: status.job_id, liveBilling: live.billing, liveAmountMicros: live.amountMicros,
+        livePhase: null, liveCancelled: cancelled,
+        generationError: liveFailureMessage(status), generationErrorRetryable: status.error?.retryable === true,
+        generationErrorCode: status.error?.code ?? null, generationRecoveryState: null,
+        isGenerating: false, generationStartedAt: null, generationJobId: null,
+      });
+      flushCanvasPersist();
+      break;
+    }
     const managedError = status.error ? extractManagedError(status.error) : null;
     if (managedError) {
       failExportImageNode(

@@ -46,6 +46,7 @@ export async function saveLiveRequests(
   for (const output of outputs) {
     useCanvasStore.getState().updateNodeDataWithoutHistory(output.nodeId, {
       generationJobId: requestHandle(projectId, output), generationSubmitting: true, liveBilling: 'pending',
+      liveJobId: undefined, liveAmountMicros: null, livePhase: null, liveCancelled: false,
     });
   }
   if (!flushCanvasPersist() || !await flushAllPendingPersists()) throw new Error(saveFailed);

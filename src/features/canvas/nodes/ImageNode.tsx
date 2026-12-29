@@ -1,3 +1,4 @@
+import { canvasAiGateway } from '../application/canvasServices';
 import { isDesktop } from '@/platform/runtime';
 import { showErrorDialog } from '@/features/canvas/application/errorDialog';
 import { findWorkflowVideo, selectWorkflowImage } from '@/features/canvas-agent/application/workflowSelection';
@@ -86,6 +87,46 @@ function CandidateButton({ id, selected }: { id: string; selected?: boolean }) {
     >
       {chosen ? t('nodeToolbar.picked') : t('nodeToolbar.pick')}
     </button>
+  );
+}
+
+function LiveProgress({ data, startedAt }: { data: ExportImageNodeData; startedAt: number | null }) {
+  const [confirming, setConfirming] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const { generationJobId: id, livePhase: phase, liveBilling: billing } = data;
+  const label = data.generationSubmitting ? '正在提交'
+    : data.liveCancelled ? '已取消，正在核对费用，请勿重复生成'
+    : phase === 'fetching' ? (billing === 'charged' ? '图片已生成并扣费，正在取图' : '正在取图，请稍候')
+    : phase === 'reconciling' || data.generationRecoveryState || id?.startsWith('request:')
+      ? '正在核对结果，请勿重复生成'
+      : phase === 'queued' ? '排队中' : '生成中';
+  const cancel = async () => {
+    setCancelling(true);
+    try {
+      // The running poll observes the authoritative result, including a concurrent success.
+      await canvasAiGateway.cancelGenerateImageJob(id!);
+    } catch {
+      setCancelling(false);
+      setConfirming(false);
+      void showErrorDialog('取消结果尚未确认，可能仍会扣费。请等待查询结果', '取消生成');
+    }
+  };
+  return (
+    <>
+      <NodeProgressOverlay startedAt={startedAt} label={label} />
+      {id && !data.generationSubmitting && !data.liveCancelled && !cancelling && (
+        <div className="nodrag nowheel absolute inset-x-1 bottom-2 flex flex-wrap items-center justify-center gap-1"
+          onClick={event => event.stopPropagation()}>
+          {confirming ? (
+            <>
+              <span className="w-full text-center text-xs">已提交，可能仍会扣费</span>
+              <UiButton size="sm" onClick={() => setConfirming(false)}>继续等待</UiButton>
+              <UiButton size="sm" variant="muted" onClick={() => void cancel()}>确认取消</UiButton>
+            </>
+          ) : <UiButton size="sm" variant="muted" onClick={() => setConfirming(true)}>取消生成</UiButton>}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -261,7 +302,7 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
           <div className="generation-message flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-danger">
             <AlertTriangle className="h-7 w-7 opacity-90" />
             <span className="text-center text-xs font-medium leading-5 text-danger">
-              {t('node.imageNode.generationFailed')}
+              {data.liveCancelled ? '已取消生成' : data.liveBilling && data.generationJobId ? '未提交' : t('node.imageNode.generationFailed')}
             </span>
             <span className="max-h-[88px] overflow-y-auto break-words text-center text-node-sm text-danger/90">
               {!isDesktop() && generationError === t('managed.error.upstream_failed') ? t('studio.upstreamFailed') : generationError}
@@ -300,6 +341,8 @@ export const ImageNode = memo(({ id, data, selected, type, width, height }: Imag
               {t('node.imageNode.requeryTaskHint')}
             </span>}
           </div>
+        ) : !isDesktop() && isGenerating && data.liveBilling ? (
+          <LiveProgress data={data as ExportImageNodeData} startedAt={generationStartedAt} />
         ) : !isDesktop() && isGenerating ? (
           <NodeProgressOverlay
             startedAt={generationStartedAt}

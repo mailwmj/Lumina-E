@@ -1,4 +1,5 @@
 import type { Edge, Node, XYPosition } from '@xyflow/react';
+import type { LiveImageStatus } from '@/commands/ai';
 import type { View3d } from '@/commands/relay';
 import type { TextReasoningEffort } from '@/features/canvas/models/types';
 
@@ -138,7 +139,11 @@ export interface ImageGenerationRecord {
 export interface ExportImageNodeData extends NodeImageData {
   generationJobId?: string | null;
   generationSubmitting?: boolean;
-  liveBilling?: 'pending' | 'charged' | 'uncharged';
+  liveBilling?: LiveImageStatus['billing'];
+  liveAmountMicros?: string | null;
+  livePhase?: LiveImageStatus['phase'];
+  liveJobId?: string;
+  liveCancelled?: boolean;
   isGenerating?: boolean;
   generationStartedAt?: number | null;
   generationError?: string | null;
