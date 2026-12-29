@@ -1,3 +1,4 @@
+import { NodeTextField } from '../ui/NodeTextField';
 import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { credits } from '@/features/managed/generationCredits';
 import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
@@ -511,8 +512,8 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
             </span>
           )}
         </div>
-        <div
-          className="composer-field nodrag nowheel relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
+        <NodeTextField
+          className="composer-field relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
           ref={promptContainerRef}
           style={{ height: layout.promptHeight - (notice ? 40 : 0) }}
         >
@@ -542,14 +543,13 @@ export const VideoGenNode = memo(({ id, data, selected, width, height }: VideoGe
                 }
               }}
               onScroll={syncPromptHighlightScroll}
-              onMouseDown={(e) => e.stopPropagation()}
               placeholder={t('node.videoGen.promptPlaceholder')}
-              className="ui-scrollbar nodrag nowheel relative z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden border-none bg-transparent px-1 py-0.5 text-sm leading-6 text-transparent caret-text-dark outline-none selection:text-transparent placeholder:text-text-muted/80 focus:border-transparent whitespace-pre-wrap break-words"
+              className="ui-scrollbar relative z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden border-none bg-transparent px-1 py-0.5 text-sm leading-6 text-transparent caret-text-dark outline-none selection:text-transparent placeholder:text-text-muted/80 focus:border-transparent whitespace-pre-wrap break-words"
               style={{ scrollbarGutter: 'stable' }}
             />
           </div>
           <VideoReferencePicker picker={picker} />
-        </div>
+        </NodeTextField>
       </section>
 
       {notice && (waiting

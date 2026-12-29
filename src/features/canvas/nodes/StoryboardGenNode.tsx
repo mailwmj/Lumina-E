@@ -1,3 +1,4 @@
+import { NodeTextField } from '../ui/NodeTextField';
 import { imageSale } from '@/features/managed/generationCredits';
 import { GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
 import { isDesktop, supportsCommand } from '@/platform/runtime';
@@ -1304,7 +1305,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       onClick={() => setSelectedNode(id)}
     >
       {!isDesktop() && incomingImageItems.length > 0 && (
-        <div className="storyboard-references nowheel">
+        <div className="storyboard-references nodrag nowheel">
           {incomingImageItems.map(item => (
             <CanvasNodeImage
               key={item.index}
@@ -1349,7 +1350,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
             <div className="flex h-5 items-center rounded-full border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-0.5">
               <button
                 type="button"
-                className={`${RATIO_CONTROL_MODE_BUTTON_CLASS} ${ratioControlMode === 'overall'
+                className={`nodrag ${RATIO_CONTROL_MODE_BUTTON_CLASS} ${ratioControlMode === 'overall'
                   ? 'border-accent/55 bg-accent/18 text-text-dark'
                   : 'border-transparent bg-transparent text-text-muted hover:bg-[var(--ui-hover)]'
                   }`}
@@ -1363,7 +1364,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
               </button>
               <button
                 type="button"
-                className={`${RATIO_CONTROL_MODE_BUTTON_CLASS} ${ratioControlMode === 'cell'
+                className={`nodrag ${RATIO_CONTROL_MODE_BUTTON_CLASS} ${ratioControlMode === 'cell'
                   ? 'border-accent/55 bg-accent/18 text-text-dark'
                   : 'border-transparent bg-transparent text-text-muted hover:bg-[var(--ui-hover)]'
                   }`}
@@ -1393,7 +1394,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           minHeight: '54px',
         }}
       >
-        <div
+        <NodeTextField
           className="relative overflow-hidden rounded border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
           style={{
             width: `${frameLayout.paramsRowWidth}px`,
@@ -1432,10 +1433,10 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
             onFocus={syncGlobalHighlightScroll}
             placeholder={t('node.storyboardGen.globalPromptPlaceholder') || '整体提示词（可选）：如画风、情节、氛围等描述'}
             wrap="soft"
-            className="ui-scrollbar nodrag nowheel absolute inset-0 z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden bg-transparent px-1.5 py-1 text-left text-[10px] leading-4 text-transparent caret-text-dark selection:text-transparent placeholder:text-text-muted/50 focus:border-accent/50 focus:outline-none"
+            className="ui-scrollbar absolute inset-0 z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden bg-transparent px-1.5 py-1 text-left text-[10px] leading-4 text-transparent caret-text-dark selection:text-transparent placeholder:text-text-muted/50 focus:border-accent/50 focus:outline-none"
             style={{ scrollbarGutter: 'stable' }}
           />
-        </div>
+        </NodeTextField>
       </div>
 
       {/* Frame Grid */}
@@ -1450,7 +1451,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           {nodeData.frames.map((frame, index) => {
             const frameDescription = frameDescriptionDrafts[frame.id] ?? frame.description;
             return (
-              <div
+              <NodeTextField
                 key={frame.id}
                 data-frame-cell
                 className="relative overflow-hidden rounded border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
@@ -1499,7 +1500,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
                     index: String(index + 1).padStart(2, '0'),
                   })}
                   wrap="soft"
-                  className="ui-scrollbar nodrag nowheel relative z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden bg-transparent px-1.5 py-1 text-left text-[10px] leading-4 text-transparent caret-text-dark selection:text-transparent placeholder:text-text-muted/40 focus:border-accent/50 focus:outline-none whitespace-pre-wrap break-words"
+                  className="ui-scrollbar relative z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden bg-transparent px-1.5 py-1 text-left text-[10px] leading-4 text-transparent caret-text-dark selection:text-transparent placeholder:text-text-muted/40 focus:border-accent/50 focus:outline-none whitespace-pre-wrap break-words"
                   style={{ scrollbarGutter: 'stable' }}
                 />
                 {supportsCommand('polish_text') && (
@@ -1512,7 +1513,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
                         void handlePolishFrame(index);
                       }}
                       disabled={polishingFrameIndex === index}
-                      className="absolute right-0.5 top-0.5 z-20 rounded bg-[var(--ui-surface-elevated)] p-0.5 opacity-0 transition-opacity hover:bg-[var(--ui-hover)] hover:opacity-100 focus:opacity-100 group-hover:opacity-100"
+                      className="nodrag absolute right-0.5 top-0.5 z-20 rounded bg-[var(--ui-surface-elevated)] p-0.5 opacity-0 transition-opacity hover:bg-[var(--ui-hover)] hover:opacity-100 focus:opacity-100 group-hover:opacity-100"
                     >
                       {polishingFrameIndex === index ? (
                         <Loader2 className="h-3 w-3 animate-spin text-accent" />
@@ -1522,7 +1523,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
                     </button>
                   </UiTooltip>
                 )}
-              </div>
+              </NodeTextField>
             );
           })}
         </div>
@@ -1530,7 +1531,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
 
       {picker.anchor && (
         <div
-          className="nowheel absolute z-30 w-[120px] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] shadow-[var(--ui-shadow-panel)]"
+          className="nodrag nowheel absolute z-30 w-[120px] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] shadow-[var(--ui-shadow-panel)]"
           style={picker.anchor}
           onMouseDown={(event) => event.stopPropagation()}
           onWheelCapture={(event) => event.stopPropagation()}
@@ -1660,6 +1661,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           <UiButton
             variant="muted"
             size="sm"
+            className="nodrag"
             disabled
           >
             {t('modelParams.noImageModel')}
@@ -1678,7 +1680,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           }}
           variant="primary"
           size="sm"
-          className={`!min-w-0 shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
+          className={`nodrag !min-w-0 shrink-0 ${NODE_CONTROL_PRIMARY_BUTTON_CLASS}`}
           disabled={!hasConfiguredModel || Boolean(referenceConstraintError)}
         >
           <GenerationPrice sale={sale}>

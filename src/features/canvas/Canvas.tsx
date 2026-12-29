@@ -326,6 +326,9 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   const isCanvasMountedRef = useRef(true);
   const duplicateNodesRef = useRef<((sourceNodeIds: string[], options?: DuplicateOptions) => string | null) | null>(null);
   const nodeDragActiveRef = useRef(false);
+  const pendingNodePressRef = useRef<{ x: number; y: number } | null>(null);
+  const nodeDragStartedRef = useRef(false);
+  const newAnnotationRef = useRef<string | null>(null);
   const altDragCopyRef = useRef<{
     sourceNodeIds: string[];
     startPositions: Map<string, { x: number; y: number }>;
@@ -791,6 +794,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       // Keyboard nudges also emit `dragging: false`; only a finished pointer drag snaps to the grid.
       let nextChanges = changes;
       if (hasDragMove) {
+        pendingNodePressRef.current = null;
         nodeDragActiveRef.current = true;
       } else if (hasDragEnd && nodeDragActiveRef.current) {
         nodeDragActiveRef.current = false;
@@ -801,6 +805,16 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       const { nodes: currentNodes, currentViewport: viewport } = useCanvasStore.getState();
       applyNodesChange(snapNodePositionChanges(nextChanges, currentNodes, viewport.zoom, snapToGridEnabled));
 
+      // React Flow hides a newly mounted node until its first measurement.
+      const annotation = newAnnotationRef.current;
+      if (annotation && changes.some((change) => change.type === 'dimensions' && change.id === annotation)) {
+        newAnnotationRef.current = null;
+        requestAnimationFrame(() => {
+          wrapperRef.current
+            ?.querySelector<HTMLTextAreaElement>(`[data-id="${annotation}"].selected textarea`)
+            ?.focus({ preventScroll: true });
+        });
+      }
       const hasResizeMove = changes.some(
         (change) =>
           change.type === 'dimensions' &&
@@ -931,7 +945,9 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   }, [cancelPendingViewportPersist, setInteractionKind]);
 
   const handleCanvasPointerDownCapture = useCallback((event: ReactMouseEvent) => {
+    nodeDragStartedRef.current = false;
     pastePointerRef.current = { x: event.clientX, y: event.clientY };
+    pendingNodePressRef.current = pastePointerRef.current;
     latestZoomFocusPointRef.current = null;
   }, []);
 
@@ -1500,6 +1516,15 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       }
 
       const newNodeId = addNode(type, flowPosition);
+      if (type === CANVAS_NODE_TYPES.textAnnotation) {
+        const state = useCanvasStore.getState();
+        state.onNodesChange(state.nodes.map((node) => ({
+          type: 'select',
+          id: node.id,
+          selected: node.id === newNodeId,
+        })));
+        newAnnotationRef.current = newNodeId;
+      }
       fitFirstNodes();
       if (batchSourceNodeIds && batchSourceNodeIds.length > 0) {
         const state = useCanvasStore.getState();
@@ -1864,6 +1889,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
 
   const handleNodeDragStart = useCallback(
     (event: MouseEvent | TouchEvent, node: CanvasNode) => {
+      nodeDragStartedRef.current = true;
       setInteractionKind('dragging', true);
       if (!event.altKey) {
         altDragCopyRef.current = null;
@@ -2007,11 +2033,28 @@ export function Canvas({ toolbarActions }: CanvasProps) {
   );
 
   const handleNodeDragStop = useCallback(
-    (_event: MouseEvent | TouchEvent, node: CanvasNode) => {
+    (event: MouseEvent | TouchEvent, node: CanvasNode, dragged: CanvasNode[]) => {
       setInteractionKind('dragging', false);
       scheduleCanvasImageFocus();
       const altCopyState = altDragCopyRef.current;
       if (!altCopyState) {
+        // XYDrag uses the threshold-crossing move as its origin. If the browser
+        // coalesced all moves into that one event, it emitted no positions.
+        const press = pendingNodePressRef.current;
+        if (!press) return;
+        const end = getClientPosition(event);
+        if (!end) return;
+        const zoom = reactFlowInstance.getZoom();
+        const dx = (end.x - press.x) / zoom;
+        const dy = (end.y - press.y) / zoom;
+        const changes = dragged.map(({ id, position }) => ({
+          type: 'position' as const,
+          id,
+          position: { x: position.x + dx, y: position.y + dy },
+          dragging: false,
+        }));
+        applyNodesChange(snapToGridEnabled ? snapDragEndPositionsToGrid<CanvasNode>(changes, snapGridSize) : changes);
+        scheduleCanvasPersist(0);
         return;
       }
       altDragCopyRef.current = null;
@@ -2085,6 +2128,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
     },
     [
       applyNodesChange,
+      reactFlowInstance,
       scheduleCanvasImageFocus,
       scheduleCanvasPersist,
       setInteractionKind,
@@ -2260,6 +2304,11 @@ export function Canvas({ toolbarActions }: CanvasProps) {
       ref={wrapperRef}
       className={`relative h-full w-full canvas-mode-${interactionMode} ${isSpacePanActive ? 'canvas-space-pan-active' : ''} ${hasMultiSelectionConnector ? 'canvas-multi-select-active' : ''}`}
       onPointerDownCapture={handleCanvasPointerDownCapture}
+      onClickCapture={event => {
+        // XYDrag only suppresses clicks after a position update, which can be
+        // skipped when the sole move event is the one crossing the threshold.
+        if (nodeDragStartedRef.current && event.detail) event.stopPropagation();
+      }}
       onPointerMoveCapture={(event) => {
         pastePointerRef.current = { x: event.clientX, y: event.clientY };
       }}
@@ -2300,6 +2349,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         snapGrid={snapGrid}
         forceColorMode="light"
         elevateEdgesOnSelect={false}
+        nodeDragThreshold={4}
         paneDragThreshold={1}
         panOnDrag={interactionMode === 'pan'}
         panActivationKeyCode="Space"

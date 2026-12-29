@@ -60,9 +60,11 @@ export function VirtualStoryboardGrid({ count, columns, aspectRatio, gap, dragge
   }, [draggedIndex]);
 
   return (
-    <div ref={rootRef} data-storyboard-scroll className="ui-scrollbar nowheel min-h-0 flex-1 overflow-auto"
+    <div ref={rootRef} data-storyboard-scroll className="ui-scrollbar min-h-0 flex-1 overflow-auto"
       onScroll={event => setScrollTop(event.currentTarget.scrollTop)}
-      onWheelCapture={event => event.stopPropagation()}
+      onWheelCapture={event => {
+        if (!(event.target as Element).closest('.node-text-field')) event.stopPropagation();
+      }}
       onFocusCapture={event => {
         const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-frame-index]');
         if (cell) setFocusedIndex(Number(cell.dataset.frameIndex));

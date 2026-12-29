@@ -1,3 +1,4 @@
+import { NodeTextField } from '../ui/NodeTextField';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
   memo,
@@ -456,8 +457,8 @@ export const TextGenerationNode = memo(({
         <div className="mb-1 text-[10px] font-medium text-text-muted">
           {t('node.textGeneration.localInput')}
         </div>
-        <div
-          className="nodrag nowheel relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
+        <NodeTextField
+          className="relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
           style={{ height: layout.promptHeight }}
         >
           <ImageReferencePromptInput
@@ -479,7 +480,7 @@ export const TextGenerationNode = memo(({
               {t('node.textGeneration.generating')}
             </div>
           )}
-        </div>
+        </NodeTextField>
       </section>
 
       {generatedText && (
@@ -487,8 +488,8 @@ export const TextGenerationNode = memo(({
           <div className="mb-1 text-[10px] font-medium text-text-muted">
             {t('node.textGeneration.generatedResult')}
           </div>
-          <div
-            className="nodrag nowheel relative overflow-hidden rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]/70"
+          <NodeTextField
+            className="relative overflow-hidden rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]/70"
             style={{ height: layout.resultHeight }}
           >
             <button
@@ -513,9 +514,9 @@ export const TextGenerationNode = memo(({
                 event.target.value,
                 (event.nativeEvent as InputEvent).isComposing === true
               )}
-              className="ui-scrollbar nodrag nowheel h-full w-full resize-none overflow-y-auto border-0 bg-transparent px-3 py-2 pr-8 text-sm leading-6 text-text-dark outline-none read-only:cursor-default"
+              className="ui-scrollbar h-full w-full resize-none overflow-y-auto border-0 bg-transparent px-3 py-2 pr-8 text-sm leading-6 text-text-dark outline-none read-only:cursor-default"
             />
-          </div>
+          </NodeTextField>
         </section>
       )}
 

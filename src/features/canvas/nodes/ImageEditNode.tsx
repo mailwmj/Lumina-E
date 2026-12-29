@@ -1,3 +1,4 @@
+import { NodeTextField } from '../ui/NodeTextField';
 import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { imageSale } from '@/features/managed/generationCredits';
 import { CREDIT_BUTTON_CLASS, GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
@@ -478,8 +479,8 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
         <div className="mb-1 text-[10px] font-medium text-text-muted">
           {t('node.imageEdit.promptLabel')}
         </div>
-        <div
-          className="composer-field nodrag nowheel relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
+        <NodeTextField
+          className="composer-field relative overflow-visible rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]"
           style={{ height: layout.promptHeight }}
         >
           <ImageReferencePromptInput
@@ -494,7 +495,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
             onBlur={commitPromptOnBlur}
             onValueChange={handlePromptChange}
           />
-        </div>
+        </NodeTextField>
       </section>
 
       <div className={`composer-actions ${NODE_CONTROL_FOOTER_CLASS} gap-1`}>

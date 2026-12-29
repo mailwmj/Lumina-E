@@ -1,3 +1,4 @@
+import { NodeTextField } from '../ui/NodeTextField';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { Position, useReactFlow, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
@@ -342,17 +343,17 @@ export const Model3DGenNode = memo(({ id, data, selected }: Model3DGenNodeProps)
         <>
           <section className="min-w-0 shrink-0">
             <div className="mb-1 text-[10px] font-medium text-text-muted">{t('model3d.prompt.label')}</div>
-            <div className="nodrag nowheel rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]">
+            <NodeTextField className="rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)]">
               <textarea
                 rows={3} aria-label={t('model3d.prompt.label')} value={promptDraft} placeholder={t('model3d.prompt.placeholder')}
-                onClick={(e) => e.stopPropagation()} onKeyDown={handlePromptKeyDown}
+                onKeyDown={handlePromptKeyDown}
                 onCompositionStart={() => { promptCompRef.current = beginCompositionInput(promptCompRef.current); }}
                 onCompositionEnd={(e) => applyPromptTransition(completeCompositionInput(promptCompRef.current, e.currentTarget.value))}
                 onBlur={(e) => applyPromptTransition(commitCompositionInputOnBlur(promptCompRef.current, e.currentTarget.value))}
                 onChange={(e) => applyPromptTransition(updateCompositionInputDraft(promptCompRef.current, e.target.value, Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing)))}
-                className="nodrag nowheel ui-scrollbar-y block w-full resize-none bg-transparent px-2.5 py-2 text-xs leading-5 text-text-dark outline-none placeholder:text-text-muted/70"
+                className="ui-scrollbar-y block w-full resize-none bg-transparent px-2.5 py-2 text-xs leading-5 text-text-dark outline-none placeholder:text-text-muted/70"
               />
-            </div>
+            </NodeTextField>
           </section>
 
           {styleOptions.length > 0 && (

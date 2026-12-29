@@ -1,3 +1,4 @@
+import { NodeTextField } from '../ui/NodeTextField';
 import { memo, useCallback } from 'react';
 import { type NodeProps } from '@xyflow/react';
 import ReactMarkdown from 'react-markdown';
@@ -61,19 +62,17 @@ export const TextAnnotationNode = memo(({
         maxHeight={MAX_HEIGHT}
       />
 
-      {selected ? (
+      <NodeTextField className="relative h-full w-full">
         <textarea
-          autoFocus
           value={content}
           onChange={(event) => {
             const nextValue = event.target.value;
             updateNodeData(id, { content: nextValue });
           }}
           placeholder={t('node.textAnnotation.placeholder')}
-          className="nodrag nowheel h-full w-full resize-none border-none bg-transparent px-1 py-0.5 text-sm leading-6 text-text-dark outline-none placeholder:text-text-muted/70"
+          className="peer absolute inset-0 h-full w-full pointer-events-none opacity-0 focus:pointer-events-auto focus:opacity-100 resize-none border-none bg-transparent px-1 py-0.5 text-sm leading-6 text-text-dark outline-none placeholder:text-text-muted/70"
         />
-      ) : (
-        <div className="nodrag nowheel h-full w-full overflow-auto px-1 py-0.5 text-sm leading-6 text-text-dark">
+        <div className="peer-focus:hidden h-full w-full overflow-auto px-1 py-0.5 text-sm leading-6 text-text-dark">
           {content.trim().length > 0 ? (
             <div className="markdown-body break-words [&_a]:text-accent [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--ui-border-strong)] [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-[var(--ui-hover)] [&_code]:px-1 [&_code]:py-0.5 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:text-[15px] [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_hr]:border-[var(--ui-border-soft)] [&_li]:my-0.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-0 [&_p+_p]:mt-4 [&_pre]:overflow-auto [&_pre]:rounded-md [&_pre]:bg-[var(--ui-surface-field)] [&_pre]:p-2 [&_table]:w-full [&_table]:border-collapse [&_table]:text-xs [&_td]:border [&_td]:border-[var(--ui-border-soft)] [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-[var(--ui-border-soft)] [&_th]:px-2 [&_th]:py-1 [&_ul]:list-disc [&_ul]:pl-5">
               <ReactMarkdown
@@ -82,6 +81,7 @@ export const TextAnnotationNode = memo(({
                   a: ({ href, children, ...props }) => (
                     <a
                       {...props}
+                      className="nodrag"
                       href={href}
                       target="_blank"
                       rel="noreferrer"
@@ -103,7 +103,7 @@ export const TextAnnotationNode = memo(({
             <div className="pt-1 text-text-muted">{t('node.textAnnotation.empty')}</div>
           )}
         </div>
-      )}
+      </NodeTextField>
     </div>
   );
 });

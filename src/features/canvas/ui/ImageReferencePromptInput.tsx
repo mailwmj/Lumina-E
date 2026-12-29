@@ -12,7 +12,6 @@ import {
   type FocusEvent,
   type FormEvent,
   type KeyboardEvent,
-  type MouseEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -752,10 +751,6 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
     })
     : null;
 
-  const stopPropagation = useCallback((event: MouseEvent<HTMLDivElement>) => {
-    event.stopPropagation();
-  }, []);
-
   return (
     <div className="relative h-full min-h-0">
       <div
@@ -773,8 +768,7 @@ export const ImageReferencePromptInput = forwardRef<ImageReferencePromptInputHan
         onCompositionEnd={handleCompositionEnd}
         onBlur={handleBlur}
         onPaste={handlePaste}
-        onMouseDown={stopPropagation}
-        className={`ui-scrollbar nodrag nowheel h-full min-h-0 w-full overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words rounded-lg border-0 bg-transparent px-3 py-2 text-sm leading-6 text-text-dark outline-none empty:before:text-text-muted before:pointer-events-none before:content-[attr(data-placeholder)] ${disabled ? 'cursor-default opacity-70' : ''} ${className}`}
+        className={`ui-scrollbar h-full min-h-0 w-full overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words rounded-lg border-0 bg-transparent px-3 py-2 text-sm leading-6 text-text-dark outline-none empty:before:text-text-muted before:pointer-events-none before:content-[attr(data-placeholder)] ${disabled ? 'cursor-default opacity-70' : ''} ${className}`}
       />
 
       {pickerGeometry && typeof document !== 'undefined' && createPortal(

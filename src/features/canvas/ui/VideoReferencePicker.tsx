@@ -61,7 +61,7 @@ export function VideoReferencePicker({ picker }: { picker: VideoPicker }) {
   if (!picker.anchor) return null;
   return (
     <div
-      className="nowheel absolute z-30 w-[120px] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] shadow-[var(--ui-shadow-panel)]"
+      className="nodrag nowheel absolute z-30 w-[120px] overflow-hidden rounded-[10px] border border-[var(--ui-border-soft)] bg-[var(--ui-surface-elevated)] shadow-[var(--ui-shadow-panel)]"
       style={picker.anchor}
       onMouseDown={(event) => event.stopPropagation()}
       onMouseDownCapture={(event) => event.stopPropagation()}

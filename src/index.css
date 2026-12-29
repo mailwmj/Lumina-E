@@ -608,6 +608,18 @@ html[data-platform='macos'] .canvas-surface .react-flow__node [contenteditable][
   cursor: grabbing;
 }
 
+.canvas-surface .node-text-field :is(textarea, [contenteditable=true]) {
+  cursor: inherit;
+}
+
+.canvas-surface .node-text-field :is(textarea, [contenteditable=true]):focus {
+  cursor: text;
+}
+
+.canvas-surface .react-flow__node.draggable.dragging {
+  cursor: grabbing;
+}
+
 .canvas-multi-select-active .react-flow__node.selected .react-flow__handle.source {
   opacity: 0;
   pointer-events: none;

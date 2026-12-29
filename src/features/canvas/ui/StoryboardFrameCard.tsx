@@ -6,6 +6,7 @@ import { UiTooltip } from '@/components/ui';
 import type { StoryboardFrameItem, StoryboardExportOptions } from '../domain/canvasNodes';
 import { resolveImageDisplayUrl } from '../application/imageData';
 import { useCanvasStore } from '@/stores/canvasStore';
+import { NodeTextField } from './NodeTextField';
 import { CanvasNodeImage } from './CanvasNodeImage';
 
 interface FrameCardProps {
@@ -57,8 +58,7 @@ export const StoryboardFrameCard = memo(
           event.stopPropagation();
           onSortHover(frame.id);
         }}
-        onMouseDown={(event) => event.stopPropagation()}
-        className={`nodrag relative bg-bg-dark/85 transition-colors ${dragging
+        className={`relative bg-bg-dark/85 transition-colors ${dragging
           ? 'z-10 opacity-55 ring-1 ring-accent/65'
           : asDropTarget
             ? 'z-10 ring-1 ring-emerald-400/70'
@@ -66,7 +66,7 @@ export const StoryboardFrameCard = memo(
           }`}
       >
         <div
-          className={`group/frame relative overflow-hidden bg-surface-dark ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+          className={`group/frame nodrag nowheel relative overflow-hidden bg-surface-dark ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
           style={{ aspectRatio: frameAspectRatioCss }}
           onPointerDown={(event) => {
             if (event.button !== 0) {
@@ -127,19 +127,19 @@ export const StoryboardFrameCard = memo(
           </UiTooltip>
         </div>
 
-        <textarea
-          value={frame.note}
-          onChange={(event) => {
-            const nextValue = event.target.value;
-            updateStoryboardFrame(nodeId, frame.id, {
-              note: nextValue,
-            });
-          }}
-          onMouseDown={(event) => event.stopPropagation()}
-          onWheelCapture={(event) => event.stopPropagation()}
-          placeholder={t('node.storyboardGen.framePlaceholder', { index: String(index + 1).padStart(2, '0') })}
-          className="ui-scrollbar nodrag nowheel block h-10 w-full resize-none overflow-y-auto border-0 border-t border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-2 py-1 text-[10px] text-text-dark outline-none focus:border-accent"
-        />
+        <NodeTextField>
+          <textarea
+            value={frame.note}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              updateStoryboardFrame(nodeId, frame.id, {
+                note: nextValue,
+              });
+            }}
+            placeholder={t('node.storyboardGen.framePlaceholder', { index: String(index + 1).padStart(2, '0') })}
+            className="ui-scrollbar block h-10 w-full resize-none overflow-y-auto border-0 border-t border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-2 py-1 text-[10px] text-text-dark outline-none focus:border-accent"
+          />
+        </NodeTextField>
       </div>
     );
   }

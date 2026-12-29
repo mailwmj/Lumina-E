@@ -1,3 +1,4 @@
+import { NodeTextField } from '../ui/NodeTextField';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
   memo,
@@ -403,7 +404,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
               type="button"
               onClick={() => handleModeChange(mode.value)}
               className={`
-                inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors
+                nodrag inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors
                 ${generationMode === mode.value
                   ? 'bg-accent text-[var(--accent-foreground)]'
                   : 'border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] text-text-muted hover:bg-[var(--ui-hover)] hover:text-text-dark'}
@@ -419,7 +420,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
         <div className="flex items-center gap-2 shrink-0">
           <span className="text-xs text-text-muted">{t('node.videoGen.model')}:</span>
           <select
-            className="flex-1 rounded border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-2 py-1 font-mono text-xs text-text-dark"
+            className="nodrag flex-1 rounded border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-2 py-1 font-mono text-xs text-text-dark"
             value={currentModel}
             onChange={handleModelChange}
           >
@@ -430,7 +431,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
 
         {/* 参考素材预览区 */}
         {(connectedImageNodes.length > 0 || connectedVideoNodes.length > 0 || connectedAudioNodes.length > 0) && (
-          <div className="flex flex-wrap gap-2 shrink-0 rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-2">
+          <div className="nodrag flex flex-wrap gap-2 shrink-0 rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-2">
             {/* 图片预览 */}
             {connectedImageNodes.map((node, idx) => {
               const nodeData = node!.data as { imageUrl?: string; previewImageUrl?: string };
@@ -509,7 +510,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
         {/* 控制选项 */}
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {/* 分辨率 */}
-          <div className="flex items-center gap-1">
+          <div className="nodrag flex items-center gap-1">
             <span className="text-xs text-text-muted">{t('node.videoGen.resolution')}:</span>
             <select
               className="rounded border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-2 py-1 font-mono text-xs text-text-dark"
@@ -523,7 +524,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
           </div>
 
           {/* 时长 */}
-          <div className="flex items-center gap-1">
+          <div className="nodrag flex items-center gap-1">
             <span className="text-xs text-text-muted">{t('node.videoGen.duration')}:</span>
             <select
               className="rounded border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-2 py-1 font-mono text-xs text-text-dark"
@@ -537,7 +538,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
           </div>
 
           {/* 宽高比 */}
-          <div className="flex items-center gap-1">
+          <div className="nodrag flex items-center gap-1">
             <span className="text-xs text-text-muted">{t('node.imageNode.aspectRatio')}:</span>
             <select
               className="rounded border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] px-2 py-1 font-mono text-xs text-text-dark"
@@ -555,7 +556,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
 
           {/* 音频开关 - 仅多模态和编辑模式 */}
           {isModeSupportingAudio(generationMode) && (
-            <label className="flex items-center gap-1 cursor-pointer">
+            <label className="nodrag flex items-center gap-1 cursor-pointer">
               <input
                 type="checkbox"
                 checked={data.hasAudio ?? true}
@@ -567,7 +568,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
           )}
 
           {/* 水印 */}
-          <label className="flex items-center gap-1 cursor-pointer">
+          <label className="nodrag flex items-center gap-1 cursor-pointer">
             <input
               type="checkbox"
               checked={data.watermark ?? false}
@@ -579,7 +580,7 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
         </div>
 
         {/* 提示词输入 */}
-        <div ref={promptInputContainerRef} className="relative min-h-0 flex-1 rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-2">
+        <NodeTextField ref={promptInputContainerRef} className="relative min-h-0 flex-1 rounded-lg border border-[var(--ui-border-soft)] bg-[var(--ui-surface-field)] p-2">
           <div className="relative h-full min-h-0">
             <div
               ref={promptHighlightRef}
@@ -607,9 +608,8 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
                 updateNodeDataCoalesced(id, { prompt: value }, 'sd2-video-prompt');
               }}
               onScroll={syncPromptHighlightScroll}
-              onMouseDown={(e) => e.stopPropagation()}
               placeholder={t('node.videoGen.promptPlaceholder')}
-              className="ui-scrollbar nodrag nowheel relative z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden border-none bg-transparent px-1 py-0.5 text-sm leading-6 text-transparent caret-text-dark outline-none selection:text-transparent placeholder:text-text-muted/80 focus:border-transparent whitespace-pre-wrap break-words"
+              className="ui-scrollbar relative z-10 h-full w-full resize-none overflow-y-auto overflow-x-hidden border-none bg-transparent px-1 py-0.5 text-sm leading-6 text-transparent caret-text-dark outline-none selection:text-transparent placeholder:text-text-muted/80 focus:border-transparent whitespace-pre-wrap break-words"
               style={{ scrollbarGutter: 'stable' }}
             />
           </div>
@@ -655,14 +655,14 @@ export const SD2VideoGenNode = memo(({ id, data, selected, width, height }: SD2V
             </div>,
             document.body
           )}
-        </div>
+        </NodeTextField>
 
         {/* 生成按钮 */}
         <button
           type="button"
           disabled
           className={`
-            shrink-0 w-full rounded py-2 text-xs font-medium transition-colors
+            nodrag shrink-0 w-full rounded py-2 text-xs font-medium transition-colors
             bg-accent/50 text-[var(--accent-foreground)] cursor-not-allowed opacity-50
           `}
         >
