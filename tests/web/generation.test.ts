@@ -256,6 +256,8 @@ it('uploads storyboard grid and blob just once across lost response and polls th
       publicModelId: 'mock-image', prompt: '分镜', resolution: '1K', aspectRatio: '1:1',
       referenceImages: [blob, png], outputScope: { type: 'project', project_id: a.id },
     });
+    // Blob reads use real time; wait for the lost request before advancing its retry timer.
+    await vi.waitFor(() => expect(jobs()).toHaveLength(1), 4000);
     await vi.advanceTimersByTimeAsync(5000);
     const id = await submitting;
     const node = a.canvas().addNode('exportImageNode', { x: 0, y: 0 }, {
