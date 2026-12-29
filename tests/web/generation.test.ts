@@ -751,3 +751,54 @@ it('live preserves an unsubmitted key across a failed save and never purchases a
   expect((await jobs()[1].json()).clientRequestId).toBe(handle.split(':')[2]);
   expect(api.jobCount).toBe(1);
 });
+
+it('live known job missing offers lookup without opening another purchase', async () => {
+  const a = await liveProject();
+  const { resultNodeIds: [node] } = await a.run();
+  const id = a.data(node).generationJobId;
+  api.next('GET /jobs/' + id, { status: 404 });
+  await a.poll(node);
+  expect(a.data(node)).toMatchObject({ generationRecoveryState: 'attention_required', generationJobId: id });
+  expect(a.data(node).generationRetryError).toContain('找不到这次生成记录');
+  await expect(a.run()).rejects.toMatchObject({ code: 'ALREADY_RUNNING' });
+  api.finish(id);
+  a.canvas().updateNodeDataWithoutHistory(node, { generationRecoveryState: 'retry_requested' });
+  await a.poll(node);
+  expect(a.data(node).imageUrl).toMatch(content);
+  expect(jobs()).toHaveLength(1);
+});
+
+it('live undo and redo never resurrect a settled job from an earlier edit', async () => {
+  const a = await liveProject();
+  const { resultNodeIds: [node] } = await a.run();
+  const id = a.data(node).generationJobId;
+  a.canvas().updateNodeData(a.source, { prompt: '喷泉与花园' });
+  api.failImage(id, 'charged_failure', true);
+  await a.poll(node);
+  for (const action of ['undo', 'redo'] as const) {
+    expect(a.canvas()[action]()).toBe(true);
+    expect(a.data(node)).toMatchObject({ isGenerating: false, generationJobId: null, liveBilling: 'charged', liveJobId: id });
+  }
+});
+
+it('live edit enforces the reference limit and sends only a priced tier', async () => {
+  const a = await liveProject();
+  const add = () => {
+    const ref = a.canvas().addNode('uploadNode', { x: 0, y: 0 }, { imageUrl: png });
+    a.canvas().addEdge(ref, a.source);
+    return ref;
+  };
+  add();
+  add();
+  const extra = add();
+  await expect(a.run()).rejects.toMatchObject({ code: 'TOO_MANY_REFERENCE_IMAGES' });
+  a.canvas().deleteNode(extra);
+  a.canvas().updateNodeData(a.source, { size: '1K' });
+  await expect(a.run()).rejects.toMatchObject({ code: 'MODEL_REQUIRED' });
+  a.canvas().updateNodeData(a.source, { size: '4K' });
+  await a.run();
+  expect(jobs()).toHaveLength(1);
+  const input = await jobs()[0].json();
+  expect(input.referenceAssetIds).toHaveLength(2);
+  expect(input.expectedUnitPrice).toBe(3501);
+});

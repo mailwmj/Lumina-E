@@ -554,6 +554,14 @@ export function isExportImageNode<TNode extends CanvasWorkflowNode>(
   return node?.type === CANVAS_NODE_TYPES.exportImage;
 }
 
+export function clearLiveHistoryRequest(node: CanvasNode): CanvasNode {
+  if (!node.data.liveBilling || !node.data.generationJobId) return node;
+  return { ...node, data: {
+    ...node.data, generationJobId: null, isGenerating: false, generationSubmitting: false,
+    liveBilling: undefined, generationError: null, generationErrorRetryable: null,
+  } };
+}
+
 export function isGroupNode<TNode extends CanvasWorkflowNode>(
   node: TNode | null | undefined
 ): node is CanvasNodeWithData<TNode, GroupNodeData, typeof CANVAS_NODE_TYPES.group> {

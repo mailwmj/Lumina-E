@@ -1084,17 +1084,17 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       createdAt: generationStartedAt,
     });
     const resultData = {
-        isGenerating: true,
-        generationStartedAt,
-        generationDurationMs,
-        displayName: EXPORT_RESULT_DISPLAY_NAME.storyboardGenOutput,
-        resultKind: 'storyboardGenOutput',
-        prompt: '',
-        model: selectedModel.id,
-        size: selectedResolution.value as ImageSize,
-        requestAspectRatio: resolvedRequestAspectRatio,
-        generationRecord,
-      } as const;
+      isGenerating: true,
+      generationStartedAt,
+      generationDurationMs,
+      displayName: EXPORT_RESULT_DISPLAY_NAME.storyboardGenOutput,
+      resultKind: 'storyboardGenOutput',
+      prompt: '',
+      model: selectedModel.id,
+      size: selectedResolution.value as ImageSize,
+      requestAspectRatio: resolvedRequestAspectRatio,
+      generationRecord,
+    } as const;
     const newNodeId = remaining?.[0] ?? addNode(CANVAS_NODE_TYPES.exportImage, newNodePosition, resultData);
     if (remaining?.length) {
       updateNodeDataWithoutHistory(newNodeId, { ...resultData, generationError: null, generationErrorRetryable: null });

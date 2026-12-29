@@ -164,8 +164,9 @@ export async function pollExportImageGenerationJob({
       if (managedError && currentData.liveBilling) {
         const reason = managedError.code === 'job_not_found' ? '找不到这次生成记录' : '暂时无法查询图片';
         store.updateNodeDataWithoutHistory(nodeId, {
-          isGenerating: false, generationErrorRetryable: false, liveJobId: jobId,
-          generationError: reason + '，扣费情况未确认。请联系管理员并提供任务号 ' + jobId,
+          generationRecoveryState: 'attention_required',
+          generationRetryError: reason + (currentData.liveBilling === 'charged' ? '，已扣费' : '，扣费情况未确认')
+            + (jobId.startsWith('request:') ? '。请重新查询' : '。请联系管理员并提供任务号 ' + jobId),
         });
         break;
       }

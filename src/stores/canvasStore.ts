@@ -34,6 +34,7 @@ import {
   type NodeToolType,
   type StoryboardExportOptions,
   type StoryboardFrameItem,
+  clearLiveHistoryRequest,
   isStoryboardSplitNode,
 } from '@/features/canvas/domain/canvasNodes';
 import {
@@ -593,6 +594,16 @@ function normalizeHistory(history?: CanvasHistoryState): CanvasHistoryState {
 
 function createSnapshot(nodes: CanvasNode[], edges: CanvasEdge[]): CanvasHistorySnapshot {
   return { nodes, edges };
+}
+
+// Undo canvas edits without rolling back a purchase or its settlement.
+function restoreHistoryNodes(target: CanvasNode[], current: CanvasNode[]) {
+  if (!target.some(n => n.data.liveBilling) && !current.some(n => n.data.liveBilling)) return target;
+  const results = new Map(current.filter(n => n.data.liveBilling).map(n => [n.id, n]));
+  return target.map(node => {
+    const result = results.get(node.id);
+    return result ? { ...node, data: result.data } : clearLiveHistoryRequest(node);
+  });
 }
 
 function collectNodeIdsWithDescendants(nodes: CanvasNode[], seedIds: string[]): Set<string> {
@@ -2362,7 +2373,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const nextPast = state.history.past.slice(0, -1);
 
     set({
-      nodes: target.nodes,
+      nodes: restoreHistoryNodes(target.nodes, state.nodes),
       edges: target.edges,
       selectedNodeId: resolveSelectedNodeId(state.selectedNodeId, target.nodes),
       activeToolDialog: resolveActiveToolDialog(state.activeToolDialog, target.nodes),
@@ -2387,7 +2398,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const nextFuture = state.history.future.slice(0, -1);
 
     set({
-      nodes: target.nodes,
+      nodes: restoreHistoryNodes(target.nodes, state.nodes),
       edges: target.edges,
       selectedNodeId: resolveSelectedNodeId(state.selectedNodeId, target.nodes),
       activeToolDialog: resolveActiveToolDialog(state.activeToolDialog, target.nodes),

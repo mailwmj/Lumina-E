@@ -1,6 +1,6 @@
 import type { Viewport } from '@xyflow/react';
 import type { ProjectRecord, ProjectSummaryRecord } from '@/commands/projectState';
-import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
+import { CANVAS_NODE_TYPES, clearLiveHistoryRequest } from '@/features/canvas/domain/canvasNodes';
 import { selectProjectThumbnail } from '@/features/project/application/projectThumbnail';
 import { logger } from '@/lib/logger';
 import { isDesktop } from '@/platform/runtime';
@@ -106,14 +106,8 @@ function mapHistoryImageReferences(
 
 export function sanitizeProjectNodesForPersistence(nodes: CanvasNode[], history = false): CanvasNode[] {
   return nodes.map((node) => {
-    if (history && node.data.liveBilling && node.data.generationJobId) {
-      return { ...node, data: {
-        ...node.data, generationJobId: null, isGenerating: false, generationSubmitting: false,
-        liveBilling: undefined, generationError: null, generationErrorRetryable: null,
-      } };
-    }
     if (node.type !== CANVAS_NODE_TYPES.textGeneration) {
-      return node;
+      return history ? clearLiveHistoryRequest(node) : node;
     }
     const data = { ...node.data } as Record<string, unknown>;
     delete data.isGenerating;
