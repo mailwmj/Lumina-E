@@ -7,7 +7,17 @@ export type ImageJobOutputScope =
   | { type: 'project'; project_id: string }
   | { type: 'batch_crop'; batch_id: string };
 
+export interface LiveImageSubmission {
+  nodeId: string;
+  sourceId: string;
+  canvasVersion: number;
+  navigation: number;
+  clientRequestId: string;
+  expectedUnitPrice: number;
+}
+
 export interface ImageJobInput {
+  live?: LiveImageSubmission;
   public_model_id: string;
   prompt: string;
   aspect_ratio: string;
@@ -27,7 +37,15 @@ export interface PublicJobRecovery {
   last_error: ManagedError | null;
 }
 
+export interface LiveImageStatus {
+  phase: 'queued' | 'generating' | 'reconciling' | 'fetching' | null;
+  billing: 'pending' | 'charged' | 'uncharged';
+  amountMicros: string | null;
+  output: { width: number; height: number } | null;
+}
+
 export interface PublicJob {
+  live?: LiveImageStatus;
   job_id: string;
   status: PublicJobStatus;
   local_path: string | null;
@@ -44,6 +62,7 @@ export interface GenerateTextRequest {
 
 function buildSanitizedImageJobInput(input: ImageJobInput): ImageJobInput {
   return {
+    ...(input.live && { live: input.live }),
     public_model_id: input.public_model_id,
     prompt: input.prompt,
     aspect_ratio: input.aspect_ratio,

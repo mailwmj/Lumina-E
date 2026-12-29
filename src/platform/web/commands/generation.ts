@@ -16,10 +16,30 @@ const jobSchema = z.object({
   error: z.object({ code: z.enum(['upstream_failed', 'source_not_found']), retryable: z.boolean() }).nullable(),
   output: z.object({ assetId: z.uuid() }).nullable(),
 });
-type Job = z.infer<typeof jobSchema>;
+const liveJobSchema = jobSchema.extend({
+  kind: z.literal('image'),
+  phase: z.enum(['queued', 'generating', 'reconciling', 'fetching']).nullable(),
+  billing: z.enum(['pending', 'charged', 'uncharged']),
+  amountMicros: z.string().regex(/^(0|[1-9]\d*)$/).nullable(),
+  error: z.object({
+    code: z.enum(['source_not_found', 'model_unavailable', 'input_unavailable', 'upstream_rejected',
+      'unknown_timeout', 'charged_failure', 'result_unavailable']),
+    retryable: z.boolean(),
+  }).nullable(),
+  output: z.object({ assetId: z.uuid(), width: z.int().positive(), height: z.int().positive() }).nullable(),
+}).refine(job =>
+  (job.status === 'running') === !!job.phase && (job.status === 'succeeded') === !!job.output
+  && (job.status === 'failed') === !!job.error && (!job.error?.retryable || job.billing === 'uncharged')
+  && (job.billing === 'pending' ? job.amountMicros === null
+    : job.amountMicros !== null && (job.billing === 'uncharged') === (job.amountMicros === '0'))
+);
+type Job = z.infer<typeof jobSchema> | z.infer<typeof liveJobSchema>;
 
 async function readJob(path: '/jobs' | `/jobs/${string}`, options?: RequestInit) {
-  const result = jobSchema.safeParse(await canvasRequest(path, options));
+  const raw = await canvasRequest<{ billing?: string }>(path, options);
+  const { useManagedCatalogStore } = await import('@/features/managed/managedCatalogStore');
+  const live = raw?.billing !== undefined || useManagedCatalogStore.getState().mode === 'live';
+  const result = (live ? liveJobSchema : jobSchema).safeParse(raw);
   if (!result.success || (result.data.status === 'succeeded' && !result.data.output)) {
     throw new CanvasError('upstream_error', true, 'response');
   }
@@ -44,7 +64,8 @@ function transient(error: unknown): boolean {
 // Serialize once, after all uploads. A rejection of a replay cannot settle the first POST.
 async function submit(request: object): Promise<Job | null> {
   const body = JSON.stringify(request);
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const live = 'expectedUnitPrice' in request;
+  for (let attempt = 0; attempt < (live ? 1 : 3); attempt++) {
     if (attempt) {
       await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
       if (webSession.getState().status !== 'ready') return null;
@@ -54,6 +75,7 @@ async function submit(request: object): Promise<Job | null> {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
       });
     } catch (error) {
+      if (live && error instanceof CanvasError && error.apiCode === 'idempotency_conflict') return null;
       if (!transient(error)) {
         if (attempt && error instanceof CanvasError) return null;
         throw error;
@@ -65,14 +87,22 @@ async function submit(request: object): Promise<Job | null> {
 
 async function submitImage(input: ImageJobInput) {
   if (input.output_scope.type !== 'project' || Object.keys(input.extra_params ?? {}).length) invalidInput();
+  const { useManagedCatalogStore } = await import('@/features/managed/managedCatalogStore');
+  if ((useManagedCatalogStore.getState().mode === 'live') !== Boolean(input.live)) invalidInput();
   const projectId = input.output_scope.project_id;
   await waitForProject(projectId);
-  const clientRequestId = uuid();
+  const clientRequestId = input.live?.clientRequestId ?? uuid();
+  const referenceAssetIds = await assetIds(projectId, input.reference_images, 'image');
+  if (input.live) {
+    const { assertSubmissionCurrent } = await import('@/features/canvas/application/liveImageSubmission');
+    assertSubmissionCurrent(projectId, input.live);
+  }
   const job = await submit({
     projectId, clientRequestId, kind: 'image', modelId: input.public_model_id, prompt: input.prompt,
     aspectRatio: input.aspect_ratio, resolution: input.resolution,
     transparentBackground: input.transparent_background ?? false,
-    referenceAssetIds: await assetIds(projectId, input.reference_images, 'image'),
+    referenceAssetIds,
+    ...(input.live && { expectedUnitPrice: input.live.expectedUnitPrice }),
   });
   // The image gateway persists one opaque string. Keep a distinct lookup handle
   // until we learn the server UUID. Never send this handle to an ID endpoint.
@@ -163,6 +193,9 @@ const getImage: Handler = async args => {
     } satisfies PublicJob;
   }
   return {
+    ...('billing' in job && { live: {
+      phase: job.phase, billing: job.billing, amountMicros: job.amountMicros, output: job.output,
+    } }),
     job_id: job.id, status: job.status, error: job.error, recovery: null,
     local_path: job.output ? assetUrl(job.output.assetId) : null,
   } satisfies PublicJob;

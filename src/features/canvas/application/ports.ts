@@ -2,6 +2,7 @@ import type { XYPosition } from '@xyflow/react';
 
 import type {
   ImageJobOutputScope,
+  LiveImageSubmission,
   PublicJob,
 } from '@/commands/ai';
 
@@ -43,6 +44,7 @@ export interface GraphImageResolver {
 }
 
 export interface GenerateImagePayload {
+  live?: LiveImageSubmission[];
   publicModelId: string;
   prompt: string;
   aspectRatio: string;

@@ -1,3 +1,4 @@
+import type { LiveImageStatus } from '@/commands/ai';
 import { isDesktop } from '@/platform/runtime';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { DEFAULT_ASPECT_RATIO } from '../domain/canvasNodes';
@@ -6,7 +7,7 @@ import { DEFAULT_ASPECT_RATIO } from '../domain/canvasNodes';
 export function completeImageGenerationResult(nodeId: string, image: {
   imageUrl: string; previewImageUrl: string | null; referenceImageUrl: string | null; aspectRatio?: string;
   generatedImageHasAlpha?: boolean;
-}): void {
+}, live?: LiveImageStatus): void {
   if (!isDesktop() && !image.previewImageUrl) {
     image = { ...image, previewImageUrl: image.imageUrl, referenceImageUrl: image.imageUrl };
   }
@@ -15,7 +16,9 @@ export function completeImageGenerationResult(nodeId: string, image: {
     imagePreviewBlockedFor: image.previewImageUrl === null ? image.imageUrl : null,
     isGenerating: false, generationStartedAt: null, generationJobId: null,
     generationProviderId: null, generationProviderName: null, generationModelName: null,
-    generationClientSessionId: null, generationStoryboardMetadata: undefined,
+    generationClientSessionId: null,
+    ...(live ? { isSizeManuallyAdjusted: false, liveBilling: live.billing, liveAmountMicros: live.amountMicros }
+      : { generationStoryboardMetadata: undefined }),
     generationError: null, generationErrorCode: null, generationErrorRetryable: null,
     generationErrorDetails: null, generationDebugContext: undefined,
     generationRecoveryState: null, generationRetryCount: 0, generationNextRetryAt: null,

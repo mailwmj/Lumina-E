@@ -548,6 +548,8 @@ function normalizeNodes(rawNodes: CanvasNode[]): CanvasNode[] {
         mergedData.aspectRatio = DEFAULT_ASPECT_RATIO;
       }
 
+      // A restored page only queries saved keys, even if submission was in progress.
+      if (mergedData.generationSubmitting) delete mergedData.generationSubmitting;
       // Keep generation state only when there is a recoverable job id.
       if ('isGenerating' in mergedData && mergedData.isGenerating) {
         const hasJob = [mergedData.generationJobId, mergedData.relayJobId].some(id => typeof id === 'string' && id.trim());

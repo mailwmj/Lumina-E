@@ -19,6 +19,7 @@ import {
 import {
   CANVAS_IMAGE_PREVIEW_MAX_DIMENSION,
   createNodeImagePreview,
+  reduceAspectRatio,
 } from './imageData';
 
 interface GenerationStoryboardMetadata {
@@ -193,7 +194,7 @@ export async function pollExportImageGenerationJob({
         && Array.isArray(storyboardMetadataRaw.frameNotes)
       );
       let imageWithMetadata = localImagePath;
-      if (hasStoryboardMetadata && storyboardMetadataRaw && supportsCommand('embed_storyboard_image_metadata')) {
+      if (!status.live && hasStoryboardMetadata && storyboardMetadataRaw && supportsCommand('embed_storyboard_image_metadata')) {
         imageWithMetadata = await embedStoryboardImageMetadata(localImagePath, {
           gridRows: Math.max(1, Math.round(storyboardMetadataRaw.gridRows)),
           gridCols: Math.max(1, Math.round(storyboardMetadataRaw.gridCols)),
@@ -232,8 +233,10 @@ export async function pollExportImageGenerationJob({
         previewImageUrl: preview?.previewImageUrl ?? null,
         referenceImageUrl: preview?.referenceImageUrl ?? null,
         generatedImageHasAlpha: preview?.sourceHasAlpha,
-        aspectRatio: typeof currentData.aspectRatio === 'string' ? currentData.aspectRatio : undefined,
-      });
+        aspectRatio: status.live?.output
+          ? reduceAspectRatio(status.live.output.width, status.live.output.height)
+          : typeof currentData.aspectRatio === 'string' ? currentData.aspectRatio : undefined,
+      }, status.live);
       break;
     }
 

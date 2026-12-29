@@ -41,7 +41,7 @@ export function assetInfo(source: string) {
 export function readAsset(source: string) {
   const id = requireAssetId(source);
   const part = source.endsWith('/preview') ? 'preview' : 'content';
-  return canvasRequest(`/assets/${id}/${part}`, { responseType: 'blob' });
+  return canvasRequest(`/assets/${id}/${part}`, { responseType: 'blob', timeoutMs: part === 'content' ? 120_000 : undefined });
 }
 
 export function sourceBlob(source: string) {

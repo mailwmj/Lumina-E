@@ -25,6 +25,7 @@ import {
 } from '@/commands/projectState';
 
 let openProjectRequestSeq = 0;
+export const projectNavigationVersion = () => openProjectRequestSeq;
 const UPSERT_DEBOUNCE_MS = 260;
 const VIEWPORT_UPSERT_DEBOUNCE_MS = 280;
 const VIEWPORT_EPSILON = 0.001;
@@ -41,6 +42,14 @@ const viewportUpsertsInFlight = new Set<string>();
 const deletingProjectIds = new Set<string>();
 const projectDeletesInFlight = new Set<string>();
 const activePersistencePromises = new Set<Promise<void>>();
+// The queue may coalesce edits. Only a successful full write acknowledges its node snapshot.
+const savedNodes = new WeakSet<CanvasNode[]>();
+
+export function confirmedProjectNodes() {
+  const project = useProjectStore.getState().currentProject;
+  return project && savedNodes.has(project.nodes) ? project.nodes : [];
+}
+
 let persistenceFailureCount = 0;
 let pendingCloseFlushes = 0;
 const CLOSE_PERSIST_TIMEOUT_MS = 5000;
@@ -190,6 +199,7 @@ function flushProjectUpsert(projectId: string, options?: FlushProjectUpsertOptio
     try {
       if (!deletingProjectIds.has(projectId)) {
         await upsertProjectRecord(toProjectRecord(project));
+        if (!isDesktop()) savedNodes.add(project.nodes);
         if (useProjectStore.getState().persistError?.projectId === projectId) {
           useProjectStore.setState({ persistError: null });
         }

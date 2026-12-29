@@ -1,3 +1,4 @@
+import { currentCanvas, ownsSubmission, saveLiveRequests } from './liveImageSubmission';
 import { buildGenerationRecord } from './generationRecordSnapshot';
 import {
   AUTO_REQUEST_ASPECT_RATIO,
@@ -217,6 +218,7 @@ export async function runImageGenerationNode(
       );
     }
 
+    const { currentProjectId, canvasVersion } = useProjectStore.getState();
     const settings = useSettingsStore.getState();
     const configuredModel = resolveConfiguredImageModel({
       lastImageModelSelection: settings.lastImageModelSelection,
@@ -389,14 +391,21 @@ export async function runImageGenerationNode(
     };
 
     const projectState = useProjectStore.getState();
-    const projectId = projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
+    const live = Boolean(configuredModel.quoteVersion);
+    const projectId = live ? currentProjectId! : projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
+    if (live && !currentCanvas(projectId, canvasVersion)) return { sourceNodeId, resultNodeIds: [], submissions };
     try {
       if (options.reserveResultNodes) {
         ensureResultNodes();
         await options.reserveResultNodes(resultNodes.map(result => result.nodeId));
         assertAuthorized(options.assertCurrent);
       }
+      if (live) ensureResultNodes();
+      const liveInputs = live ? await saveLiveRequests(projectId, canvasVersion, sourceNodeId,
+        resultNodes.map(output => output.nodeId),
+        configuredModel.imagePrices![referenceImages.length ? 'edit' : 'generate'][selectedResolution]) : undefined;
       await canvasAiGateway.submitGenerateImageJobs({
+        live: liveInputs,
         publicModelId: configuredModel.id,
         prompt,
         resolution: selectedResolution,
@@ -408,6 +417,7 @@ export async function runImageGenerationNode(
         extraParams: Object.keys(effectiveExtraParams).length > 0 ? effectiveExtraParams : undefined,
       }, outputCount, (submission, submissionIndex) => {
         if (options.reserveResultNodes && projectId !== useProjectStore.getState().currentProjectId) return;
+        if (liveInputs && !ownsSubmission(projectId, liveInputs[submissionIndex])) return;
         const resultNode = resultNodes[submissionIndex];
         if (!resultNode) {
           return;
@@ -415,6 +425,7 @@ export async function runImageGenerationNode(
         const { nodeId, outputIndex } = resultNode;
         if (submission.status === 'fulfilled') {
           useCanvasStore.getState().updateNodeData(nodeId, {
+            ...(live && { generationSubmitting: false }),
             generationJobId: submission.jobId,
             generationSourceType: 'imageEdit',
             generationProviderId: null,
@@ -440,6 +451,7 @@ export async function runImageGenerationNode(
         ));
       }, prepareProviderSubmission);
     } catch (error) {
+      if (live && !currentCanvas(projectId, canvasVersion)) return { sourceNodeId, resultNodeIds: [], submissions };
       if (options.reserveResultNodes && projectId !== useProjectStore.getState().currentProjectId) throw error;
       if (error instanceof ImageGenerationAuthorizationError) {
         if (options.reserveResultNodes) markPendingSubmissionsFailed(error);
@@ -498,6 +510,11 @@ function markFailedSubmission(
   debugContext: GenerationDebugContext,
   fallbackErrorMessage = 'Image generation failed.'
 ): ImageGenerationSubmissionResult {
+  const store = useCanvasStore.getState();
+  const output = store.nodes.find(n => n.id === nodeId);
+  if (output && 'generationSubmitting' in output.data && output.data.generationSubmitting) {
+    store.updateNodeDataWithoutHistory(nodeId, { generationSubmitting: false, liveBilling: 'uncharged' });
+  }
   const failure = markImageOutputNodeFailed({
     nodeId,
     generationError: error,

@@ -31,6 +31,7 @@ import {
 } from '@/features/canvas/domain/canvasNodes';
 import { EXPORT_RESULT_DISPLAY_NAME } from '@/features/canvas/domain/nodeDisplay';
 import { useCanvasStore } from '@/stores/canvasStore';
+import { currentCanvas, ownsSubmission, saveLiveRequests } from '../application/liveImageSubmission';
 import { useProjectStore } from '@/stores/projectStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useManagedCatalogStore } from '@/features/managed/managedCatalogStore';
@@ -1001,6 +1002,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
 
     const safeRows = Math.max(1, nodeData.gridRows);
     const safeCols = Math.max(1, nodeData.gridCols);
+    const { currentProjectId, canvasVersion } = useProjectStore.getState();
     const resolvedRequestAspectRatio = await resolveEffectiveRequestAspectRatio();
 
     if (previewGridOnly) {
@@ -1058,6 +1060,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     const generationStartedAt = Date.now();
     const runtimeDiagnostics = await getRuntimeDiagnostics();
 
+    if (live && !currentCanvas(currentProjectId!, canvasVersion)) return;
     // Create new image node with generating state immediately
     // Use auto-positioning to avoid collisions with existing nodes
     const newNodePosition = findNodePosition(
@@ -1123,7 +1126,16 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
 
       const projectState = useProjectStore.getState();
       const projectId = projectState.getCurrentProject()?.id ?? projectState.currentProjectId ?? '';
+      const metadata = { gridRows: safeRows, gridCols: safeCols, frameNotes: metadataFrameNotes };
+      if (live) {
+        updateNodeDataWithoutHistory(newNodeId, {
+          generationSourceType: 'storyboardGen', generationStoryboardMetadata: metadata,
+        });
+      }
+      const liveInputs = live ? await saveLiveRequests(projectId, canvasVersion, id, [newNodeId],
+        selectedModel.imagePrices!.edit[selectedResolution.value]) : undefined;
       const jobId = await canvasAiGateway.submitGenerateImageJob({
+        live: liveInputs,
         publicModelId: selectedModel.id,
         prompt,
         resolution: selectedResolution.value,
@@ -1149,7 +1161,9 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         osBuild: runtimeDiagnostics.osBuild,
         userAgent: runtimeDiagnostics.userAgent,
       };
+      if (liveInputs && !ownsSubmission(projectId, liveInputs[0])) return;
       updateNodeData(newNodeId, {
+        ...(live && { generationSubmitting: false }),
         generationJobId: jobId,
         generationSourceType: 'storyboardGen',
         generationProviderId: null,
@@ -1157,13 +1171,10 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         generationModelName: selectedModel.displayName,
         generationClientSessionId: CURRENT_RUNTIME_SESSION_ID,
         generationDebugContext,
-        generationStoryboardMetadata: {
-          gridRows: safeRows,
-          gridCols: safeCols,
-          frameNotes: metadataFrameNotes,
-        },
+        generationStoryboardMetadata: metadata,
       });
     } catch (generationError) {
+      if (live && !currentCanvas(currentProjectId!, canvasVersion)) return;
       const managedError = extractManagedError(generationError);
       const resolvedError = managedError
         ? { message: getManagedErrorMessage(t, managedError), details: managedError.code }
@@ -1201,7 +1212,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         generationProviderName: null,
         generationModelName: null,
         generationClientSessionId: null,
-        generationStoryboardMetadata: undefined,
+        ...(live ? { generationSubmitting: false, liveBilling: 'uncharged' as const } : { generationStoryboardMetadata: undefined }),
         generationError: resolvedError.message,
         generationErrorCode: managedError?.code ?? null,
         generationErrorRetryable: managedError ? managedError.retryable : null,
@@ -1210,6 +1221,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       });
     }
   }, [
+    live, updateNodeDataWithoutHistory, selectedModel.imagePrices, selectedModel.supportsTransparentBackground,
     nodeData,
     incomingImages,
     effectiveExtraParams,

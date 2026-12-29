@@ -27,6 +27,7 @@ const jobSchema = z.discriminatedUnion('kind', [
   z.strictObject({ ...base, kind: z.literal('video'), mode: z.enum(['text', 'reference', 'frames']),
     seconds: z.int().positive(), imageAssetIds: ids, videoAssetIds: ids, audioAssetIds: ids }),
 ]);
+const liveRequest = jobSchema.options[0].extend({ expectedUnitPrice: z.int().positive() });
 const models = [
   { public_model_id: 'mock-image', capability: 'image', display_name: '模拟图片模型', sort_order: 1,
     supports_edit: true, max_reference_images: 4, options: {
@@ -49,9 +50,10 @@ interface Asset {
 }
 interface Job {
   rendered?: Promise<void>;
-  input: z.infer<typeof jobSchema>;
+  input: z.infer<typeof jobSchema> | z.infer<typeof liveRequest>;
   due: number;
   result: { id: string; clientRequestId: string; kind: 'image' | 'video'; status: string;
+    phase?: string | null; billing?: string; amountMicros?: string | null;
     error: { code: string; retryable: boolean } | null;
     output: { assetId: string; mime: string; width: number | null; height: number | null } | null };
 }
@@ -125,6 +127,7 @@ function content(asset: Asset, headers: Headers) {
 
 export class FakeCanvas {
   live = false;
+  outputRatio?: string;
   liveModels = ['studio-art', 'studio-basic'].map((id, index) => ({
     public_model_id: id, capability: 'image' as const, display_name: index ? '标准绘图' : '创意绘图',
     quote_version: 'v1', sort_order: 2 - index, supports_edit: !index, max_reference_images: index ? 0 : 2,
@@ -261,7 +264,7 @@ export class FakeCanvas {
     if (path === '/models') return Response.json(this.catalog);
     if (resource === 'jobs') {
       if (method === 'POST' && !id) {
-        const parsed = jobSchema.safeParse(await req.json());
+        const parsed = (this.live ? liveRequest : jobSchema).safeParse(await req.json());
         return parsed.success ? this.submit(parsed.data) : fail(422);
       }
       if (id === 'by-request') {
@@ -368,7 +371,17 @@ export class FakeCanvas {
     const prior = [...jobs.values()].find(j => j.input.clientRequestId === clientRequestId);
     if (prior) return isDeepStrictEqual(input, prior.input) ? this.jobResponse(prior) : fail(409, 'idempotency_conflict');
     if (!projects.has(projectId)) return fail(404);
-    const model = models.find(m => m.public_model_id === modelId && m.capability === kind);
+    if (this.live && input.kind === 'image' && 'expectedUnitPrice' in input) {
+      const selected = this.liveModels.find(m => m.public_model_id === modelId);
+      const price = selected?.options.image_prices[input.referenceAssetIds.length ? 'edit' : 'generate'][resolution];
+      if (price !== input.expectedUnitPrice) return Response.json({
+        code: price ? 'quote_changed' : 'model_unavailable',
+        message: price ? '价格已更新，请再次点击生成' : '所选模型或规格已停用，请重新选择',
+        catalog: this.catalog,
+      }, { status: 409 });
+      if (input.transparentBackground && !selected?.options.supports_transparent_background) return fail(422);
+    }
+    const model = (this.live ? this.liveModels : models).find(m => m.public_model_id === modelId && m.capability === kind);
     if (!model || !prompt.trim() || !model.options.aspect_ratios.includes(aspectRatio) || !model.options.resolutions.includes(resolution)) return fail(422);
     if (input.kind === 'video' && model.capability === 'video') {
       const { mode, imageAssetIds: images, videoAssetIds: videos, audioAssetIds: audio } = input;
@@ -391,7 +404,8 @@ export class FakeCanvas {
       }
     }
     const id = crypto.randomUUID();
-    const result = { id, clientRequestId, kind, status: 'running', output: null, error: null };
+    const result = { id, clientRequestId, kind, status: 'running', output: null, error: null,
+      ...(this.live ? { phase: 'generating', billing: 'pending', amountMicros: null } : {}) };
     jobs.set(id, { input, result, due: Date.now() + (prompt.includes('[mock:slow]') ? 10000 : 1500) });
     return Response.json(result, { status: 202 });
   }
@@ -399,13 +413,18 @@ export class FakeCanvas {
   finish(id: string) {
     const { input, result } = this.data.jobs.get(id)!;
     if (result.status !== 'running') return;
+    if ('expectedUnitPrice' in input) {
+      result.phase = null;
+      result.billing = 'charged';
+      result.amountMicros = String(input.expectedUnitPrice * 100);
+    }
     if (input.prompt.includes('[mock:fail]')) {
       result.status = 'failed';
       result.error = { code: 'upstream_failed', retryable: true };
       return;
     }
     const video = input.kind === 'video';
-    const bytes = video ? readFileSync(new URL('mock.mp4', import.meta.url)) : generatedPng(input);
+    const bytes = video ? readFileSync(new URL('mock.mp4', import.meta.url)) : generatedPng({ ...input, aspectRatio: this.outputRatio ?? input.aspectRatio });
     const asset = this.addAsset(input.projectId, bytes, result.kind, video ? 'video/mp4' : 'image/png');
     result.output = { assetId: asset.id, mime: asset.mime, width: asset.width, height: asset.height };
     result.status = 'succeeded';

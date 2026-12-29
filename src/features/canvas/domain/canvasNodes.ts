@@ -136,6 +136,9 @@ export interface ImageGenerationRecord {
 }
 
 export interface ExportImageNodeData extends NodeImageData {
+  generationJobId?: string | null;
+  generationSubmitting?: boolean;
+  liveBilling?: 'pending' | 'charged' | 'uncharged';
   isGenerating?: boolean;
   generationStartedAt?: number | null;
   generationError?: string | null;

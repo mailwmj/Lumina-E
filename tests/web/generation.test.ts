@@ -524,3 +524,73 @@ it('live never buys a fallback when a selected tier, price or aspect ratio disap
   }
   expect(jobs()).toHaveLength(0);
 });
+
+async function liveProject(count: 1 | 4 = 1) {
+  api.live = true;
+  const a = await project();
+  const { registerCanvasPersistFlush } = await import('@/features/canvas/application/canvasPersistFlush');
+  cleanups.push(registerCanvasPersistFlush(() => {
+    const { nodes, edges, history } = a.canvas();
+    a.state().saveCurrentProject(nodes, edges, undefined, history);
+  }));
+  const source = a.canvas().addNode('imageNode', { x: 0, y: 0 }, {
+    model: 'studio-art', prompt: '喷泉', size: '4K', requestAspectRatio: '1:1', outputCount: count, transparentBackground: true,
+  });
+  const { runImageGenerationNode } = await import('@/features/canvas/application/imageGenerationRun');
+  const run = () => runImageGenerationNode(source, { reuseFailedResults: true });
+  return { ...a, source, run };
+}
+
+it('saves all four live keys in the confirmed project before charging and sends the displayed unit price', async () => {
+  const a = await liveProject(4);
+  const gate = api.hold('PUT /projects/' + a.id);
+  const running = a.run();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(jobs()).toHaveLength(0);
+  await gate.started;
+  const snapshot = await api.requests.filter(r => r.method === 'PUT').at(-1)!.json();
+  const handles = JSON.parse(snapshot.nodesJson).filter(n => n.type === 'exportImageNode').map(n => n.data.generationJobId);
+  expect(new Set(handles).size).toBe(4);
+  gate.release();
+  const result = await running;
+  expect(api.jobCount).toBe(4);
+  const inputs = await Promise.all(jobs().map(r => r.json()));
+  expect(inputs.map(i => 'request:' + a.id + ':' + i.clientRequestId).sort()).toEqual(handles.sort());
+  inputs.forEach(input => expect(input).toMatchObject({ expectedUnitPrice: 3000, transparentBackground: true, resolution: '4K' }));
+  result.resultNodeIds.forEach(id => expect(a.data(id).generationJobId).toMatch(/^[a-f0-9-]{36}$/));
+});
+
+it.each(['conflict', 'offline', 'switch', 'removed', 'actor'])('live cannot submit after %s during project save', async fault => {
+  const a = await liveProject();
+  const gate = api.hold('PUT /projects/' + a.id, { status: fault === 'conflict' ? 409 : undefined, disconnect: fault === 'offline' });
+  const running = a.run();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(jobs()).toHaveLength(0);
+  await gate.started;
+  const leaving = fault === 'switch' ? a.state().closeProject() : undefined;
+  if (fault === 'removed') a.canvas().deleteNode(a.source);
+  if (fault === 'actor') {
+    api.session.user.id = 'bob';
+    await a.restoreSession();
+  }
+  gate.release();
+  await running;
+  await leaving;
+  expect(jobs()).toHaveLength(0);
+});
+
+it('live result uses the delivered original and dimensions even when preview fails', async () => {
+  const a = await liveProject();
+  api.outputRatio = '2:1';
+  const { resultNodeIds: [node] } = await a.run();
+  const id = a.data(node).generationJobId;
+  a.canvas().updateNodeData(node, { isSizeManuallyAdjusted: true });
+  api.finish(id);
+  api.next('GET /assets/*', { status: 503 });
+  await a.poll(node);
+  const { output } = await (await api.fetch('/api/canvas/jobs/' + id, { headers: { 'X-Canvas-Actor': api.actor } })).json();
+  expect(a.data(node)).toMatchObject({ imageUrl: '/api/canvas/assets/' + output.assetId + '/content',
+    aspectRatio: '2:1', isSizeManuallyAdjusted: false, liveBilling: 'charged' });
+  const { width, height } = a.canvas().nodes.find(n => n.id === node)!;
+  expect(width! / height!).toBeCloseTo(2, 1);
+});

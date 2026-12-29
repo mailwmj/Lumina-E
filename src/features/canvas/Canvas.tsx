@@ -652,7 +652,7 @@ export function Canvas({ toolbarActions }: CanvasProps) {
         return false;
       }
       const data = node.data as Record<string, unknown>;
-      if (!isDesktop() && data.generationRecoveryState === 'attention_required') return false;
+      if (!isDesktop() && (data.generationSubmitting || data.generationRecoveryState === 'attention_required')) return false;
       return data.isGenerating === true && typeof data.generationJobId === 'string' && data.generationJobId.length > 0;
     });
 

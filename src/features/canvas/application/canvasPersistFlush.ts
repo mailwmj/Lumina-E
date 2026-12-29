@@ -12,8 +12,10 @@ export function registerCanvasPersistFlush(flush: () => void): () => void {
   };
 }
 
-export function flushCanvasPersist(): void {
-  flushPendingCanvasPersist?.();
+export function flushCanvasPersist(): boolean {
+  if (!flushPendingCanvasPersist) return false;
+  flushPendingCanvasPersist();
+  return true;
 }
 
 export const pendingCanvas = createStore(() => ({ imports: 0, scheduled: false, writing: false }));

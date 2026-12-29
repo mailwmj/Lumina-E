@@ -69,9 +69,11 @@ async function normalizeReferenceImages(payload: GenerateImagePayload): Promise<
 
 function buildImageJobInput(
   payload: GenerateImagePayload,
-  referenceImages: string[]
+  referenceImages: string[],
+  index = 0
 ): ImageJobInput {
   return {
+    ...(payload.live && { live: payload.live[index] }),
     public_model_id: payload.publicModelId,
     prompt: payload.prompt,
     aspect_ratio: payload.aspectRatio,
@@ -94,10 +96,9 @@ export const tauriAiGateway: AiGateway = {
     const normalizedReferenceImages = await normalizeReferenceImages(payload);
     beforeSubmit();
     const safeOutputCount = Math.max(1, Math.min(4, Math.floor(outputCount)));
-    const input = buildImageJobInput(payload, normalizedReferenceImages);
     return submitGenerationJobBatch({
       outputCount: safeOutputCount,
-      submit: () => submitGenerateImageJob(input),
+      submit: index => submitGenerateImageJob(buildImageJobInput(payload, normalizedReferenceImages, index)),
       onSettled,
     });
   },
