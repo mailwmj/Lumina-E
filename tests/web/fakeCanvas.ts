@@ -124,6 +124,23 @@ function content(asset: Asset, headers: Headers) {
 }
 
 export class FakeCanvas {
+  live = false;
+  liveModels = ['studio-art', 'studio-basic'].map((id, index) => ({
+    public_model_id: id, capability: 'image' as const, display_name: index ? '标准绘图' : '创意绘图',
+    quote_version: 'v1', sort_order: 2 - index, supports_edit: !index, max_reference_images: index ? 0 : 2,
+    options: {
+      aspect_ratios: ['1:1', '5:4', '3:4'], default_aspect_ratio: '1:1', default_resolution: '2K',
+      resolutions: index ? ['2K'] : ['1K', '2K', '4K'], supports_transparent_background: !index,
+      image_prices: {
+        generate: (index ? { '2K': 1500 } : { '1K': 2000, '2K': 3000, '4K': 3000 }) as Record<string, number>,
+        edit: (index ? {} : { '2K': 3500, '4K': 3501 }) as Record<string, number>,
+      },
+    },
+  }));
+  get catalog() {
+    return this.live ? { mode: 'live', expiresAt: new Date(Date.now() + 60000).toISOString(), items: this.liveModels }
+      : { items: models };
+  }
   session = { user: { id: 'alice', account: 'alice', name: '甲' }, organization: { id: 'studio', name: '设计部' }, role: 'artist', canvas: true };
   get actor() { return this.session.organization.id + ':' + this.session.user.id; }
   get jobCount() { return this.data.jobs.size; }
@@ -241,7 +258,7 @@ export class FakeCanvas {
     const { projects, assets, jobs } = this.data;
     const [, resource, id, part, assetId] = path.split('/');
     const method = req.method;
-    if (path === '/models') return Response.json({ items: models });
+    if (path === '/models') return Response.json(this.catalog);
     if (resource === 'jobs') {
       if (method === 'POST' && !id) {
         const parsed = jobSchema.safeParse(await req.json());

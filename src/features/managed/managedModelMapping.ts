@@ -176,6 +176,7 @@ export function mapManagedModelToImageDefinition(model: PublicModel): ImageModel
   return {
     id: model.public_model_id,
     mediaType: 'image',
+    quoteVersion: model.quote_version,
     imagePrices: model.options?.image_prices,
     displayName: model.display_name,
     providerId: MANAGED_PROVIDER_ID,
@@ -183,7 +184,7 @@ export function mapManagedModelToImageDefinition(model: PublicModel): ImageModel
     eta: '1min',
     expectedDurationMs: 60000,
     defaultAspectRatio,
-    defaultResolution,
+    defaultResolution: model.quote_version ? model.options!.default_resolution! : defaultResolution,
     aspectRatios: rawAspectRatios.map((value) => ({ value, label: value })),
     resolutions: rawResolutions.map((value) => ({ value, label: value })),
     supportsEdit: model.supports_edit !== false,

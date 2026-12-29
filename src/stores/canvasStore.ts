@@ -191,7 +191,9 @@ function applyNodeModelDefaults(
     };
 
   return {
-    ...commonData,
+    ...(selectedModel?.quoteVersion
+      ? { size: selectedModel.defaultResolution, requestAspectRatio: selectedModel.defaultAspectRatio }
+      : commonData),
     ...typeSpecificData,
     ...data,
     ...(selectedModel ? { model: selectedModel.id } : {}),

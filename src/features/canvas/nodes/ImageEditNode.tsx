@@ -56,6 +56,7 @@ import {
   buildImageModelAspectRatioOptions,
   isPinnedImageSelectionUnavailable,
   listConfiguredImageModels,
+  pricedResolutions,
   resolveConfiguredImageModel,
   resolveImageModelAspectRatio,
   resolveImageModelResolution,
@@ -133,6 +134,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   const updateLastImageGenerationOptions = useSettingsStore(
     (state) => state.updateLastImageGenerationOptions
   );
+  const live = useManagedCatalogStore(state => state.mode === 'live');
   const managedModels = useManagedCatalogStore((state) => state.models);
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
   const selectedPolishModel = useMemo(
@@ -160,8 +162,10 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
     [data.model, lastImageModelSelection, managedModels]
   );
   const hasConfiguredModel = configuredModel !== null;
-  const selectedModel = configuredModel ?? UNCONFIGURED_IMAGE_MODEL;
-  const resolutionOptions = selectedModel.resolutions;
+  const selectedModel = configuredModel ?? (live
+    ? { ...UNCONFIGURED_IMAGE_MODEL, displayName: '模型不可用' }
+    : UNCONFIGURED_IMAGE_MODEL);
+  const resolutionOptions = pricedResolutions(selectedModel, workflowInputs.referenceImages.length);
 
   const selectedResolution = useMemo(
     () => resolveImageModelResolution(selectedModel, data.size),
@@ -169,7 +173,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
   );
   const outputCount = data.outputCount ?? DEFAULT_IMAGE_OUTPUT_COUNT;
   const sale = isGenerationSubmitting ? null : imageSale(
-    selectedModel.imagePrices, selectedResolution.value, workflowInputs.imageInputs.length, outputCount
+    selectedModel.imagePrices, selectedResolution.value, live ? workflowInputs.referenceImages.length : workflowInputs.imageInputs.length, outputCount
   );
   const label = generationLabel(t, t('canvas.generate'), sale);
   const autoAspectRatioLabel = t('modelParams.autoAspectRatio');
@@ -186,7 +190,14 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
 
   const unavailableSelection = isPinnedImageSelectionUnavailable(data, selectedModel);
   const referenceConstraintError = useMemo(() => {
-    if (unavailableSelection) return t('node.imageEdit.selectionUnavailable', { model: data.model });
+    if (live) {
+      if (!configuredModel) return '模型不可用，请重新选择';
+      if (workflowInputs.blockingImageNodeIds.length) return '参考图还没准备好，请检查图片';
+      if (selectedAspectRatio.value !== 'auto' && !selectedModel.aspectRatios.some(item => item.value === selectedAspectRatio.value)) {
+        return '所选比例不可用，请重新选择';
+      }
+    }
+    if (!live && unavailableSelection) return t('node.imageEdit.selectionUnavailable', { model: data.model });
     if (!hasConfiguredModel) {
       return null;
     }
@@ -203,8 +214,13 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
         count: referenceCount,
       });
     }
+    if (live && !resolutionOptions.some(item => item.value === selectedResolution.value)) {
+      return '所选清晰度不可用，请重新选择';
+    }
     return null;
   }, [
+    live, configuredModel, workflowInputs.blockingImageNodeIds.length,
+    selectedAspectRatio.value, selectedModel.aspectRatios, selectedResolution.value, resolutionOptions,
     hasConfiguredModel,
     unavailableSelection,
     data.model,
@@ -303,6 +319,9 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
       patch.requestAspectRatio = selectedAspectRatio.value;
     }
 
+    if (live && !selectedModel.supportsTransparentBackground && data.transparentBackground) {
+      patch.transparentBackground = false;
+    }
     if (Object.keys(patch).length > 0) {
       updateNodeDataWithoutHistory(id, patch);
     }
@@ -314,6 +333,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
     hasConfiguredModel,
     id,
     selectedAspectRatio.value,
+    live, selectedModel.supportsTransparentBackground, data.transparentBackground,
     selectedModel.id,
     selectedResolution.value,
     updateNodeDataWithoutHistory,
@@ -499,7 +519,7 @@ export const ImageEditNode = memo(({ id, data, selected, width, height }: ImageE
       </section>
 
       <div className={`composer-actions ${NODE_CONTROL_FOOTER_CLASS} gap-1`}>
-        {hasConfiguredModel ? (
+        {hasConfiguredModel || (live && imageModels.length > 0) ? (
           <ModelParamsControls
             imageModels={imageModels}
             selectedModel={selectedModel}

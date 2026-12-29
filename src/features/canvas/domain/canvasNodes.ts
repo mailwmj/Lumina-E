@@ -241,6 +241,7 @@ export interface StoryboardGenFrameItem {
 export type StoryboardRatioControlMode = 'overall' | 'cell';
 
 export interface StoryboardGenNodeData {
+  transparentBackground?: boolean;
   displayName?: string;
   gridRows: number;
   gridCols: number;

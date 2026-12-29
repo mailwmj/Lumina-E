@@ -30,6 +30,7 @@ import {
   markImageOutputNodeFailed,
 } from '@/features/canvas/application/imageOutputBatch';
 import {
+  pricedResolutions,
   isPinnedImageSelectionUnavailable,
   resolveConfiguredImageModel,
   type ImageModelDefinition,
@@ -257,6 +258,11 @@ export async function runImageGenerationNode(
         `The selected image model supports at most ${configuredModel.maxReferenceImages} reference images.`,
         { maxReferenceImages: configuredModel.maxReferenceImages }
       );
+    }
+
+    if (configuredModel.quoteVersion && !pricedResolutions(configuredModel, referenceImages.length)
+      .some(item => item.value === sourceNode.data.size)) {
+      throw new ImageGenerationRunError('MODEL_REQUIRED', '所选规格不可用，请重新选择');
     }
 
     const localPrompt = materializeImageReferencePrompt(

@@ -197,7 +197,7 @@ export const ModelParamsControls = memo(({
   const [otherParamsAnchorBaseWidth, setOtherParamsAnchorBaseWidth] = useState<number | null>(null);
   const [panelProviderId, setPanelProviderId] = useState(selectedModel.providerId);
 
-  const fixedModel = !isDesktop() && imageModels.length <= 1;
+  const fixedModel = !isDesktop() && imageModels.length === 1 && imageModels[0].id === selectedModel.id;
   const selectedModelName = useMemo(
     () =>
       selectedModel.providerId === MANAGED_PROVIDER_ID

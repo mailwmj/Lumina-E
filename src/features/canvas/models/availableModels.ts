@@ -65,6 +65,7 @@ export function resolveConfiguredImageModel(
   const trimmedRequestedId = requestedModelId?.trim();
   if (trimmedRequestedId) {
     const selectedByNode = models.find((model) => model.id === trimmedRequestedId);
+    if (!selectedByNode && models[0].quoteVersion) return null;
     if (selectedByNode) {
       return selectedByNode;
     }
@@ -78,8 +79,14 @@ export function resolveConfiguredImageModel(
   return selectedLastModel ?? models[0];
 }
 
+export function pricedResolutions(model: ImageModelDefinition, references: number) {
+  if (!model.quoteVersion) return model.resolutions;
+  const prices = references ? model.imagePrices!.edit : model.imagePrices!.generate;
+  return model.resolutions.filter(({ value }) => prices[value] > 0);
+}
+
 export function isPinnedImageSelectionUnavailable(data: ImageEditNodeData, model: ImageModelDefinition) {
-  return data.workflowStrictModel === true && (
+  return (data.workflowStrictModel === true || Boolean(model.quoteVersion)) && (
     data.model !== model.id
     || !model.resolutions.some(item => item.value === data.size)
     || (data.requestAspectRatio && data.requestAspectRatio !== AUTO_REQUEST_ASPECT_RATIO
@@ -91,6 +98,10 @@ export function resolveImageModelResolution(
   model: ImageModelDefinition,
   requestedResolution?: string | null
 ): ResolutionOption {
+  if (model.quoteVersion) {
+    const value = requestedResolution || model.defaultResolution;
+    return { value, label: value };
+  }
   const options = model.resolutions.length > 0
     ? model.resolutions
     : [{ value: model.defaultResolution || '2K', label: model.defaultResolution || '2K' }];
@@ -130,6 +141,7 @@ export function resolveImageModelAspectRatio(
   const options = buildImageModelAspectRatioOptions(model, autoLabel);
   if (requestedAspectRatio) {
     const matched = options.find((item) => item.value === requestedAspectRatio);
+    if (model.quoteVersion && !matched) return { value: requestedAspectRatio, label: requestedAspectRatio };
     if (matched) {
       return matched;
     }

@@ -26,6 +26,9 @@ import { lockSession, webSession } from './session';
 function CatalogStatus() {
   const { t } = useTranslation();
   const ready = useStore(webSession, state => state.status === 'ready');
+  useEffect(() => webSession.subscribe(({ status }) => {
+    if (status === 'changed') useManagedCatalogStore.getState().clear();
+  }), []);
   const error = useManagedCatalogStore(state => state.error);
   async function refresh() {
     try {

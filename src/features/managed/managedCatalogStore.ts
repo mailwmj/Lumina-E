@@ -2,11 +2,15 @@ import { create } from 'zustand';
 import {
   extractManagedError,
   managedCatalog,
+  type LiveCatalog,
   type ManagedError,
   type PublicModel,
 } from '@/commands/managed';
 
 interface ManagedCatalogState {
+  mode: 'live' | 'standard' | null;
+  expiresAt?: string;
+  replaceLiveCatalog: (catalog: LiveCatalog) => void;
   models: PublicModel[];
   loading: boolean;
   error: ManagedError | null;
@@ -29,18 +33,23 @@ const SESSION_CLEARING_CODES = new Set([
 let catalogVersion = 0;
 
 export const useManagedCatalogStore = create<ManagedCatalogState>((set, get) => ({
+  mode: null,
+  replaceLiveCatalog: ({ items, mode, expiresAt }) => {
+    catalogVersion++;
+    set({ models: items, mode, expiresAt, loading: false, error: null });
+  },
   models: [],
   loading: false,
   error: null,
   setModels: (models) => {
     catalogVersion += 1;
-    set({ models: sortModels(models), loading: false, error: null });
+    set({ models: sortModels(models), mode: 'standard', expiresAt: undefined, loading: false, error: null });
   },
   load: async (isCurrent, forceRefresh) => {
     const requestVersion = ++catalogVersion;
     set({ loading: true, error: null });
     try {
-      const models = sortModels(await managedCatalog(forceRefresh));
+      const catalog = await managedCatalog(forceRefresh);
       if (requestVersion !== catalogVersion) {
         return get().models;
       }
@@ -48,8 +57,9 @@ export const useManagedCatalogStore = create<ManagedCatalogState>((set, get) => 
         set({ loading: false });
         return get().models;
       }
-      set({ models, loading: false, error: null });
-      return models;
+      if (Array.isArray(catalog)) get().setModels(catalog);
+      else get().replaceLiveCatalog(catalog);
+      return get().models;
     } catch (rawError) {
       if (requestVersion !== catalogVersion) {
         return get().models;
@@ -70,7 +80,7 @@ export const useManagedCatalogStore = create<ManagedCatalogState>((set, get) => 
   },
   clear: () => {
     catalogVersion += 1;
-    set({ models: [], loading: false, error: null });
+    set({ models: [], mode: null, expiresAt: undefined, loading: false, error: null });
   },
 }));
 

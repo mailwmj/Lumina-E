@@ -488,3 +488,39 @@ it.each([['image', 503], ['image', 0], ['video', 503], ['video', 0]] as const)(
     expect(jobs()).toHaveLength(1);
   }
 );
+
+it('live preserves catalog order, blocks removed choices and prices only exact tiers in yuan', async () => {
+  api.live = true;
+  const a = await project();
+  expect(a.catalog().mode).toBe('live');
+  const { resolveConfiguredImageModel } = await import('@/features/canvas/models');
+  const { generationLabel } = await import('@/features/managed/GenerationPrice');
+  const { imageSale } = await import('@/features/managed/generationCredits');
+  const { default: i18n } = await import('@/i18n');
+  const model = resolveConfiguredImageModel()!;
+  expect(model.id).toBe('studio-art');
+  expect(resolveConfiguredImageModel({}, 'removed')).toBeNull();
+  const label = (refs: number, count: number) =>
+    generationLabel(i18n.t, '生成', imageSale(model.imagePrices, '4K', refs, count));
+  expect(label(0, 4)).toBe('生成 · ¥1.20');
+  expect(label(1, 1)).toBe('生成 · ¥0.3501');
+  expect(imageSale(model.imagePrices, '1K', 1, 1)).toBeNull();
+  api.liveModels = [];
+  await a.catalog().load();
+  expect(a.catalog().mode).toBe('live');
+  expect(resolveConfiguredImageModel()).toBeNull();
+});
+
+it('live never buys a fallback when a selected tier, price or aspect ratio disappears', async () => {
+  api.live = true;
+  const a = await project();
+  const { runImageGenerationNode } = await import('@/features/canvas/application/imageGenerationRun');
+  for (const changes of [{ model: 'removed' }, { size: '4K' }, { requestAspectRatio: '7:5' }]) {
+    const source = a.canvas().addNode('imageNode', { x: 0, y: 0 }, {
+      model: 'studio-basic', prompt: '画树', size: '2K', requestAspectRatio: '1:1', ...changes,
+    });
+    await expect(runImageGenerationNode(source)).rejects.toMatchObject({ code: 'MODEL_REQUIRED' });
+    expect(a.data(source)).toMatchObject(changes);
+  }
+  expect(jobs()).toHaveLength(0);
+});

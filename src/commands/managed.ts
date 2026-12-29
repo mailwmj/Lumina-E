@@ -123,7 +123,14 @@ export type PublicModelOptions =
   | (PublicModel3dOptions & NoImageOptions)
   | (Record<string, never> & NoImageOptions);
 
+export interface LiveCatalog {
+  mode: 'live';
+  expiresAt: string;
+  items: PublicModel[];
+}
+
 export interface PublicModel {
+  quote_version?: string;
   public_model_id: string;
   display_name: string;
   capability: ModelCapability;
@@ -211,8 +218,8 @@ export async function managedChangePassword(
   });
 }
 
-export async function managedCatalog(forceRefresh?: boolean): Promise<PublicModel[]> {
-  return await invoke<PublicModel[]>('managed_catalog', { forceRefresh });
+export async function managedCatalog(forceRefresh?: boolean): Promise<PublicModel[] | LiveCatalog> {
+  return await invoke<PublicModel[] | LiveCatalog>('managed_catalog', { forceRefresh });
 }
 
 export async function agentChatStream(

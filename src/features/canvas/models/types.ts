@@ -50,6 +50,7 @@ export interface ExtraParamDefinition {
 }
 
 export interface ImageModelDefinition {
+  quoteVersion?: string;
   imagePrices?: ImagePrices;
   id: string;
   mediaType: 'image';

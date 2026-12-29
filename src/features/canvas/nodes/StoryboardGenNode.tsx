@@ -1,6 +1,7 @@
 import { NodeTextField } from '../ui/NodeTextField';
 import { imageSale } from '@/features/managed/generationCredits';
 import { GenerationPrice, generationLabel } from '@/features/managed/GenerationPrice';
+import { resolveTextGenerationInputs } from '../application/textGenerationInputs';
 import { isDesktop, supportsCommand } from '@/platform/runtime';
 import { CanvasHandle as Handle } from '../ui/CanvasHandle';
 import {
@@ -59,6 +60,7 @@ import { findReferenceTokens, type ReferenceTokenMatch } from '@/features/canvas
 import {
   buildImageModelAspectRatioOptions,
   listConfiguredImageModels,
+  pricedResolutions,
   resolveConfiguredImageModel,
   resolveImageModelAspectRatio,
   resolveImageModelResolution,
@@ -465,6 +467,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     (state) => state.showStoryboardGenAdvancedRatioControls
   );
   const imagePolishConfig = useSettingsStore((state) => state.imagePolishConfig);
+  const live = useManagedCatalogStore(state => state.mode === 'live');
   const managedModels = useManagedCatalogStore((state) => state.models);
 
   const [error, setError] = useState<string | null>(null);
@@ -491,9 +494,13 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   const frameDescriptionDraftsRef = useRef(frameDescriptionDrafts);
   const [globalPromptDraft, setGlobalPromptDraft] = useState<string>(() => nodeData.globalPrompt ?? '');
   const globalPromptDraftRef = useRef(globalPromptDraft);
+  const storyInputs = useMemo(
+    () => live ? resolveTextGenerationInputs(id, workflowNodes, edges) : null,
+    [live, id, workflowNodes, edges]
+  );
   const incomingImages = useMemo(
-    () => graphImageResolver.collectInputImages(id, workflowNodes, edges),
-    [id, workflowNodes, edges]
+    () => storyInputs?.referenceImages ?? graphImageResolver.collectInputImages(id, workflowNodes, edges),
+    [storyInputs, id, workflowNodes, edges]
   );
   const incomingImageItems = useMemo(
     () =>
@@ -528,12 +535,14 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     [lastImageModelSelection, managedModels, nodeData.model]
   );
   const hasConfiguredModel = configuredModel !== null;
-  const selectedModel = configuredModel ?? UNCONFIGURED_IMAGE_MODEL;
+  const selectedModel = configuredModel ?? (live
+    ? { ...UNCONFIGURED_IMAGE_MODEL, displayName: '模型不可用' }
+    : UNCONFIGURED_IMAGE_MODEL);
   const effectiveExtraParams = useMemo(
     () => ({ ...(nodeData.extraParams ?? {}) }),
     [nodeData.extraParams]
   );
-  const resolutionOptions = selectedModel.resolutions;
+  const resolutionOptions = pricedResolutions(selectedModel, incomingImages.length + 1);
 
   const selectedResolution = useMemo((): AspectRatioChoice => {
     return resolveImageModelResolution(selectedModel, nodeData.size);
@@ -561,6 +570,13 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
   }, [autoAspectRatioLabel, nodeData.requestAspectRatio, selectedModel]);
 
   const referenceConstraintError = useMemo(() => {
+    if (live) {
+      if (!configuredModel) return '模型不可用，请重新选择';
+      if (storyInputs?.blockingImageNodeIds.length) return '参考图还没准备好，请检查图片';
+      if (selectedAspectRatio.value !== 'auto' && !selectedModel.aspectRatios.some(item => item.value === selectedAspectRatio.value)) {
+        return '所选比例不可用，请重新选择';
+      }
+    }
     if (!hasConfiguredModel) {
       return null;
     }
@@ -577,8 +593,13 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         count: totalReferenceCount,
       });
     }
+    if (live && !resolutionOptions.some(item => item.value === selectedResolution.value)) {
+      return '所选清晰度不可用，请重新选择';
+    }
     return null;
   }, [
+    live, configuredModel, storyInputs?.blockingImageNodeIds.length,
+    selectedAspectRatio.value, selectedModel.aspectRatios, selectedResolution.value, resolutionOptions,
     hasConfiguredModel,
     incomingImages.length,
     selectedModel.maxReferenceImages,
@@ -748,6 +769,9 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
       patch.requestAspectRatio = selectedAspectRatio.value;
     }
 
+    if (live && !selectedModel.supportsTransparentBackground && nodeData.transparentBackground) {
+      patch.transparentBackground = false;
+    }
     if (Object.keys(patch).length > 0) {
       updateNodeDataWithoutHistory(id, patch);
     }
@@ -755,6 +779,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
     id,
     hasConfiguredModel,
     nodeData,
+    live, selectedModel.supportsTransparentBackground, nodeData.transparentBackground,
     selectedModel.id,
     selectedResolution.value,
     selectedAspectRatio.value,
@@ -1104,6 +1129,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
         resolution: selectedResolution.value,
         aspectRatio: resolvedRequestAspectRatio,
         referenceImages: allReferenceImages,
+        ...(live ? { transparentBackground: selectedModel.supportsTransparentBackground && nodeData.transparentBackground === true } : {}),
         outputScope: { type: 'project', project_id: projectId },
         extraParams: Object.keys(effectiveExtraParams).length > 0 ? effectiveExtraParams : undefined,
       });
@@ -1583,7 +1609,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
           marginBottom: -STORYBOARD_FOOTER_BOTTOM_OFFSET_PX,
         }}
       >
-        {hasConfiguredModel ? (
+        {hasConfiguredModel || (live && imageModels.length > 0) ? (
           <ModelParamsControls
             imageModels={imageModels}
             selectedModel={selectedModel}
@@ -1604,6 +1630,7 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
               ).value;
               updateNodeData(id, {
                 model: modelId,
+                ...(live && !model.supportsTransparentBackground ? { transparentBackground: false } : {}),
                 size: nextSize,
                 requestAspectRatio: nextAspectRatio,
               });
@@ -1618,6 +1645,10 @@ export const StoryboardGenNode = memo(({ id, data, selected, width, height }: St
               updateNodeData(id, { requestAspectRatio: aspectRatio });
               updateLastImageGenerationOptions({ requestAspectRatio: aspectRatio });
             }}
+            transparentBackgroundControl={live ? {
+              checked: nodeData.transparentBackground === true,
+              onCheckedChange: (checked) => updateNodeData(id, { transparentBackground: checked }),
+            } : undefined}
             extraParams={nodeData.extraParams}
             onExtraParamChange={(key, value) => {
               const extraParams = {
