@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh" class="dark">
+  <meta charset="utf-8">
+  <body>
+    <div id="root" style="height:100vh"></div>
+    <script type="module">
+      import { createElement } from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
+      import { mockIPC } from '@tauri-apps/api/mocks';
+      import '@/i18n';
+      import '@/index.css';
+      import { Canvas } from '@/features/canvas/Canvas';
+      import { useCanvasStore } from '@/stores/canvasStore';
+      import { canvasNodeFactory } from '@/features/canvas/application/canvasServices';
+
+      mockIPC(() => null);
+      window.canvas = useCanvasStore.getState;
+      window.factory = canvasNodeFactory;
+      function Fixture() {
+        window.flow = useReactFlow();
+        return createElement(Canvas);
+      }
+      createRoot(document.querySelector('#root')).render(createElement(ReactFlowProvider, null, createElement(Fixture)));
+    </script>
+  </body>
+</html>
