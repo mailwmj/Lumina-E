@@ -40,8 +40,23 @@
 .react-flow__node:not(.selected) :is(.upload-node, .media-result, .generation-composer, .storyboard-result) {
   box-shadow: var(--ui-shadow-panel);
 }
-.react-flow__node.selected :is(.upload-node, .media-result, .generation-composer, .storyboard-result).border-accent {
-  box-shadow: 0 0 0 1px var(--accent);
+/* The card carries the selection and the caret, including Tab into an idle node. */
+.react-flow__node {
+  --node-selected-shadow: none;
+}
+.canvas-surface .react-flow__node :is(textarea, [contenteditable=true][role=textbox]):focus-visible {
+  outline: none;
+}
+.react-flow__node > .group.border:has(:is(textarea, [contenteditable=true][role=textbox]):focus) {
+  border-color: var(--accent);
+  box-shadow: none;
+}
+.react-flow__node-sd2VideoGenNode > .group > .flex.h-full {
+  gap: 4px;
+}
+.react-flow__node select:not([aria-hidden]):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 1px;
 }
 .video-play {
   position: absolute;
@@ -143,6 +158,12 @@
 }
 .storyboard-result [data-frame-index] button:focus-visible { opacity: 1; }
 .storyboard-result textarea { font-size: 12px; }
+.storyboard-prompt > div:has(> textarea:focus),
+.storyboard-grid [data-frame-cell]:has(> textarea:focus),
+.storyboard-result [data-frame-index] textarea:focus {
+  background-color: var(--ui-option-selected);
+  border-color: var(--ui-border-soft);
+}
 .storyboard-result textarea::placeholder { color: var(--text-muted); }
 .storyboard-result [data-storyboard-scroll] { border-radius: var(--ui-radius-control); }
 .storyboard-actions, .storyboard-actions > div { gap: 4px; }
@@ -192,6 +213,11 @@
 .composer-field [contenteditable=true] { padding: 8px; }
 .generation-composer [data-highlight-ref] { color: var(--text); }
 .generation-composer [data-highlight-ref]::before { background: var(--ui-option-hover); }
+.generation-composer > [role=status] {
+  background: transparent;
+  color: var(--ui-secondary-text);
+  font-size: 12px;
+}
 .generation-composer [role=alert] {
   order: 1;
   margin: 0;
@@ -222,6 +248,11 @@
 .composer-actions .ui-primary:has(> span) > svg { display: none; }
 .composer-actions .ui-primary > span { gap: 2px; }
 .composer-actions .video-model { flex: 0 1 180px; min-width: 0; }
+.composer-actions .video-model .ui-select:disabled > span:last-child { display: none; }
+.composer-actions :is(.video-model .ui-select, .model-params > :first-child .ui-chip):disabled {
+  opacity: 1;
+  cursor: default;
+}
 .composer-actions .model-params,
 .composer-actions .model-params > :first-child { min-width: 0; }
 .composer-actions .model-params > :first-child .ui-chip {
@@ -274,7 +305,8 @@
   line-height: 18px;
 }
 
-.react-flow .react-flow__node.selectable:focus-visible {
+.react-flow .react-flow__node.selectable.selected:focus-visible { outline: none; }
+.react-flow .react-flow__node.selectable:not(.selected):focus-visible {
   outline: 2px solid var(--ui-focus);
   outline-offset: 3px;
   border-radius: var(--ui-radius-panel);
